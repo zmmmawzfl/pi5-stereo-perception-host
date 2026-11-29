@@ -69,7 +69,7 @@ flowchart LR
 - **物体级 3D**：框内有效视差中位数 → 深度；地面 RANSAC 约束修正质心高度，同时保留无约束结果；
 - **点云**：`Z=fB/d` 反投影，体素 0.03 m 降采样，PLY 二进制导出；
 - **ROS 2**：`/stereo/points`、`/stereo/depth`、`/stereo/left/image_rect`、`/stereo/left/camera_info`、`/stereo/objects`（macOS 上经 robostack 实测）；
-- **640×480 实时档**：Pi 推流前降采样（48.7 KB/帧）+ `stereo_calib_640.npz` → Mac 上 **13–15 fps**、单对 **57 ms**、覆盖 **32%**；
+- **640×480 实时档**：Pi 推流前降采样 + `stereo_calib_640.npz`；Mac M2 同一录制的纯处理 **49.56→44.11 ms/对**，另测开启预览的连续 150 对 **15.20 对/s**。条件与复测命令见 [运行手册 §3.3.1](docs/runbook.md)；
 - **浏览器实时预览**：`--preview-port 8080` 起 MJPEG，左=校正图+框、右=深度伪彩、底部状态条；
 - **验证报告**：标定/极线、已知距离误差、覆盖率、压缩伪影、分段耗时；
 - **无相机路径**：合成场景 + 录制回放，完整跑通链路。
@@ -78,8 +78,8 @@ flowchart LR
 
 | 层 | 状态 | 说明 |
 |---|---|---|
-| 合成/回放完整管线 | ✅ | **152 个 unittest** 通过；`tools.run_demo` 可复现 |
-| 真实双目链路（Mac） | ✅ | 现役唯一 PC 是 Mac M2（10.42.0.190）：640 档 **13–15 fps**、单对 **57 ms**、覆盖 **32%** |
+| 合成/回放完整管线 | ✅ | `tools.run_demo` 生成合成报告；`tools.benchmark_pipeline` 可做同帧精确对照 |
+| 真实双目链路（Mac） | ✅ | Mac M2（10.42.0.190）：640 档连续 150 对 **15.20 对/s**、在线处理项中位 **43.49 ms**（2026-11-29） |
 | macOS 原生基础链路 | ✅ | 同上；1640 全分辨率约 2.2 fps（每对 318–344 ms） |
 | Linux/NVIDIA 目标机 | ❌ 未测 | 不能在 Pi 5 上代替目标 PC 帧率 |
 | 真实双目标定 | ✅ | v4 支架 + `--rotate 90`：1640 **RMS 0.634 px / B 80.196 mm**；640 **0.241 px / 80.195 mm** |
@@ -89,7 +89,7 @@ flowchart LR
 | 浏览器预览 | ✅ | `--preview-port 8080`，实测 **15 fps / 31.7% / 48 ms** |
 | Docker ROS 2 | ⛔ 历史（x86 已移除） | 2026-11-15 的 amd64 镜像（2.13 GB、189 包、3.66 fps）只是历史基线，tar 已删；Mac 上要跑容器得重建 arm64 |
 
-> 152 个测试里有平台/provider、ROS 打包、SGBM ROI、点云体素、预览服务等单测；**测试通过不等于实机精度通过**。
+> 测试覆盖平台/provider、ROS 打包、SGBM ROI、点云体素、预览服务和同帧等价性；**测试通过不等于实机精度通过**。
 
 ## 5. 已验证数字
 
@@ -132,7 +132,7 @@ flowchart LR
 ```bash
 python3 -m venv .venv && source .venv/bin/activate
 make deps      # 自动选 requirements-linux-cpu.txt（无 GPU）/ requirements-pc.txt（NVIDIA）
-make test      # 152 项
+make test      # unittest 全套
 make demo
 make check-docs  # 体检文档：md 里引用的文件/模块/make 目标是否真实存在
 ```
@@ -285,7 +285,7 @@ macos-pc/
 ├── configs/            # default / pc / pc_macos / pc640（640 实时档）
 ├── ros2/               # RTAB-Map / Nav2 参数与 launch
 ├── docs/               # 接口、验收、阶段三、macOS/Docker、ros2_macos、runbook
-└── tests/              # 152 个 PC 侧 unittest
+└── tests/              # PC 侧 unittest
 ```
 
 ## 9. 关键设计

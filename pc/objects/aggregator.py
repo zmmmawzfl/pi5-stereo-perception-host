@@ -81,21 +81,23 @@ def fit_ground_plane(
         idx = rng.choice(len(pts), max_points, replace=False)
         pts = pts[idx]
 
+    # 每个假设只抽取设计矩阵的三行；预测仍分次乘加，避免改变阈值边界上的舍入。
+    x, y, z = pts[:, :3].T
+    design = np.column_stack([x, z, np.ones(len(pts))])
     best_inliers: Optional[np.ndarray] = None
     best_count = 0
     for _ in range(int(iters)):
         i = rng.choice(len(pts), 3, replace=False)
-        sample = pts[i]
-        A = np.column_stack([sample[:, 0], sample[:, 2], np.ones(3)])
+        A = design[i]
         if abs(np.linalg.det(A)) < 1e-9:
             continue
         try:
-            coef = np.linalg.solve(A, sample[:, 1])
+            coef = np.linalg.solve(A, y[i])
         except np.linalg.LinAlgError:
             continue
-        pred = coef[0] * pts[:, 0] + coef[1] * pts[:, 2] + coef[2]
-        inliers = np.abs(pts[:, 1] - pred) <= thresh_m
-        count = int(inliers.sum())
+        pred = coef[0] * x + coef[1] * z + coef[2]
+        inliers = np.abs(y - pred) <= thresh_m
+        count = np.count_nonzero(inliers)
         if count > best_count:
             best_count = count
             best_inliers = inliers
@@ -103,11 +105,11 @@ def fit_ground_plane(
         return None
 
     # 最小二乘精修
-    inl = pts[best_inliers]
-    A = np.column_stack([inl[:, 0], inl[:, 2], np.ones(len(inl))])
-    coef, *_ = np.linalg.lstsq(A, inl[:, 1], rcond=None)
+    A = design[best_inliers]
+    inlier_y = y[best_inliers]
+    coef, *_ = np.linalg.lstsq(A, inlier_y, rcond=None)
     pred = A @ coef
-    residual = inl[:, 1] - pred
+    residual = inlier_y - pred
     rms = float(np.sqrt(np.mean(residual**2)))
     inlier_ratio = float(best_count / len(pts))
     return GroundPlane(
@@ -116,7 +118,7 @@ def fit_ground_plane(
         r=float(coef[2]),
         inlier_ratio=inlier_ratio,
         rms_m=rms,
-        n_points=best_count,
+        n_points=int(best_count),
     )
 
 
@@ -177,16 +179,17 @@ class ObjectAggregator:
 
     # ---- 地面 -------------------------------------------------------- #
     def fit_ground(self, fused: FusedDisparity) -> Optional[GroundPlane]:
-        h, w = fused.disp.shape
-        ys, xs = np.mgrid[0:h, 0:w]
-        band_top = int((1.0 - self.cfg.ground_band) * h)
-        sel = fused.valid & (ys >= band_top)
-        if int(sel.sum()) < self.cfg.min_ground_points:
+        h = fused.disp.shape[0]
+        band_top = max(0, min(h, int((1.0 - self.cfg.ground_band) * h)))
+        # nonzero 与原布尔索引同为行优先顺序，保留 RANSAC 抽样所见的点序。
+        ys, xs = np.nonzero(fused.valid[band_top:])
+        if len(ys) < self.cfg.min_ground_points:
             return None
-        d = fused.disp[sel]
+        ys += band_top
+        d = fused.disp[ys, xs]
         Z = self.calib.focal_px * self.calib.baseline_m / np.maximum(d, 1e-6)
-        X = (xs[sel] - self.calib.cx) * Z / self.calib.focal_px
-        Y = (ys[sel] - self.calib.cy) * Z / self.calib.focal_px
+        X = (xs - self.calib.cx) * Z / self.calib.focal_px
+        Y = (ys - self.calib.cy) * Z / self.calib.focal_px
         pts = np.column_stack([X, Y, Z])
         plane = fit_ground_plane(
             pts,
@@ -207,7 +210,6 @@ class ObjectAggregator:
         h, w = fused.disp.shape
         f = self.calib.focal_px
         cx, cy = self.calib.cx, self.calib.cy
-        depth = self.calib.disparity_to_depth(fused.disp)
         plane = self.fit_ground(fused)
 
         objects: List[ObjectEstimate] = []

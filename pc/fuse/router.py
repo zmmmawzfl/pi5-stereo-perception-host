@@ -24,6 +24,11 @@ SOURCE_SGBM = 1
 SOURCE_LEARNED = 2
 
 
+def _pixel_count(mask: np.ndarray) -> int:
+    # 在不同 NumPy 版本间都返回可直接 JSON 序列化的 Python int。
+    return int(np.count_nonzero(mask))
+
+
 @dataclass
 class FusedDisparity:
     disp: np.ndarray
@@ -74,20 +79,18 @@ class FuseRouter:
 
         返回 (ok, evaluated, available)。right_disp 为正值视差。
         """
-        ok = np.zeros_like(left_valid, dtype=bool)
-        evaluated = np.zeros_like(left_valid, dtype=bool)
         if right_disp is None or right_valid is None:
             return left_valid.copy(), left_valid.copy(), False
 
         h, w = left_disp.shape
-        ys, xs = np.mgrid[0:h, 0:w]
-        xr = np.rint(xs - left_disp).astype(np.int32)
-        inb = left_valid & (xr >= 0) & (xr < w)
-        xrc = np.clip(xr, 0, w - 1)
-        d_r = right_disp[ys, xrc]
-        v_r = right_valid[ys, xrc]
-        evaluated = inb
-        ok = inb & v_r & (np.abs(left_disp - d_r) <= self.lr_max_diff)
+        # 广播整数坐标，仍先相减再取整（半整数取偶数）；保留原密集网格的行优先布局。
+        ys, xs = np.ogrid[:h, :w]
+        xr = np.rint(xs - left_disp).astype(np.int32, order="C")
+        evaluated = left_valid & (xr >= 0) & (xr < w)
+        np.clip(xr, 0, w - 1, out=xr)
+        d_r = right_disp[ys, xr]
+        v_r = right_valid[ys, xr]
+        ok = evaluated & v_r & (np.abs(left_disp - d_r) <= self.lr_max_diff)
         return ok, evaluated, True
 
     # ------------------------------------------------------------------ #
@@ -97,46 +100,53 @@ class FuseRouter:
         learned: Optional[DisparityResult],
         left_bgr: np.ndarray,
     ) -> FusedDisparity:
-        gray = left_bgr if left_bgr.ndim == 2 else cv2.cvtColor(left_bgr, cv2.COLOR_BGR2GRAY)
-        texture = self.texture_score(gray)
+        texture = None
+        if self.texture_threshold is not None:
+            gray = left_bgr if left_bgr.ndim == 2 else cv2.cvtColor(left_bgr, cv2.COLOR_BGR2GRAY)
+            texture = self.texture_score(gray)
 
         lr_ok, lr_eval, lr_available = self.lr_consistent(
             sgbm.disp, sgbm.valid, sgbm.right_disp, sgbm.right_valid
         )
-        if self.texture_threshold is None:
-            textured = np.ones_like(sgbm.valid, dtype=bool)
+        sgbm_ok = sgbm.valid & lr_ok
+        lr_accepted_px = _pixel_count(sgbm_ok)
+        if texture is None:
+            sgbm_accepted_px = lr_accepted_px
         else:
-            textured = texture >= self.texture_threshold
-        sgbm_ok = sgbm.valid & lr_ok & textured
-
-        learned_valid = learned.valid if learned is not None else np.zeros_like(sgbm.valid)
-        fill = (~sgbm_ok) & learned_valid
+            sgbm_ok &= texture >= self.texture_threshold
+            sgbm_accepted_px = _pixel_count(sgbm_ok)
 
         disp = np.zeros_like(sgbm.disp, dtype=np.float32)
         source = np.zeros(sgbm.disp.shape, dtype=np.uint8)
-        if learned is not None:
-            disp[fill] = learned.disp[fill]
+        if learned is None:
+            valid = sgbm_ok
+            learned_valid_px = learned_used_px = 0
+        else:
+            fill = ~sgbm_ok & learned.valid
+            np.copyto(disp, learned.disp, where=fill)
             source[fill] = SOURCE_LEARNED
-        disp[sgbm_ok] = sgbm.disp[sgbm_ok]
+            valid = sgbm_ok | fill
+            learned_valid_px = _pixel_count(learned.valid)
+            learned_used_px = _pixel_count(fill)
+        np.copyto(disp, sgbm.disp, where=sgbm_ok)
         source[sgbm_ok] = SOURCE_SGBM
-        valid = sgbm_ok | fill
 
-        overlap = sgbm_ok & learned_valid
-        total = float(sgbm.valid.size)
+        # fill 与 sgbm_ok 互斥；重叠是 learned.valid 中未被用于补全的部分。
+        total = np.float64(sgbm.valid.size)
         stats: Dict[str, object] = {
             "texture_gate": self.texture_threshold,
             "lr_available": lr_available,
-            "lr_evaluated_px": int(lr_eval.sum()),
-            "lr_rejected_px": int((sgbm.valid & ~lr_ok).sum()),
-            "low_texture_rejected_px": int((sgbm.valid & lr_ok & ~textured).sum()),
-            "sgbm_accepted_px": int(sgbm_ok.sum()),
+            "lr_evaluated_px": _pixel_count(lr_eval),
+            "lr_rejected_px": _pixel_count(sgbm.valid) - lr_accepted_px,
+            "low_texture_rejected_px": lr_accepted_px - sgbm_accepted_px,
+            "sgbm_accepted_px": sgbm_accepted_px,
             "learned_present": learned is not None,
-            "learned_valid_px": int(learned_valid.sum()),
-            "learned_used_px": int(fill.sum()),
-            "learned_overlap_px": int(overlap.sum()),
-            "sgbm_share": float(sgbm_ok.sum() / total),
-            "learned_share": float(fill.sum() / total),
-            "coverage": float(valid.sum() / total),
+            "learned_valid_px": learned_valid_px,
+            "learned_used_px": learned_used_px,
+            "learned_overlap_px": learned_valid_px - learned_used_px,
+            "sgbm_share": float(sgbm_accepted_px / total),
+            "learned_share": float(learned_used_px / total),
+            "coverage": float((sgbm_accepted_px + learned_used_px) / total),
             "policy": "sgbm_priority_no_average",
         }
         if learned is not None:

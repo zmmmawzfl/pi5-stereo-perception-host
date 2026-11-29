@@ -3,8 +3,7 @@
 按顺序做四件事：**最短链路 → 标定 → 在线处理 → 离线复算**。
 每一步都有明确的"看到什么才算通"。
 
-> 本手册的命令已在同一台机器上用 `pi.service`（synthetic）→ ZMQ → `pc.receive.record_pairs`
-> / `pc.receive.live` 跑通；跨两台机器的真实网线/交换机环境尚未实测。
+> 既支持 synthetic 同机自检，也已用双 IMX219 在 Pi 5 → 千兆直连 → Mac M2 跑过真实流。当前 640 档的启动命令、纯处理与在线帧率口径见 §3.3.1。
 
 ## 0. 一次性准备
 
@@ -270,6 +269,37 @@ sgbm: {min_depth_m: 0.5, texture_threshold: 4.0, fuse_texture_gate: false}
 - 精细测量/远距仍用 1640 全分辨率（`docs/calibration_capture.md` §5.3）；`sgbm.scale: 0.5` 是另一条路
   （半分辨率匹配、视差上采样），在 640 输入上已无意义。
 
+#### 3.3.1 同帧优化与实机验收（2026-11-29）
+
+在两端各自的仓库目录运行，**先启动 Mac 接收，再启动 Pi 推流**。保留 v4 的带旋转记录的 640 标定；不改视差范围、不跳帧。
+
+```bash
+# Mac：从当前 host 工作目录运行；--out 用新目录，避免覆盖上次日志
+~/stereo/.venv/bin/python -m pc.receive.live --endpoint tcp://10.42.0.1:5555 \
+  --calib data/calib/stereo_calib_640.npz --config configs/pc640.yaml \
+  --out "runs/live-$(date +%Y%m%d-%H%M%S)" --preview-port 8080 --save-cloud-every 50
+# Pi：从 raspberry-pi 工作目录运行
+.venv/bin/python -m pi.service --backend picamera2 --config configs/pi_stream640.yaml
+```
+
+| Mac M2，640×480 输入 | 改前 | 改后 |
+|---|---:|---:|
+| 同 32 对实景，平均处理耗时 | 49.56 ms/对 | **44.11 ms/对（−11.0%）** |
+| 对应纯处理吞吐（不含采集、解码、预览和写盘） | 20.18 对/s | **22.67 对/s（+12.4%）** |
+| 另一组 20 对旧棋盘，同帧平均 | 51.07 ms/对 | 44.51 ms/对 |
+
+实景是从修正红蓝顺序后的双相机 JPEG 解码并无损保存的。两份代码用同一解释器、配置、标定；按旧/新/新/旧顺序各跑一场，每场预热 12 对，32 对循环 4 遍计时。另起管线逐帧比对：输入、校正图、双向视差及掩码、融合来源、深度（含 NaN）、检测/物体/地面和有序彩色点云，除耗时外全部相同。主要省在融合（6.95→4.01 ms）和地面/物体聚合（12.00→9.48 ms），不是换模型或放宽筛选。
+
+真实联网另测：接收端连续输出 150 对（ID 0…149，无缺号），按首末完成帧计 **15.20 对/s**，在线处理项中位 **43.49 ms**。同时取到浏览器快照和三份 PLY。若连等 Pi 启动及关预览的时间一起算，进程报告是 10.70 对/s；两者都不是 22.67 对/s 的纯计算指标。曝光时间差绝对值中位 32.0 ms、P95 67.5 ms，运动精度仍不保证。
+
+复测：把同一版本的 `tools/benchmark_pipeline.py` 放到待比对的两套代码中；在各自 host 目录用相同的录制、配置、标定及 Python 执行（路径可用绝对路径）。先在旧版设 `--out /tmp/stereo-base.json`，再在新版改输出并加 `--reference /tmp/stereo-base.json`；不一致返回非零，并报告第一个不同字段。运行示例：
+
+```bash
+~/stereo/.venv/bin/python -m tools.benchmark_pipeline --replay-root "$REPLAY" \
+  --calib data/calib/stereo_calib_640.npz --config configs/pc640.yaml \
+  --max-pairs 32 --warmup 12 --repeats 4 --out /tmp/stereo-opt.json --reference /tmp/stereo-base.json
+```
+
 ### 3.4 浏览器实时看画面（2026-11-28 新增，PC 端）
 
 运行时想看「PC 到底算出了什么」，不用装 GUI、不用 X11、也不用 rviz：
@@ -277,10 +307,10 @@ sgbm: {min_depth_m: 0.5, texture_threshold: 4.0, fuse_texture_gate: false}
 
 ```bash
 # Mac（10.42.0.190）上，边收流边开预览
-~/.venv/bin/python -m pc.receive.live \
+~/stereo/.venv/bin/python -m pc.receive.live \
     --endpoint tcp://10.42.0.1:5555 \
     --calib data/calib/stereo_calib_640.npz \
-    --config /tmp/pc640s.yaml \
+    --config configs/pc640.yaml \
     --out runs/preview --preview-port 8080
 ```
 

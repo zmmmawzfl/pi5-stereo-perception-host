@@ -17,7 +17,7 @@ from pc.fuse.router import FusedDisparity
 def depth_from_fused(fused: FusedDisparity, calib: CalibrationResult) -> np.ndarray:
     depth = np.full(fused.disp.shape, np.nan, dtype=np.float32)
     valid = fused.valid & (fused.disp > 0)
-    depth[valid] = calib.focal_px * calib.baseline_m / fused.disp[valid]
+    np.divide(calib.focal_px * calib.baseline_m, fused.disp, out=depth, where=valid)
     return depth
 
 
@@ -37,15 +37,19 @@ def colored_pointcloud(
     h, w = fused.disp.shape
     f = calib.focal_px
     cx, cy = calib.cx, calib.cy
-    ys, xs = np.mgrid[0:h:stride, 0:w:stride]
-    valid = fused.valid[::stride, ::stride] & (fused.disp[::stride, ::stride] > 0)
-    d = fused.disp[::stride, ::stride][valid]
-    Z = f * calib.baseline_m / d
-    X = (xs[valid] - cx) * Z / f
-    Y = (ys[valid] - cy) * Z / f
-    keep = Z <= max_depth_m
-    points = np.column_stack([X[keep], Y[keep], Z[keep]]).astype(np.float32)
-    colors = left_bgr[::stride, ::stride][valid][keep].reshape(-1, 3)
+    ys, xs = np.broadcast_arrays(*np.ogrid[0:h:stride, 0:w:stride])
+    disp = fused.disp[::stride, ::stride]
+    valid = fused.valid[::stride, ::stride] & (disp > 0)
+    Z = f * calib.baseline_m / disp[valid]
+    near = Z <= max_depth_m
+    # 把距离筛选映回采样网格，只对最终保留的像素求 X/Y 和提取颜色。
+    keep = np.zeros_like(valid)
+    keep[valid] = near
+    Z = Z[near]
+    X = (xs[keep] - cx) * Z / f
+    Y = (ys[keep] - cy) * Z / f
+    points = np.stack((X, Y, Z), axis=1, dtype=np.float32)
+    colors = left_bgr[::stride, ::stride][keep].reshape(-1, 3)
     if voxel_size_m and voxel_size_m > 0:
         points, colors = voxel_downsample(points, colors, voxel_size_m)
     return points, colors

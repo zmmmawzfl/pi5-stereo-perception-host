@@ -73,7 +73,7 @@ def median_filter_disparity(
     k = int(ksize)
     if k not in (3, 5):
         raise ValueError(f"median_ksize 只能是 3 或 5，收到 {ksize}")
-    filled = np.where(valid, disp, 0.0).astype(np.float32)
+    filled = np.where(valid, disp, 0.0).astype(np.float32, copy=False)
     out = cv2.medianBlur(filled, k)
     out_valid = out > 0.0
     out[~out_valid] = 0.0
@@ -165,17 +165,22 @@ class SGBMMatcher:
         self, small: np.ndarray, small_valid: np.ndarray, geo: _Geometry
     ) -> Tuple[np.ndarray, np.ndarray]:
         """把工作分辨率视差还原到原图坐标；无效像素统一为 0。"""
-        if small.shape[::-1] != (geo.cw, geo.ch):
-            disp = cv2.resize(small.astype(np.float32), (geo.cw, geo.ch), interpolation=cv2.INTER_LINEAR)
+        size = (geo.cw, geo.ch)
+        if small.shape[::-1] != size:
+            disp = cv2.resize(small.astype(np.float32, copy=False), size, interpolation=cv2.INTER_LINEAR)
             disp /= geo.scale
             valid = cv2.resize(
-                small_valid.astype(np.uint8), (geo.cw, geo.ch), interpolation=cv2.INTER_NEAREST
+                small_valid.astype(np.uint8, copy=False), size, interpolation=cv2.INTER_NEAREST
             ).astype(bool)
         else:
-            disp = small.astype(np.float32)
-            valid = small_valid.astype(bool)
+            # 下方原地屏蔽无效值，不与传入的工作图共享内存。
+            disp = small.astype(np.float32, order="C")
+            valid = small_valid.astype(bool, order="C")
         valid &= np.isfinite(disp) & (disp > 0.0)
         disp[~valid] = 0.0
+
+        if (geo.x0, geo.y0, geo.cw, geo.ch) == (0, 0, geo.full_w, geo.full_h):
+            return disp, valid
 
         full_disp = np.zeros((geo.full_h, geo.full_w), dtype=np.float32)
         full_valid = np.zeros((geo.full_h, geo.full_w), dtype=bool)
@@ -196,7 +201,7 @@ class SGBMMatcher:
         geo = self._geometry(*gl.shape)
         work_l, work_r = self._prepare(gl, gr, geo)
         raw_l = self.matcher.compute(work_l, work_r)
-        disp_small = raw_l.astype(np.float32) / 16.0
+        disp_small = np.divide(raw_l, 16.0, dtype=np.float32)
         valid_small = np.isfinite(disp_small) & (disp_small > 0.0)
         meta = {"raw_scale": 16.0, "used_wls": False, "scale": self.scale,
                 "roi": self.cfg.roi_xywh, "work_size": [int(work_l.shape[1]), int(work_l.shape[0])]}
@@ -216,7 +221,7 @@ class SGBMMatcher:
                     # WLS 输出与输入可能同为 1/16 单位，也可能已是像素；按量级归一
                     cur_max = float(np.nanmax(disp_small)) if disp_small.size else 0.0
                     if np.nanmax(f) > cur_max * 4 + 1:
-                        f = f / 16.0
+                        f /= 16.0
                     f[~np.isfinite(f)] = 0.0
                     valid_small = f > 0.0
                     f[~valid_small] = 0.0
@@ -236,7 +241,8 @@ class SGBMMatcher:
         right_valid: Optional[np.ndarray] = None
         if raw_r is not None:
             # 右目参考视差为负值（匹配点在右侧），取绝对值方便比较
-            rd = -raw_r.astype(np.float32) / 16.0
+            rd = np.negative(raw_r, dtype=np.float32)
+            rd /= 16.0
             rv = (raw_r < 0) & (rd > 0) & (rd < self.cfg.num_disparities)
             right_disp, right_valid = self._restore(rd, rv, geo)
 

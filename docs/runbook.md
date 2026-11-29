@@ -274,7 +274,8 @@ sgbm: {min_depth_m: 0.5, texture_threshold: 4.0, fuse_texture_gate: false}
 在两端各自的仓库目录运行，**先启动 Mac 接收，再启动 Pi 推流**。保留 v4 的带旋转记录的 640 标定；不改视差范围、不跳帧。
 
 ```bash
-# Mac：从当前 host 工作目录运行；--out 用新目录，避免覆盖上次日志
+# 现役 Mac：用独立发布目录，不动旧工作区；--out 用新目录
+cd ~/stereo/releases/640-bgr-20261129/macos-pc
 ~/stereo/.venv/bin/python -m pc.receive.live --endpoint tcp://10.42.0.1:5555 \
   --calib data/calib/stereo_calib_640.npz --config configs/pc640.yaml \
   --out "runs/live-$(date +%Y%m%d-%H%M%S)" --preview-port 8080 --save-cloud-every 50
@@ -314,7 +315,7 @@ sgbm: {min_depth_m: 0.5, texture_threshold: 4.0, fuse_texture_gate: false}
     --out runs/preview --preview-port 8080
 ```
 
-然后浏览器打开 **http://10.42.0.190:8080/**（同一网段的任何机器都行，Pi 的桌面浏览器也能开）。
+然后浏览器打开 **http://10.42.0.190:8080/**。Mac 优先走有线直连 `10.42.0.190`；只有有线连不上时才从可达的无线局域网尝试备用 `192.168.31.111`（SSH 或预览）。这两个都是 **Mac 的地址**，不是 `--endpoint` 的 Pi 发布地址；若有线中断，要继续收流还需确认 Mac 能访问 Pi 的实际地址。上面的在线成绩均来自有线，未测无线吞吐。
 
 | 画面 | 内容 |
 |---|---|

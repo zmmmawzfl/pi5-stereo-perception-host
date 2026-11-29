@@ -36,14 +36,20 @@ RUNTIME_PATTERNS = (
     r"(^|/)pairs\.json$",
     r"(^|/)capture\.json$",
     r"^runs/",
-    r"^data/recordings/",
+    r"^data/recordings(?:/|$)",
     r"^data/calib/",
     r"(^|/)report\.md$",
     r"(^|/)calib/",
 )
 
-# 文档里提到、但需要自己导出才有的模型产物（仓库不附带）
+# 可选模型包（含随包说明与哈希）及本地导出物均不入 git。只放行已知名字，
+# 而非整个 models/*，以便发现写错的模型路径。
 ALLOW_EXACT = {
+    "models/",
+    "models/README.md",
+    "models/SHA256SUMS",
+    "models/yolov8n.pt",
+    "models/c_fast_foundationstereo_bp2_dynbatch_dynhw.onnx",
     "models/ffs.onnx",
     "models/yolov8n.engine",
     "models/yolov8n.mlpackage",

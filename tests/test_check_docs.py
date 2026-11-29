@@ -6,6 +6,7 @@ import unittest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from tools.check_docs import (  # noqa: E402
+    ALLOW_EXACT,
     EDGE_ROOT,
     HOST_ROOT,
     WORKSPACE,
@@ -44,6 +45,17 @@ class RuntimeTest(unittest.TestCase):
         # artifacts/ 不在 git 里：新机器 clone 后不存在，文档引用它不该报错
         self.assertTrue(is_runtime("artifacts/calibration/README.md"))
         self.assertTrue(is_runtime("artifacts/pc-env-2026-11-14/x.tar.gz"))
+
+    def test_clean_clone_optional_assets_are_narrowly_scoped(self):
+        self.assertTrue(is_runtime("data/recordings"))
+        self.assertFalse(is_runtime("data/recordings_typo"))
+        for tok in ("models/", "models/README.md", "models/SHA256SUMS", "models/yolov8n.pt",
+                    "models/c_fast_foundationstereo_bp2_dynbatch_dynhw.onnx"):
+            self.assertIn(tok, ALLOW_EXACT)
+        typo = "models/yolo8n.pt"
+        self.assertTrue(looks_like_path(typo))
+        self.assertNotIn(typo, ALLOW_EXACT)
+        self.assertFalse(is_runtime(typo))
 
     def test_checked_in_docs_are_not_runtime(self):
         self.assertFalse(is_runtime("docs/HANDOFF.md"))

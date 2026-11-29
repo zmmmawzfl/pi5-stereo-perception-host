@@ -2,6 +2,8 @@
 
 > **已部署机器只看实时演示：** 现役 Mac checkout 是 `~/stereo/releases/640-bgr-20261129/macos-pc`，不需要搬仓库、重装 Docker 或重新标定。打开[原生 ROS 2 / Foxglove 操作步骤](ros2_foxglove.md#mac-start)，按「Mac A/B → 显示机隧道 → 对应端口 → 导入布局」执行。
 >
+> **手上有 Pi 的私有备份，要找回 Mac 的项目和标定？** 见[从快照恢复 Mac 项目](mac_project_restore.md)。先解到空目录校验，不要覆盖现役工作树。
+>
 > 本手册其余部分面向从零准备开发机和可选 Docker 验证，不是现役演示的前置条件。
 >
 > **2026-11-01 验证进展**：macOS 原生（Apple M2、8 GB、macOS 27.2、Python 3.14.6、

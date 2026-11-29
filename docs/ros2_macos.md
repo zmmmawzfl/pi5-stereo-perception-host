@@ -1,4 +1,4 @@
-# 在 Mac 上跑 ROS 2（2026-11-28 实测）
+# 在 Mac 上跑 ROS 2（2026-11-29 实机复核）
 
 > 结论先说：**Mac 上能跑 ROS 2**，但不是官方二进制 —— 用 **robostack 的 conda 包（osx-arm64, humble）**。
 > 本机（Mac mini M2，macOS 27.2）已装好并验证：`ros2 pkg list` 189 个包、`rclpy` 可用、
@@ -61,26 +61,28 @@ python -c "import cv2, zmq; print(cv2.__version__, hasattr(cv2,'ximgproc'), zmq.
 ## 4. 跑 `pointcloud_node`（离线回放，不需要相机）
 
 ```bash
-cd ~/stereo/macos-pc
+cd ~/stereo/releases/640-bgr-20261129/macos-pc  # 现役 Mac；其他机器进自己的 host 仓库
 python -m pc.ros2.pointcloud_node \
-    --calib data/calib/stereo_calib_640.npz \
-    --replay-root ../raspberry-pi/data/recordings/calib_board2_640 \
+    --config configs/pc640.yaml --calib data/calib/stereo_calib_640.npz \
+    --replay-root "$HOME/stereo/raspberry-pi/data/recordings/calib_board2_640" \
     --publish-hz 4 --idle-timeout 60
 ```
 
 有相机时把 `--replay-root` 换成 `--endpoint tcp://10.42.0.1:5555`（Pi 的 `pi.service` 推流）。
 
-实测（640 档、20 对回放、CycloneDDS 默认）：
+实测（640 档、CycloneDDS 默认；v4 校正图的**宽×高是 480×640**）：
 
 | 话题 | 类型 | 实测 |
 |---|---|---|
 | `/stereo/points` | sensor_msgs/PointCloud2 | 6565 点、point_step **16**、frame `camera_left` |
 | `/stereo/objects` | std_msgs/String | JSON：pair_id / objects / coverage / timings_ms |
-| `/stereo/left/image_rect` | sensor_msgs/Image | bgr8 640×480（step 1440） |
-| `/stereo/depth` | sensor_msgs/Image | 16UC1 640×480（step 1280），mm，0=无效 |
+| `/stereo/left/image_rect` | sensor_msgs/Image | bgr8 480×640（step 1440） |
+| `/stereo/depth` | sensor_msgs/Image | 16UC1 480×640（step 960），mm，0=无效 |
 | `/stereo/left/camera_info` | sensor_msgs/CameraInfo | 来自 npz 的 P1 |
 
 `ros2 topic list --no-daemon` 能看到全部 7 个话题；用 rclpy 订阅 8 秒计到 **20/20/20/20**（点云/对象/左图/深度各 20 条）。
+
+2026-11-29 修正色序后，用真实 Pi 流另测：Mac 的订阅端在点云、对象、左图、深度、CameraInfo **各收到 24 条**；末帧点云 8363 点 × 16 字节，`fx=482.779`。节点已纠正 Ctrl-C 重复关闭 ROS context，以及有界回放完成后仍 spin 的问题。Ctrl-C、`--max-pairs 30`、32 对回放自然结束、空闲超时四种情况在该机均退出 0；并非对 Foxglove 界面渲染的复测。
 
 ## 5. Foxglove 看 3D（不需要 rviz）
 

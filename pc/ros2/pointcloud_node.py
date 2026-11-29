@@ -112,6 +112,7 @@ def _pack_camera_info(CameraInfo, calib: CalibrationResult, frame_id: str, stamp
 def run(args: argparse.Namespace) -> int:
     try:
         import rclpy
+        from rclpy.executors import ExternalShutdownException
         from rclpy.node import Node
         from rclpy.qos import qos_profile_sensor_data
         from sensor_msgs.msg import CameraInfo, Image, PointCloud2, PointField
@@ -140,10 +141,11 @@ def run(args: argparse.Namespace) -> int:
     depth_pub = node.create_publisher(Image, cfg.pointcloud.depth_topic, qos)
     info_pub = node.create_publisher(CameraInfo, cfg.pointcloud.camera_info_topic, qos)
     obj_pub = node.create_publisher(String, cfg.pointcloud.objects_topic, qos)
-    node.get_logger().info(
-        f"publishing cloud={cfg.pointcloud.cloud_topic} depth={cfg.pointcloud.depth_topic} "
-        f"objects={cfg.pointcloud.objects_topic} voxel={voxel}m rate={rate_hz}Hz"
-    )
+    if rclpy.ok():
+        node.get_logger().info(
+            f"publishing cloud={cfg.pointcloud.cloud_topic} depth={cfg.pointcloud.depth_topic} "
+            f"objects={cfg.pointcloud.objects_topic} voxel={voxel}m rate={rate_hz}Hz"
+        )
 
     stop = threading.Event()
     stats = {"pairs": 0, "points": 0, "latency_ms": []}
@@ -154,62 +156,87 @@ def run(args: argparse.Namespace) -> int:
         idle_timeout_s=args.idle_timeout,
     )
 
+    # PairFeed 可能仍在等网络帧。只在 ROS 发布段持锁，销毁节点无需等到网络超时。
+    publishing = threading.Lock()
+    worker_failed = threading.Event()
+
+    def publish(item, result, t0) -> None:
+        stamp = node.get_clock().now().to_msg()
+        points, colors = cloud_from_result(
+            result, calib, stride=stride,
+            max_depth_m=cfg.pointcloud.max_depth_m, voxel_size_m=voxel,
+        )
+        cloud_pub.publish(_pack_pointcloud2(PointCloud2, PointField, points, colors, frame_id, stamp))
+        if not args.no_images:
+            image_pub.publish(_pack_image(Image, result.rectified_left, "bgr8", frame_id, stamp))
+            depth_pub.publish(_pack_image(Image, result.depth, "16UC1", frame_id, stamp))
+            info_pub.publish(_pack_camera_info(CameraInfo, calib, frame_id, stamp))
+        payload = {
+            "pair_id": item.pair_id,
+            "skew_ms": item.skew_ns / 1e6,
+            "objects": [o.to_dict() for o in result.objects],
+            "coverage": float(result.fused.coverage),
+            "timings_ms": {k: round(v, 3) for k, v in result.timings_ms.items()},
+        }
+        obj_pub.publish(String(data=json.dumps(payload, ensure_ascii=False)))
+        stats["pairs"] += 1
+        stats["points"] = len(points)
+        stats["latency_ms"].append((time.perf_counter() - t0) * 1000.0)
+        if stats["pairs"] % 30 == 0 and rclpy.ok():
+            node.get_logger().info(
+                f"pairs={stats['pairs']} points={len(points)} "
+                f"objects={len(result.objects)}"
+            )
+
     def loop() -> None:
         try:
             for item in feed:
-                if stop.is_set():
+                if stop.is_set() or not rclpy.ok():
                     break
                 t0 = time.perf_counter()
                 result = pipeline.process(item.left, item.right)
-                stamp = node.get_clock().now().to_msg()
-                points, colors = cloud_from_result(
-                    result, calib, stride=stride,
-                    max_depth_m=cfg.pointcloud.max_depth_m, voxel_size_m=voxel,
-                )
-                cloud_pub.publish(_pack_pointcloud2(PointCloud2, PointField, points, colors, frame_id, stamp))
-                if not args.no_images:
-                    image_pub.publish(_pack_image(Image, result.rectified_left, "bgr8", frame_id, stamp))
-                    depth_pub.publish(_pack_image(Image, result.depth, "16UC1", frame_id, stamp))
-                    info_pub.publish(_pack_camera_info(CameraInfo, calib, frame_id, stamp))
-                payload = {
-                    "pair_id": item.pair_id,
-                    "skew_ms": item.skew_ns / 1e6,
-                    "objects": [o.to_dict() for o in result.objects],
-                    "coverage": float(result.fused.coverage),
-                    "timings_ms": {k: round(v, 3) for k, v in result.timings_ms.items()},
-                }
-                obj_pub.publish(String(data=json.dumps(payload, ensure_ascii=False)))
-                stats["pairs"] += 1
-                stats["points"] = len(points)
-                stats["latency_ms"].append((time.perf_counter() - t0) * 1000.0)
-                if stats["pairs"] % 30 == 0:
-                    node.get_logger().info(
-                        f"pairs={stats['pairs']} points={len(points)} "
-                        f"objects={len(result.objects)}"
-                    )
+                with publishing:
+                    if stop.is_set() or not rclpy.ok():
+                        break
+                    try:
+                        publish(item, result, t0)
+                    except RuntimeError:
+                        # SIGINT 也可能在调用发布器期间关闭 context。
+                        if not rclpy.ok():
+                            break
+                        raise
                 period = 1.0 / rate_hz
                 dt = time.perf_counter() - t0
-                if dt < period:
-                    time.sleep(period - dt)
-        except Exception as exc:  # pragma: no cover - 线程内异常要能看见
-            node.get_logger().error(f"receive loop 停止: {exc}")
+                if dt < period and stop.wait(period - dt):
+                    break
+        except Exception as exc:
+            worker_failed.set()
+            print(f"receive loop 停止: {exc}", file=sys.stderr)
         finally:
-            if feed.stats is not None:
-                node.get_logger().info(f"pairing: {feed.stats.as_dict()}")
             stop.set()
 
     worker = threading.Thread(target=loop, name="stereo-receive", daemon=True)
     worker.start()
     try:
-        rclpy.spin(node)
-    except KeyboardInterrupt:
+        while not stop.is_set() and rclpy.ok():
+            rclpy.spin_once(node, timeout_sec=0.1)
+    except (KeyboardInterrupt, ExternalShutdownException):
         pass
+    except RuntimeError:
+        # context 可能在 ok() 检查和执行器建立等待集之间已关闭。
+        if rclpy.ok():
+            raise
     finally:
         stop.set()
         worker.join(timeout=2.0)
-        node.destroy_node()
-        rclpy.shutdown()
-    return 0
+        try:
+            with publishing:
+                if rclpy.ok() and feed.stats is not None:
+                    node.get_logger().info(f"pairing: {feed.stats.as_dict()}")
+                node.destroy_node()
+        finally:
+            rclpy.try_shutdown()
+    return int(worker_failed.is_set())
 
 
 def main(argv: Optional[list[str]] = None) -> int:

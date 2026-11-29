@@ -1,0 +1,22 @@
+# pc640 的远景点云发布档；与 pc640.yaml 相比，只有点云输出裁剪从 6 m 放宽至 10 m。
+# 不改变匹配搜索范围、LR、有效掩码、每像素深度或检测器；不会让相机“测得更远”。
+# 10 m 不是精度或可探测距离保证；稀疏、遮挡、低纹理处仍可能缺测或错测。
+camera:
+  width: 640
+  height: 480
+  fps: 15
+
+calib:
+  calib_path: data/calib/stereo_calib_640.npz
+
+sgbm:
+  min_depth_m: 0.5
+  texture_threshold: 4.0
+  fuse_texture_gate: false
+
+detect:
+  backend: color
+
+pointcloud:
+  voxel_size_m: 0.03
+  max_depth_m: 10.0

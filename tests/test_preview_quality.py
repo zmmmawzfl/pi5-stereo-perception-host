@@ -143,7 +143,9 @@ class TestPreviewQuality(unittest.TestCase):
         d = np.array([[0.125, 0.5, 2.25, 4.0, 8.0, 0, np.nan, -np.inf, np.inf, -3, 1]], np.float32)
         mask = np.ones(d.shape, bool)
         mask[0, -1] = False
-        lut = cv2.applyColorMap(np.arange(256, dtype='u1'), cv2.COLORMAP_TURBO)[:, 0]
+        # 显式给成 256×1 图，避免不同 OpenCV 把一维输入当成 1×256 行向量
+        lut = cv2.applyColorMap(np.arange(256, dtype='u1').reshape(256, 1),
+                                cv2.COLORMAP_TURBO)[:, 0]
         view = depth_colormap(d, mask, depth_range_m=(0.5, 4))
         np.testing.assert_array_equal(view[0, :5], lut[[0, 0, 127, 255, 255]])
         self.assertFalse(view[0, 5:].any())

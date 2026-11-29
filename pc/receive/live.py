@@ -24,7 +24,7 @@ import cv2
 from pc.calib.calibrate import CalibrationResult
 from pc.depth.pointcloud import cloud_from_result, write_ply
 from pc.pipeline import build_pipeline
-from pc.receive.preview import PreviewServer, composite
+from pc.receive.preview import PreviewServer, composite, validate_depth_range
 from pc.receive.sources import PairFeed
 from pc.validate.resources import ResourceMonitor
 from pc.validate.visualize import draw_objects, source_map
@@ -49,10 +49,16 @@ def main(argv: Optional[list[str]] = None) -> int:
     ap.add_argument("--preview-host", default="0.0.0.0")
     ap.add_argument("--preview-scale", type=float, default=1.0,
                     help="预览图缩放（1.0 = 原尺寸；0.5 可省一半带宽）")
+    ap.add_argument("--preview-depth-range", type=float, nargs=2, metavar=("MIN", "MAX"),
+                    help="固定预览色标范围（米，0 < MIN < MAX）；默认逐帧 2–98 分位，不影响测距")
     ap.add_argument("--preview-quality", type=int, default=80)
     ap.add_argument("--preview-every", type=int, default=1,
                     help="每 N 对更新一次预览")
     args = ap.parse_args(argv)
+    try:
+        depth_range = validate_depth_range(args.preview_depth_range)
+    except ValueError as exc:
+        ap.error(f"--preview-depth-range: {exc}")
 
     cfg = load_config(args.config)
     calib = CalibrationResult.load(args.calib)
@@ -111,7 +117,8 @@ def main(argv: Optional[list[str]] = None) -> int:
                 now = recent[-1]
                 span = now - recent[0] if len(recent) > 1 else 0.0
                 fps_now = (len(recent) - 1) / span if span > 1e-6 else 0.0
-                preview.update(composite(result, calib, args.preview_scale), {
+                view = composite(result, calib, args.preview_scale, depth_range_m=depth_range)
+                preview.update(view, {
                     "pair_id": item.pair_id,
                     "fps": fps_now,
                     "coverage_pct": float(result.fused.coverage) * 100.0,

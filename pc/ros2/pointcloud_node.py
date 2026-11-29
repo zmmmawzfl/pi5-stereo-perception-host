@@ -22,11 +22,13 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import sys
 import threading
 import time
 from array import array
-from pathlib import Path
+from collections import deque
+from contextlib import ExitStack
 from typing import Optional
 
 import numpy as np
@@ -34,6 +36,7 @@ import numpy as np
 from pc.calib.calibrate import CalibrationResult
 from pc.depth.pointcloud import cloud_from_result
 from pc.pipeline import build_pipeline
+from pc.receive import preview as web_preview
 from pc.receive.sources import PairFeed
 from shared.config import load_config
 
@@ -129,6 +132,47 @@ def _pack_camera_info(CameraInfo, calib: CalibrationResult, frame_id: str, stamp
     return msg
 
 
+class _LatestForRos:
+    """仅保留一个未发布结果；等待时间与新输入到达无关，慢 ROS 不反压预览。"""
+
+    def __init__(self, period: float) -> None:
+        self.period = period
+        self.ready = threading.Condition()
+        self.pending = None
+        self.finished = False
+        self.next_at = -math.inf
+
+    def offer(self, item, result) -> None:
+        with self.ready:
+            if not self.finished:
+                if self.pending is None:  # 已有结果时只替换，不打扰消费者等到下一时隙
+                    self.ready.notify()
+                self.pending = (item, result)
+
+    def finish(self, *, discard: bool = False) -> None:
+        with self.ready:
+            self.finished = True
+            if discard:
+                self.pending = None
+            self.ready.notify()
+
+    def take(self):
+        with self.ready:
+            while True:
+                now = time.monotonic()
+                delay = self.next_at - now
+                if self.pending is not None and delay <= 0:
+                    entry, self.pending = self.pending, None
+                    # 从本次调度的起点计时，不把发布工作耗时加到周期，也不追发欠账。
+                    self.next_at = now + self.period
+                    return entry
+                # EOF 可等最后一个时隙；超低设定频率不能让有限回放迟迟不退。
+                if self.finished and (self.pending is None or delay > 1.0):
+                    self.pending = None
+                    return None
+                self.ready.wait(min(delay, threading.TIMEOUT_MAX) if self.pending is not None else None)
+
+
 def run(args: argparse.Namespace) -> int:
     try:
         import rclpy
@@ -154,6 +198,17 @@ def run(args: argparse.Namespace) -> int:
     stride = args.stride if args.stride is not None else cfg.pointcloud.stride
     rate_hz = args.publish_hz if args.publish_hz is not None else cfg.pointcloud.publish_rate_hz
 
+    if not math.isfinite(rate_hz) or rate_hz <= 0:
+        print("ROS 发布频率必须是有限正数", file=sys.stderr)
+        return 2
+    period = 1.0 / rate_hz
+
+    preview = None
+    if getattr(args, "preview_port", 0):
+        preview = web_preview.PreviewServer(
+            host=args.preview_host, port=args.preview_port, quality=args.preview_quality,
+        )
+
     rclpy.init()
     node = Node("stereo_perception")
     qos = qos_profile_sensor_data
@@ -169,7 +224,9 @@ def run(args: argparse.Namespace) -> int:
         )
 
     stop = threading.Event()
-    stats = {"pairs": 0, "points": 0, "latency_ms": []}
+    ros_progress = (0, None)  # 最近完成的 (发布次数, 来源 pair_id)，一次替换整份快照
+    latest = _LatestForRos(period) if preview is not None else None
+    rendering = threading.Lock()
     feed = PairFeed(
         endpoint=args.endpoint,
         replay_root=args.replay_root,
@@ -181,7 +238,8 @@ def run(args: argparse.Namespace) -> int:
     publishing = threading.Lock()
     worker_failed = threading.Event()
 
-    def publish(item, result, t0) -> None:
+    def publish(item, result) -> None:
+        nonlocal ros_progress
         stamp = node.get_clock().now().to_msg()
         points, colors = cloud_from_result(
             result, calib, stride=stride,
@@ -202,45 +260,95 @@ def run(args: argparse.Namespace) -> int:
             "timings_ms": {k: round(v, 3) for k, v in result.timings_ms.items()},
         }
         obj_pub.publish(String(data=json.dumps(payload, ensure_ascii=False)))
-        stats["pairs"] += 1
-        stats["points"] = len(points)
-        stats["latency_ms"].append((time.perf_counter() - t0) * 1000.0)
-        if stats["pairs"] % 30 == 0 and rclpy.ok():
+        published = ros_progress[0] + 1
+        ros_progress = (published, item.pair_id)
+        if published % 30 == 0 and rclpy.ok():
             node.get_logger().info(
-                f"pairs={stats['pairs']} points={len(points)} "
+                f"pairs={published} points={len(points)} "
                 f"objects={len(result.objects)}"
             )
 
-    def loop() -> None:
+    def publish_if_running(item, result) -> bool:
+        with publishing:
+            if stop.is_set() or not rclpy.ok():
+                return False
+            try:
+                publish(item, result)
+            except RuntimeError:
+                # SIGINT 也可能在调用发布器期间关闭 context。
+                if not rclpy.ok():
+                    return False
+                raise
+        return True
+
+    def ros_loop() -> None:
         try:
-            for item in feed:
+            while not stop.is_set() and rclpy.ok():
+                entry = latest.take()
+                if entry is None or not publish_if_running(*entry):
+                    break
+        except Exception as exc:
+            worker_failed.set()
+            print(f"ROS publish loop 停止: {exc}", file=sys.stderr)
+        finally:
+            stop.set()
+
+    def loop() -> None:
+        recent = deque(maxlen=120)
+        try:
+            for processed, item in enumerate(feed, 1):
                 if stop.is_set() or not rclpy.ok():
                     break
                 t0 = time.perf_counter()
                 result = pipeline.process(item.left, item.right)
-                with publishing:
-                    if stop.is_set() or not rclpy.ok():
-                        break
-                    try:
-                        publish(item, result, t0)
-                    except RuntimeError:
-                        # SIGINT 也可能在调用发布器期间关闭 context。
-                        if not rclpy.ok():
+                if latest is not None:
+                    with rendering:
+                        if stop.is_set() or not rclpy.ok():
                             break
-                        raise
-                period = 1.0 / rate_hz
+                        latest.offer(item, result)
+                        panel = web_preview.composite(result, calib, depth_range_m=args.preview_depth_range)
+                        now = time.monotonic()
+                        published, ros_pair_id = ros_progress
+                        recent.append((now, published))
+                        span = now - recent[0][0]
+                        preview.update(panel, {
+                            "pair_id": item.pair_id, "processed_pairs": processed,
+                            "ros_pairs": published, "ros_pair_id": ros_pair_id,
+                            "fps": (len(recent) - 1) / span if span > 0 else 0.0,
+                            "ros_fps": (published - recent[0][1]) / span if span > 0 else 0.0,
+                            "coverage_pct": float(result.fused.coverage) * 100.0,
+                            "total_ms": float(result.timings_ms["total"]), "objects": len(result.objects),
+                        })
+                    continue  # 不让 ROS 节拍限制下一次接收或预览
+                if not publish_if_running(item, result):
+                    break
                 dt = time.perf_counter() - t0
                 if dt < period and stop.wait(period - dt):
                     break
         except Exception as exc:
             worker_failed.set()
+            stop.set()
             print(f"receive loop 停止: {exc}", file=sys.stderr)
         finally:
-            stop.set()
+            if latest is None:
+                stop.set()
+            else:
+                latest.finish(discard=stop.is_set())  # 正常 EOF 由 ROS 消费者排完最后一项再退出
 
-    worker = threading.Thread(target=loop, name="stereo-receive", daemon=True)
-    worker.start()
+    workers = []
+    if latest is not None:
+        workers.append(threading.Thread(target=ros_loop, name="stereo-ros-publish", daemon=True))
+    workers.append(threading.Thread(target=loop, name="stereo-receive", daemon=True))
     try:
+        if preview is not None:
+            try:
+                preview.start()
+            except OSError as exc:
+                print(f"启动预览失败: {exc}", file=sys.stderr)
+                return 2
+            print(f"[preview] 浏览器打开 {preview.url}（Ctrl-C 结束）", flush=True)
+        for worker in workers:
+            worker.start()
         while not stop.is_set() and rclpy.ok():
             rclpy.spin_once(node, timeout_sec=0.1)
     except (KeyboardInterrupt, ExternalShutdownException):
@@ -251,14 +359,20 @@ def run(args: argparse.Namespace) -> int:
             raise
     finally:
         stop.set()
-        worker.join(timeout=2.0)
+        if latest is not None:
+            latest.finish(discard=True)
         try:
-            with publishing:
+            for worker in workers:
+                if worker.ident is not None:  # 绑定端口失败时线程尚未启动
+                    worker.join(timeout=2.0)
+        finally:
+            with rendering, publishing, ExitStack() as cleanup:
+                cleanup.callback(rclpy.try_shutdown)
+                cleanup.callback(node.destroy_node)
+                if preview is not None:
+                    cleanup.callback(preview.close)
                 if rclpy.ok() and feed.stats is not None:
                     node.get_logger().info(f"pairing: {feed.stats.as_dict()}")
-                node.destroy_node()
-        finally:
-            rclpy.try_shutdown()
     return int(worker_failed.is_set())
 
 
@@ -277,7 +391,26 @@ def main(argv: Optional[list[str]] = None) -> int:
     ap.add_argument("--stride", type=int, default=None)
     ap.add_argument("--publish-hz", type=float, default=None)
     ap.add_argument("--no-images", action="store_true", help="只发点云/对象，不发图像")
+    ap.add_argument("--preview-port", type=int, default=0,
+                    help="共享同一处理结果供浏览器预览；0=关闭（默认）")
+    ap.add_argument("--preview-host", default="127.0.0.1", help="预览监听地址，默认仅本机")
+    ap.add_argument("--preview-quality", type=int, default=80, help="预览 JPEG 质量（1–100）")
+    ap.add_argument("--preview-depth-range", type=float, nargs=2, metavar=("MIN", "MAX"),
+                    help="固定预览深度色标范围（米）；默认按帧自适应")
     args = ap.parse_args(argv)
+    if not 0 <= args.preview_port <= 65535:
+        ap.error("--preview-port 必须在 0–65535 之间")
+    if not args.preview_host.strip():
+        ap.error("--preview-host 不可为空")
+    if not 1 <= args.preview_quality <= 100:
+        ap.error("--preview-quality 必须在 1–100 之间")
+    if args.publish_hz is not None and not (math.isfinite(args.publish_hz) and args.publish_hz > 0):
+        ap.error("--publish-hz 必须是有限正数")
+    if args.preview_depth_range is not None:
+        try:
+            args.preview_depth_range = web_preview.validate_depth_range(args.preview_depth_range)
+        except ValueError as exc:
+            ap.error(f"--preview-depth-range: {exc}")
     return run(args)
 
 

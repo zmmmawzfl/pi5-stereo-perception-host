@@ -12,11 +12,11 @@
 from __future__ import annotations
 
 import json
+import math
 import socket
 import threading
-import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Optional, Sequence
 
 import cv2
 import numpy as np
@@ -34,27 +34,78 @@ def _local_ip() -> str:
         sock.close()
 
 
-def depth_colormap(depth: np.ndarray, valid: Optional[np.ndarray] = None) -> np.ndarray:
-    """把深度图转成 Turbo 伪彩色；无效像素压成暗灰。"""
+def validate_depth_range(depth_range_m: Optional[Sequence[float]]) -> Optional[tuple[float, float]]:
+    """校验预览的固定米制色标；None 保留逐帧自适应。"""
+    if depth_range_m is None:
+        return None
+    message = "深度色标需要两个有限的米数，满足 0 < MIN < MAX"
+    if isinstance(depth_range_m, (str, bytes)):
+        raise ValueError(message)
+    try:
+        lo, hi = depth_range_m
+        lo, hi = float(lo), float(hi)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise ValueError(message) from exc
+    if not (0.0 < lo < hi and math.isfinite(hi)):
+        raise ValueError(message)
+    return lo, hi
+
+
+def _limits(d, mask):
+    # 布尔索引已生成独占的一维副本；percentile 可原地 partition，不碰米制输入。
+    samples = d[mask]
+    if not samples.size:
+        return None
+    lo, hi = np.percentile(samples, (2, 98), overwrite_input=True)
+    return lo, hi
+
+
+def _depth_view(depth, valid, fixed, *, need_bar):
     d = np.asarray(depth, dtype=np.float32)
-    vis = np.zeros((*d.shape, 3), np.uint8)
-    mask = np.isfinite(d) & (d > 0)
-    if valid is not None:
-        mask &= np.asarray(valid, dtype=bool)
-    if not mask.any():
-        return vis
-    lo, hi = np.percentile(d[mask], (2, 98))
-    if not np.isfinite(lo) or not np.isfinite(hi) or hi - lo < 1e-3:
-        hi = lo + 1e-3
-    norm = np.clip((d - lo) / (hi - lo), 0.0, 1.0)
-    norm = np.where(mask, norm, 0.0)  # NaN 会被 astype 变成 0 并报 RuntimeWarning
-    color = cv2.applyColorMap((norm * 255).astype(np.uint8), cv2.COLORMAP_TURBO)
-    vis[mask] = color[mask]
-    return vis
+    positive = np.isfinite(d) & (d > 0)
+    mask = positive if valid is None else positive & np.asarray(valid, dtype=bool)
+    if fixed is None:
+        limits = bar = _limits(d, mask)
+        # 旧色图只看 fused.valid，旧状态条看所有正有限 Z，两者未必相同。
+        if need_bar and mask is not positive and not np.array_equal(mask, positive):
+            bar = _limits(d, positive)
+        if limits is None:
+            return np.zeros((*d.shape, 3), np.uint8), bar or (0.0, 0.0)
+        lo, hi = limits
+        if hi - lo < 1e-3:
+            hi = lo + 1e-3  # 只扩展颜色分母，状态条仍报告原始分位数
+        norm = d - lo  # 保留旧 NumPy 表达式的精度和截断次序
+    else:
+        lo, hi = bar = fixed
+        if not mask.any():
+            return np.zeros((*d.shape, 3), np.uint8), bar
+        # 命令行可给出任意有限 float 范围，不先把边界压成 float32。
+        norm = np.subtract(d, lo, dtype=np.float64)
+
+    span = hi - lo
+    # NumPy 1.x 偶尔只在第二步（除法）提升精度；通常可复用减法缓冲。
+    out = norm if np.result_type(norm, span) == norm.dtype else None
+    with np.errstate(divide="ignore", invalid="ignore", over="ignore"):
+        norm = np.divide(norm, span, out=out)
+    np.fmax(norm, 0.0, out=norm)  # NaN 也变成 0；下方再将无效色置黑
+    np.minimum(norm, 1.0, out=norm)
+    norm *= 255
+    color = cv2.applyColorMap(norm.astype(np.uint8), cv2.COLORMAP_TURBO)
+    cv2.bitwise_and(color, 0, dst=color, mask=(~mask).view(np.uint8))
+    return color, bar
 
 
-def composite(result: Any, calib: Any, scale: float = 1.0) -> np.ndarray:
-    """左：校正图 + 物体框；右：深度伪彩色。两侧同高，底部状态条。"""
+def depth_colormap(depth: np.ndarray, valid: Optional[np.ndarray] = None, *,
+                   depth_range_m: Optional[Sequence[float]] = None) -> np.ndarray:
+    """Turbo 伪彩色；无效像素为黑。可选固定米制色标仅影响显示。"""
+    color, _ = _depth_view(depth, valid, validate_depth_range(depth_range_m), need_bar=False)
+    return color
+
+
+def composite(result: Any, calib: Any, scale: float = 1.0, *,
+              depth_range_m: Optional[Sequence[float]] = None) -> np.ndarray:
+    """左：校正图 + 物体框；右：深度伪彩色。默认自适应，也可固定米制色标。"""
+    fixed = validate_depth_range(depth_range_m)
     left = np.asarray(result.rectified_left)
     if left.ndim == 2:
         left = cv2.cvtColor(left, cv2.COLOR_GRAY2BGR)
@@ -62,34 +113,30 @@ def composite(result: Any, calib: Any, scale: float = 1.0) -> np.ndarray:
         from pc.validate.visualize import draw_objects
 
         left = draw_objects(left, result.objects, calib)
-    depth = depth_colormap(result.depth, getattr(result.fused, "valid", None))
-    if depth.shape[:2] != left.shape[:2]:
-        depth = cv2.resize(depth, (left.shape[1], left.shape[0]), interpolation=cv2.INTER_NEAREST)
-    panel = np.hstack([left, depth])
-    bar = np.zeros((28, panel.shape[1], 3), np.uint8)
+    depth, (lo, hi) = _depth_view(result.depth, getattr(result.fused, "valid", None),
+                                  fixed, need_bar=True)
+    h, w = left.shape[:2]
+    if depth.shape[:2] != (h, w):
+        depth = cv2.resize(depth, (w, h), interpolation=cv2.INTER_NEAREST)
+
+    bar = np.zeros((28, w * 2, 3), np.uint8)
     cov = float(getattr(result.fused, "coverage", 0.0)) * 100.0
     total = float(result.timings_ms.get("total", 0.0))
-    text = (
-        "pair {} | objects {} | coverage {:.1f}% | {:.0f} ms | Z 2-98%: "
-        "{:.2f}-{:.2f} m".format(
-            result.frame_id, len(result.objects), cov, total,
-            _percentile(result.depth, 2), _percentile(result.depth, 98),
-        )
-    )
+    info = f"pair {result.frame_id} | objects {len(result.objects)} | coverage {cov:.1f}% | {total:.0f} ms"
+    if fixed is None:
+        text = f"{info} | Z 2-98%: {lo:.2f}-{hi:.2f} m"
+    else:
+        text = f"Z fixed: min={lo} m max={hi} m | {info}"
     cv2.putText(bar, text, (8, 19), cv2.FONT_HERSHEY_SIMPLEX, 0.5,
                 (230, 230, 230), 1, cv2.LINE_AA)
-    panel = np.vstack([panel, bar])
+    # 不再 hstack 完整左右图后又因 vstack 状态条而复制整幅。
+    panel = np.empty((h + 28, w * 2, 3), dtype=np.result_type(left.dtype, np.uint8))
+    panel[:h, :w] = left
+    panel[:h, w:] = depth
+    panel[h:] = bar
     if scale and abs(scale - 1.0) > 1e-3:
         panel = cv2.resize(panel, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
     return panel
-
-
-def _percentile(depth: np.ndarray, q: float) -> float:
-    d = np.asarray(depth, dtype=np.float32)
-    mask = np.isfinite(d) & (d > 0)
-    if not mask.any():
-        return 0.0
-    return float(np.percentile(d[mask], q))
 
 
 def _page(title: str) -> bytes:
@@ -130,6 +177,7 @@ class PreviewServer:
         self.quality = int(quality)
         self.title = title
         self._cond = threading.Condition()
+        self._streams: set[socket.socket] = set()
         self._jpeg: Optional[bytes] = None
         self._seq = 0
         self._stats: Dict[str, Any] = {"pair_id": -1, "fps": 0.0,
@@ -146,7 +194,11 @@ class PreviewServer:
 
     @property
     def url(self) -> str:
-        return "http://{}:{}/".format(_local_ip(), self.port)
+        httpd = self._httpd
+        host = httpd.server_address[0] if httpd is not None else self.host
+        if host in ("", "0.0.0.0"):
+            host = _local_ip()
+        return "http://{}:{}/".format(host, self.port)
 
     def start(self) -> "PreviewServer":
         srv = self
@@ -192,30 +244,34 @@ class PreviewServer:
                     self.send_error(404)
 
             def _stream(self):
-                self.send_response(200)
-                self.send_header("Content-Type",
-                                 "multipart/x-mixed-replace; boundary=frame")
-                self.send_header("Cache-Control", "no-cache")
-                self.end_headers()
-                last = -1
+                with srv._cond:
+                    if srv._httpd is not self.server:
+                        return
+                    srv._streams.add(self.connection)
                 try:
+                    self.send_response(200)
+                    self.send_header("Content-Type", "multipart/x-mixed-replace; boundary=frame")
+                    self.send_header("Cache-Control", "no-cache")
+                    self.end_headers()
+                    last = -1
                     while True:
                         with srv._cond:
-                            if srv._seq == last:
-                                srv._cond.wait(2.0)
-                            seq, buf = srv._seq, srv._jpeg
-                        if buf is None:
-                            time.sleep(0.05)
-                            continue
-                        last = seq
+                            srv._cond.wait_for(lambda: srv._httpd is not self.server or
+                                               (srv._jpeg is not None and srv._seq != last))
+                            if srv._httpd is not self.server:
+                                return
+                            last, buf = srv._seq, srv._jpeg
                         self.wfile.write(b"--frame\r\n")
                         self.wfile.write(b"Content-Type: image/jpeg\r\n")
                         self.wfile.write(
                             "Content-Length: {}\r\n\r\n".format(len(buf)).encode("ascii"))
                         self.wfile.write(buf)
                         self.wfile.write(b"\r\n")
-                except (BrokenPipeError, ConnectionResetError, OSError):
+                except OSError:  # 客户端断连或 close() 打断阻塞的 write
                     return
+                finally:
+                    with srv._cond:
+                        srv._streams.discard(self.connection)
 
         self._httpd = ThreadingHTTPServer((self.host, self._port), Handler)
         self._httpd.daemon_threads = True
@@ -239,7 +295,16 @@ class PreviewServer:
             self._cond.notify_all()
 
     def close(self) -> None:
-        if self._httpd is not None:
-            self._httpd.shutdown()
-            self._httpd.server_close()
-            self._httpd = None
+        with self._cond:
+            httpd, self._httpd = self._httpd, None
+            if httpd is None:
+                return
+            streams = tuple(self._streams)
+            self._cond.notify_all()  # 包括从未收到首帧、或正等下一帧的 /stream
+        for conn in streams:
+            try:
+                conn.shutdown(socket.SHUT_RDWR)  # 慢客户端可能正堵在 sendall，而非 wait_for
+            except OSError:
+                pass  # 已断开
+        httpd.shutdown()
+        httpd.server_close()

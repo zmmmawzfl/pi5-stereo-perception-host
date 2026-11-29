@@ -1,6 +1,6 @@
 # 在 Mac 上跑 ROS 2：原生环境与 v4 640 回放
 
-现役 Mac mini M2 使用 robostack Humble（osx-arm64），不用 Docker 或 rviz2。实时演示入口是[原生节点 → 回环 bridge → Foxglove 3D](ros2_foxglove.md#mac-start)。本轮结果见[release03 实机验收](ros2_foxglove.md#release03-result)；下列标为「历史」的计数来自先前订阅或握手。
+现役 Mac mini M2 使用 robostack Humble（osx-arm64），不用 Docker 或 rviz2。实时演示入口是[原生节点 → 回环 bridge → Foxglove 3D](ros2_foxglove.md#mac-start)。此前分进程对照见[release03 实机验收](ros2_foxglove.md#release03-result)；下列标为「历史」的计数来自先前订阅或握手。
 
 ## 1. 为什么不是 `apt install ros-humble-...`
 
@@ -38,8 +38,7 @@ micromamba install -y -n ros -c robostack-humble -c conda-forge ros-humble-foxgl
 ```
 
 > 装完是 **Python 3.14**（robostack 的 np2py314 构建），和 `~/stereo/.venv`（3.11）**互不干扰**：
-> 在 ROS 环境里跑 `pc.ros2.pointcloud_node`，在 venv 里跑 `pc.receive.live`（浏览器预览那条线）。
-> 两边用同一份仓库代码、同一份 `stereo_calib_640.npz`，只是解释器不同。
+> 同时看二维预览和 ROS 点云，只在 `ros` 环境运行 `pc.ros2.pointcloud_node --preview-port 8080`，共用一次接收和计算。视觉 venv 的 `pc.receive.live` 只用于不跑 ROS 的独立预览、离线复算或另场对照；正常联调不要把它和节点一起开。
 
 ## 3. 激活并检查（以下输出为历史参考）
 
@@ -63,10 +62,10 @@ cd ~/stereo/releases/640-bgr-20261129/macos-pc  # 现役 Mac；其他机器进�
 python -m pc.ros2.pointcloud_node \
     --config configs/pc640.yaml --calib data/calib/stereo_calib_640.npz \
     --replay-root "$HOME/stereo/raspberry-pi/data/recordings/calib_board2_640" \
-    --cloud-colors packed-rgb --publish-hz 10 --idle-timeout 60
+    --cloud-colors packed-rgb --publish-hz 10 --preview-port 8080 --idle-timeout 60
 ```
 
-有真实 Pi 流时用 `--endpoint tcp://10.42.0.1:5555` 代替 `--replay-root`。v4 640 输入宽×高 640×480；节点读标定的 `rotation_deg=90` 自动转正，不要手工二次旋转。
+回放期间在 Mac 打开 `http://127.0.0.1:8080/`。默认逐帧自适应色标；要对比相同米数的颜色，可追加 `--preview-depth-range .5 4`，不改变深度数据。只要 ROS 可省略 `--preview-port`。有真实 Pi 流时用 `--endpoint tcp://10.42.0.1:5555` 代替 `--replay-root`。v4 640 输入宽×高 640×480；节点读标定的 `rotation_deg=90` 自动转正，不要手工二次旋转。
 
 **历史订阅参考**（640 档，默认 CycloneDDS；v4 校正图宽×高为 480×640）：
 
@@ -86,7 +85,7 @@ python -m pc.ros2.pointcloud_node \
 
 保留默认协议的 ROS 消费者可继续读独立 `r/g/b:UINT8`。演示时启动节点加 `--cloud-colors packed-rgb --publish-hz 10`，在同一 `/stereo/points` 输出 `rgb@12:UINT32`（`0x00RRGGBB`，与默认格式一样为 16 字节/点）。不要同时启两个不同格式的发布者。
 
-[按步骤启动点云和 Foxglove](ros2_foxglove.md)：Mac 的节点与 bridge 各占一个相同 `ros` 环境的终端；bridge 只监听 `127.0.0.1:18765`。另一台授权显示机使用 SSH 本地转发；支持 `foxglove.sdk.v1` 的客户端直连本地 18765。Studio 1.87.0 只发 `foxglove.websocket.v1`，与 bridge 3.6.3 不直接兼容，必须走显示机上的只读点云中继 `ws://127.0.0.1:18766`。从本机 HTTP 静态页面导入[原生布局](../ros2/config/stereo_foxglove_layout.json)；`camera_left` 与帧头一致，无需 TF。该中继不显示图像，不接受发布。
+[按步骤启动共享节点与回环 bridge](ros2_foxglove.md#mac-start)：Mac 的节点与 bridge 各占一个相同 `ros` 环境的终端；bridge 只监听 `127.0.0.1:18765`。另一台授权显示机使用 SSH 本地转发；支持 `foxglove.sdk.v1` 的客户端直连本地 18765。Studio 1.87.0 只发 `foxglove.websocket.v1`，与 bridge 3.6.3 不直接兼容，必须走显示机上的只读点云中继 `ws://127.0.0.1:18766`。从本机 HTTP 静态页面导入[原生布局](../ros2/config/stereo_foxglove_layout.json)；`camera_left` 与帧头一致，无需 TF。该中继不传图像，不接受发布；二维预览走独立的 HTTP 8080，远端使用[同一条 SSH 隧道](ros2_foxglove.md#viewer-connect)，不要公开预览或 bridge。
 
 **历史记录（2026-11-28）**：真实 Pi 流、Mac 节点 `--publish-hz 5`，8 秒内订阅到点云 57 / 深度 56 / 左图 57 / 对象 56；bridge 在当时的 8765 上广播话题。此记录只证明 ROS 消息与 bridge 当时可用。
 

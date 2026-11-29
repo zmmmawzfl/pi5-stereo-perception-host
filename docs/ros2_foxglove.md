@@ -22,15 +22,22 @@ micromamba activate ros
 cd "$HOME/stereo/releases/640-bgr-20261129/macos-pc"
 ```
 
-**终端 A — 发布点云**（只运行一个发布者）：
+**终端 A — 同一个节点发布 ROS 话题并提供二维预览**。先用 `python -m pc.ros2.pointcloud_node --help` 确认当前发布目录含 `--preview-port`，不要再开 `pc.receive.live`：
 
 ```bash
 python -m pc.ros2.pointcloud_node \
   --config configs/pc640.yaml --calib data/calib/stereo_calib_640.npz \
-  --endpoint tcp://10.42.0.1:5555 --cloud-colors packed-rgb --publish-hz 10
+  --endpoint tcp://10.42.0.1:5555 --cloud-colors packed-rgb --publish-hz 10 \
+  --preview-port 8080
 ```
 
-`--publish-hz 10` 是发布限频，不是实测帧率。若消费方依赖原来独立的 `r/g/b`，省略 `--cloud-colors` 或传 `separate`。无相机回放见[原生 ROS 2 手册](ros2_macos.md)。
+开启预览后，Mac 只订阅一次 Pi 帧流，每个收到并配对的左右图只计算一次；每对处理结果都更新预览。ROS 独立地按 `--publish-hz 10` 的上限取**最新**结果发布，慢时替换待发帧，不阻塞预览、不积压补发。10 Hz 不是保证值，也不是浏览器帧率。若只要旧 ROS 发布路径，省略 `--preview-port`（默认 0，关闭）；依赖独立 `r/g/b` 的程序可省略 `--cloud-colors` 或传 `separate`。无相机回放见[原生 ROS 2 手册](ros2_macos.md)。
+
+<a name="shared-preview"></a>
+
+**二维画面**：在 Mac 打开 `http://127.0.0.1:8080/`，从其他授权显示机观看则先建第 3 节的隧道。节点默认只监听回环。`/stats.json` 中 `pair_id` / `processed_pairs` / `fps` 是已处理的输入对；`ros_pair_id` / `ros_pairs` / `ros_fps` 是节点已发布的进度，不是下游订阅器的实收率。
+
+默认深度伪彩按每帧有效深度的 2–98 分位自适应。需要跨帧比色时，在同一命令末尾加 `--preview-depth-range .5 4`（米）：0.5 m 以下和 4 m 以上的有效值显示为对应端点色，无效仍是黑色。它只改预览色标，不裁剪 ROS 深度或点云，也不改变双目测距范围或精度。
 
 **终端 B — bridge 3.6.3 只绑定 Mac 回环**：
 
@@ -57,14 +64,15 @@ QoS 为 sensor data（best effort）。点云 `header.frame_id=camera_left`，X 
 
 ## 3. 显示机：连本地 WebSocket，导入 3D 布局
 
-1. **授权显示机，终端 C**：建立隧道并保持前台运行。若显示机就是这台 Mac，则无需 SSH，直接用本地 18765。
+1. **授权显示机，终端 C**：把二维预览和三维数据分别转发到本机，保持隧道运行。若显示机就是这台 Mac，则无需 SSH。
 
    ```bash
    ssh -N -o ExitOnForwardFailure=yes \
+     -L 127.0.0.1:8080:127.0.0.1:8080 \
      -L 127.0.0.1:18765:127.0.0.1:18765 mac@10.42.0.190
    ```
 
-   备用 Mac 地址为 `192.168.31.111`，仅在已授权且可达的网络上替换 SSH 目标。
+   二维画面打开 `http://127.0.0.1:8080/`；它不是 Foxglove 页面。不看二维时可省略 8080 转发。备用 Mac 地址为 `192.168.31.111`，仅在已授权且可达的网络上替换 SSH 目标。
 
 2. **按客户端选一个端口**。现场的 bridge 3.6.3 只接受 `foxglove.sdk.v1`；Studio 1.87.0 只请求 `foxglove.websocket.v1`。两者直接握手失败，并不会自动选对。
 
@@ -89,7 +97,7 @@ QoS 为 sensor data（best effort）。点云 `header.frame_id=camera_left`，X 
 
 ### release03 实机结果（2026-11-29）
 
-沿用原 v4 双目支架和 640 标定：Pi 通过有线网络送帧，Mac M2 计算并发布 ROS 2 消息，Pi 的 Chrome 通过只读中继在真正的 Studio 1.87.0 原生 3D 面板显示点云。
+这次旧版分进程对照同时运行独立 `live` 预览和 ROS 节点，并非上面共享节点的性能结果。沿用原 v4 双目支架和 640 标定：Pi 通过有线网络送帧，Mac M2 计算并发布 ROS 2 消息，Pi 的 Chrome 通过只读中继在真正的 Studio 1.87.0 原生 3D 面板显示点云。
 
 | 观测位置 | 本次结果 |
 |---|---|

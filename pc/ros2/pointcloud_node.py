@@ -8,8 +8,8 @@
   /stereo/depth           sensor_msgs/Image        16UC1，单位 mm，0=无效
   /stereo/objects         std_msgs/String          JSON：2D 框、3D 中心、来源
 
-默认 QoS 为 sensor data（best effort）。点云字段 x/y/z float32 + r/g/b uint8，
-point_step=16，Foxglove 3D 面板可直接按 RGB 上色。
+默认 QoS 为 sensor data（best effort）。点云默认使用独立 r/g/b uint8 字段；
+Foxglove 3D 的 RGB 模式可用 --cloud-colors packed-rgb。两种格式均为 16 字节/点。
 
 用法（需先安装 ROS 2 + rclpy）：
     source /opt/ros/humble/setup.bash
@@ -25,6 +25,7 @@ import json
 import sys
 import threading
 import time
+from array import array
 from pathlib import Path
 from typing import Optional
 
@@ -37,8 +38,16 @@ from pc.receive.sources import PairFeed
 from shared.config import load_config
 
 
+def _ros_byte_array(data: np.ndarray) -> array:
+    """从 C 连续数据复制一次；ROS 的公开 data setter 可直接接收自有的 array('B')。"""
+    payload = array("B")
+    if data.size:  # 空的多维视图不能总是 cast
+        payload.frombytes(memoryview(data).cast("B"))
+    return payload
+
+
 def _pack_pointcloud2(PointCloud2, PointField, points: np.ndarray, colors: np.ndarray,
-                      frame_id: str, stamp) -> object:
+                      frame_id: str, stamp, cloud_colors: str = "separate") -> object:
     """把 (N,3) float32 点 + (N,3) BGR uint8 打包成 PointCloud2。"""
     pts = np.asarray(points, dtype=np.float32).reshape(-1, 3)
     cols = np.asarray(colors, dtype=np.uint8).reshape(-1, 3)
@@ -48,27 +57,38 @@ def _pack_pointcloud2(PointCloud2, PointField, points: np.ndarray, colors: np.nd
     msg.header.frame_id = frame_id
     msg.height = 1
     msg.width = n
-    msg.fields = [
+    fields = [
         PointField(name="x", offset=0, datatype=PointField.FLOAT32, count=1),
         PointField(name="y", offset=4, datatype=PointField.FLOAT32, count=1),
         PointField(name="z", offset=8, datatype=PointField.FLOAT32, count=1),
-        PointField(name="r", offset=12, datatype=PointField.UINT8, count=1),
-        PointField(name="g", offset=13, datatype=PointField.UINT8, count=1),
-        PointField(name="b", offset=14, datatype=PointField.UINT8, count=1),
     ]
+    if cloud_colors == "separate":
+        first, last = "r", "b"
+        fields.extend([
+            PointField(name="r", offset=12, datatype=PointField.UINT8, count=1),
+            PointField(name="g", offset=13, datatype=PointField.UINT8, count=1),
+            PointField(name="b", offset=14, datatype=PointField.UINT8, count=1),
+        ])
+    elif cloud_colors == "packed-rgb":
+        # 小端 uint32 0x00RRGGBB：记录中的四个字节为 B、G、R、0。
+        first, last = "b", "r"
+        fields.append(PointField(name="rgb", offset=12, datatype=PointField.UINT32, count=1))
+    else:
+        raise ValueError(f"不支持的点云颜色格式 {cloud_colors!r}")
+    msg.fields = fields
     msg.is_bigendian = False
     msg.point_step = 16
     msg.row_step = msg.point_step * n
     msg.is_dense = True
     if n:
         data = np.zeros(n, dtype=[("x", "<f4"), ("y", "<f4"), ("z", "<f4"),
-                                  ("r", "u1"), ("g", "u1"), ("b", "u1"), ("pad", "u1")])
+                                  (first, "u1"), ("g", "u1"), (last, "u1"), ("pad", "u1")])
         data["x"], data["y"], data["z"] = pts[:, 0], pts[:, 1], pts[:, 2]
-        # 输入是 BGR，ROS/Foxglove 按 RGB 解释
+        # 输入始终是 BGR；写入同名颜色，只由记录布局决定字节顺序。
         data["r"], data["g"], data["b"] = cols[:, 2], cols[:, 1], cols[:, 0]
-        msg.data = data.tobytes()
+        msg.data = _ros_byte_array(data)
     else:
-        msg.data = b""
+        msg.data = array("B")
     return msg
 
 
@@ -80,14 +100,14 @@ def _pack_image(Image, img: np.ndarray, encoding: str, frame_id: str, stamp) -> 
         msg.height, msg.width = img.shape[:2]
         msg.encoding = "bgr8"
         msg.step = int(img.shape[1] * 3)
-        msg.data = np.ascontiguousarray(img, dtype=np.uint8).tobytes()
+        msg.data = _ros_byte_array(np.ascontiguousarray(img, dtype=np.uint8))
     elif encoding == "16UC1":
         msg.height, msg.width = img.shape[:2]
         msg.encoding = "16UC1"
         msg.step = int(img.shape[1] * 2)
         mm = np.nan_to_num(img, nan=0.0, posinf=0.0, neginf=0.0)
         mm = np.clip(mm * 1000.0, 0, 65535).astype(np.uint16)
-        msg.data = np.ascontiguousarray(mm).tobytes()
+        msg.data = _ros_byte_array(np.ascontiguousarray(mm))
     else:  # pragma: no cover
         raise ValueError(f"不支持的图像编码 {encoding}")
     msg.is_bigendian = 0
@@ -129,6 +149,7 @@ def run(args: argparse.Namespace) -> int:
     calib = CalibrationResult.load(args.calib)
     pipeline = build_pipeline(cfg, calib)
     frame_id = args.frame_id or cfg.pointcloud.frame_id
+    cloud_colors = getattr(args, "cloud_colors", "separate")
     voxel = args.voxel_size if args.voxel_size is not None else cfg.pointcloud.voxel_size_m
     stride = args.stride if args.stride is not None else cfg.pointcloud.stride
     rate_hz = args.publish_hz if args.publish_hz is not None else cfg.pointcloud.publish_rate_hz
@@ -166,7 +187,9 @@ def run(args: argparse.Namespace) -> int:
             result, calib, stride=stride,
             max_depth_m=cfg.pointcloud.max_depth_m, voxel_size_m=voxel,
         )
-        cloud_pub.publish(_pack_pointcloud2(PointCloud2, PointField, points, colors, frame_id, stamp))
+        cloud_pub.publish(_pack_pointcloud2(
+            PointCloud2, PointField, points, colors, frame_id, stamp, cloud_colors=cloud_colors,
+        ))
         if not args.no_images:
             image_pub.publish(_pack_image(Image, result.rectified_left, "bgr8", frame_id, stamp))
             depth_pub.publish(_pack_image(Image, result.depth, "16UC1", frame_id, stamp))
@@ -248,6 +271,8 @@ def main(argv: Optional[list[str]] = None) -> int:
     ap.add_argument("--max-pairs", type=int, default=None)
     ap.add_argument("--idle-timeout", type=float, default=15.0)
     ap.add_argument("--frame-id", default=None)
+    ap.add_argument("--cloud-colors", choices=("separate", "packed-rgb"), default="separate",
+                    help="默认使用独立 r/g/b 字段；packed-rgb 为 Foxglove 提供小端 uint32 rgb 字段")
     ap.add_argument("--voxel-size", type=float, default=None, help="体素边长（米）；0=不降采样")
     ap.add_argument("--stride", type=int, default=None)
     ap.add_argument("--publish-hz", type=float, default=None)

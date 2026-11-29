@@ -1,0 +1,34 @@
+{
+  "layout": "3D!stereo",
+  "configById": {
+    "3D!stereo": {
+      "followTf": "camera_left",
+      "followMode": "follow-pose",
+      "cameraState": {
+        "perspective": true,
+        "distance": 2,
+        "targetOffset": [0, 0, 2],
+        "thetaOffset": 0,
+        "phi": 179.9,
+        "fovy": 65,
+        "near": 0.05,
+        "far": 30
+      },
+      "scene": { "backgroundColor": "#101418" },
+      "transforms": { "frame:camera_left": { "visible": false } },
+      "topics": {
+        "/stereo/points": {
+          "visible": true,
+          "colorMode": "rgb",
+          "colorField": "rgb",
+          "explicitAlpha": 1,
+          "pointSize": 3,
+          "decayTime": 0
+        }
+      }
+    }
+  },
+  "globalVariables": {},
+  "userNodes": {},
+  "playbackConfig": { "speed": 1 }
+}

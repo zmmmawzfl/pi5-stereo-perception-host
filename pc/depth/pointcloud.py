@@ -60,8 +60,7 @@ def voxel_downsample(
 ) -> Tuple[np.ndarray, np.ndarray]:
     """体素栅格降采样：每个体素输出一个质心点与平均颜色。
 
-    纯 NumPy 实现（不依赖 Open3D）：整数体素索引 + lexsort + reduceat。
-    点数 2 万级时约 10–20 ms；空点云或 voxel<=0 时原样返回。
+    按 (x, y, z) 体素索引稳定排序后取均值；空点云或 voxel<=0 时原样返回。
     """
     pts = np.asarray(points, dtype=np.float32)
     cols = np.asarray(colors, dtype=np.uint8)
@@ -70,18 +69,29 @@ def voxel_downsample(
     if pts.ndim != 2 or pts.shape[1] != 3 or cols.shape != pts.shape:
         raise ValueError(f"points/colors 形状不匹配: {pts.shape} vs {cols.shape}")
 
-    keys = np.floor(pts / float(voxel_size_m)).astype(np.int64)
-    # lexsort + reduceat 比 np.unique(axis=0) 快约 2–3 倍（30k 点：~17 ms vs ~43 ms）
-    order = np.lexsort((keys[:, 2], keys[:, 1], keys[:, 0]))
-    sorted_keys = keys[order]
-    new_group = np.empty(len(sorted_keys), dtype=bool)
+    keys = pts / float(voxel_size_m)
+    np.floor(keys, out=keys)
+    new_group = np.empty(len(pts), dtype=bool)
     new_group[0] = True
-    new_group[1:] = np.any(sorted_keys[1:] != sorted_keys[:-1], axis=1)
+    if keys.min() >= -512 and keys.max() < 512:
+        # 每轴 1024 个连续整数：(x*1024+y)*1024+z 不溢出 int32、无碰撞，
+        # 高位每加 1 都大于全部低位的跨度，含负索引也与 (x,y,z) 字典序相同。
+        keys = keys.astype(np.int32)
+        packed = (keys[:, 0] * 1024 + keys[:, 1]) * 1024 + keys[:, 2]
+        order = np.argsort(packed, kind="stable")  # 同体素内保留原顺序，关系到 float32 累加
+        sorted_keys = packed[order]
+        np.not_equal(sorted_keys[1:], sorted_keys[:-1], out=new_group[1:])
+    else:
+        # 大范围、NaN/Inf 等仍使用原 int64 转换、排序及异常语义。
+        keys = keys.astype(np.int64)
+        order = np.lexsort((keys[:, 2], keys[:, 1], keys[:, 0]))
+        sorted_keys = keys[order]
+        new_group[1:] = np.any(sorted_keys[1:] != sorted_keys[:-1], axis=1)
     starts = np.flatnonzero(new_group)
-    counts = np.diff(np.append(starts, len(sorted_keys))).astype(np.float64)
+    counts = np.diff(np.append(starts, len(pts))).astype(np.float64)
 
-    psum = np.add.reduceat(pts[order], starts, axis=0).astype(np.float64)
-    csum = np.add.reduceat(cols[order].astype(np.float64), starts, axis=0)
+    psum = np.add.reduceat(pts.take(order, axis=0), starts, axis=0).astype(np.float64)
+    csum = np.add.reduceat(cols.take(order, axis=0), starts, axis=0, dtype=np.float64)
 
     out_points = (psum / counts[:, None]).astype(np.float32)
     out_colors = np.clip(np.rint(csum / counts[:, None]), 0, 255).astype(np.uint8)

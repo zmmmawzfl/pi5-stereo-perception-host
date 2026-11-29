@@ -1,12 +1,14 @@
 # PC 端（macOS）执行手册：从 Pi 搬到 Mac，再跑原生 + Docker
 
-> 这份文档是给 **macOS 上的你 / macOS DSH** 看的，目标是从零把项目跑起来，并构建 ROS 2 Docker。
+> **已部署机器只看实时演示：** 现役 Mac checkout 是 `~/stereo/releases/640-bgr-20261129/macos-pc`，不需要搬仓库、重装 Docker 或重新标定。打开[原生 ROS 2 / Foxglove 操作步骤](ros2_foxglove.md#mac-start)，按「Mac A/B → 显示机隧道 → 对应端口 → 导入布局」执行。
+>
+> 本手册其余部分面向从零准备开发机和可选 Docker 验证，不是现役演示的前置条件。
 >
 > **2026-11-01 验证进展**：macOS 原生（Apple M2、8 GB、macOS 27.2、Python 3.14.6、
 > OpenCV 5.0.0-contrib）已跑通 **80 个 PC 测试（2 skip）**、合成 demo（20.27 fps）和 3 对回放
 > （9.56 fps）。**Docker 未安装/未构建；YOLO 与 FFS 的模型推理未跑。**
 >
-> **2026-11-28 更新**：上面是当时状态。现在 **152 个 PC 测试 OK（Mac 上 2 skip）**；真机标定、640 实时档（13–15 fps）和 ROS 2（robostack humble，节点已在 Mac 跑通）都已完成。**x86 主机与它的 amd64 镜像 tar 已移除**，Docker 只在需要时于 Mac 上重建 arm64。YOLO/FFS 仍未实测（Mac 没有 ultralytics/onnxruntime）。
+> **历史快照（2026-11-28）**：当时 152 个 PC 测试 OK（Mac 上 2 skip），已做真机标定、640 实时处理（13–15 fps）和原生 robostack Humble 节点验证。处理 fps 不是本轮 ROS 发布或 Foxglove 渲染 fps。x86 主机和 amd64 镜像 tar 此前已移除。
 > 下面每一步都给了“看到什么才算成功”，不要跳步，也不要把未跑的数字当结论。
 >
 > 相关深文档：[macOS/Docker 细节](macos_docker.md)、[项目状态](PROJECT_STATE.md)、
@@ -67,7 +69,7 @@ Pi 5 双 IMX219 ──ZMQ──► PC
 - 不直接给 6-DoF 抓取位姿（先用 2D 框 + 点云投影做抓取初筛）；
 - 学习型匹配器只是阶段三的可回退补全，不是主线依赖。
 
-**现在真实状态：**
+**历史能力快照（至 2026-11-28）：**
 
 | 项 | 状态 |
 |---|---|
@@ -75,7 +77,7 @@ Pi 5 双 IMX219 ──ZMQ──► PC
 | 真实相机、真实标定、真实同步 | ✅ 双 IMX219 装 v4 支架、真机标定（1640 0.634 / 640 0.241 px）；⚠️ 运动同步未解决 |
 | macOS 原生基础链路 | ✅ Apple M2 已验证：demo 20.27 fps、3 对回放 9.56 fps |
 | macOS CoreML | ⚠️ `CoreMLExecutionProvider` 已可见；YOLO/FFS 推理未跑 |
-| ROS 2 | ✅ Mac 上 robostack humble 跑通（约 2500 点/帧、5 Hz、Foxglove 8765）；x86 的 amd64 镜像 tar 已删 |
+| ROS 2 | Mac robostack Humble 历史订阅约 2500 点/帧、5 Hz；当时 8765 的 bridge 握手不是 Studio 原色显示证明 |
 | 模型权重 | ⚠️ `models/` 已预下载并校验，未接入/未实测 |
 | 目标 PC 帧率 | ❌ 没有；Pi 的 3.75 fps 不是 Mac/RTX 数字 |
 
@@ -94,17 +96,14 @@ Pi 5 双 IMX219 ──ZMQ──► PC
 | 校正、SGBM、物体聚合、点云/体素 | macOS 原生 | OpenCV CPU |
 | YOLO | macOS 原生 | CoreML `.mlpackage` |
 | Fast-FoundationStereo | macOS 原生 | ONNX Runtime CoreML EP |
-| ROS 2 节点、TF、Foxglove bridge | Docker（Humble） | CPU |
+| ROS 2 节点、Foxglove bridge | 现役 Mac：原生 robostack Humble；Docker 可选 | CPU；固定 `camera_left` 的点云不依赖 TF |
 | RTAB-Map / Nav2 | Docker（Humble，可选装） | CPU |
 | TensorRT / CUDA | **不要**在 Docker 里 | Linux + NVIDIA 才用 |
 
 **性能口径：** macOS CoreML 数字 ≠ RTX 3060 TensorRT 数字；Docker 是 CPU + 虚拟化，
 只用来验证接口，不用来报帧率。
 
-**当前已知缺口：** native 算完的结果还没有桥接进 Docker 的 ROS 2。Docker 里的节点会
-自己跑一遍 CPU 管线，所以它适合验证话题/字段/QoS/Foxglove，不适合代表 native 性能。
-如果你要在 ROS 2 里看 native 的真实结果，下一步是加“结果 ZMQ → ROS 2”桥，或让 Mac
-原生也装 ROS 2。
+Docker 内的 CPU 节点自己计算，不会自动接收 Mac 原生算好的结果。现役演示直接在 Mac 的 `ros` 环境运行发布节点和 bridge，既不跨 Docker NAT，也不需要再加一层结果桥。
 
 ---
 
@@ -386,6 +385,8 @@ Apple Silicon 应使用 arm64 镜像；如果某个 ROS 包没有 arm64 版本�
 
 ### 4.3 启动并自检
 
+下列 Docker 步骤只用于容器内验证。仓库 Compose 默认端口映射不是回环专用；不要在这个映射下运行对外监听的 bridge。实机演示走[原生回环方案](ros2_foxglove.md)。
+
 ```bash
 docker compose up -d
 docker compose exec ros2 bash
@@ -427,31 +428,13 @@ docker compose exec ros2 bash -lc \
 /stereo/left/camera_info
 ```
 
-不加 `--no-images` 时还会有 `/stereo/left/image_rect`。`ros2 topic echo /stereo/objects`
-能看到 JSON（2D 框、3D 中心、`depth_source`）。
+注意：`ros2 topic list` 只表明话题存在，不说明有数据。`--no-images` 会停发左图、深度图和 CameraInfo；需要检查这些消息时去掉该开关。`/stereo/objects` 仍应能订阅到对象 JSON。
 
-### 4.5 Foxglove
+### 4.5 Foxglove：实机看点云走 Mac 原生
 
-```bash
-docker compose exec ros2 bash -lc \
-  'source /opt/ros/humble/setup.bash && ros2 run foxglove_bridge foxglove_bridge'
-```
+照[完整命令与本地端口表](ros2_foxglove.md)操作，无需再起容器 bridge。v4 640 节点用 `--cloud-colors packed-rgb --publish-hz 10`（不加颜色参数仍是独立 `r/g/b`）；Mac bridge 3.6.3 与支持 `foxglove.sdk.v1` 的客户端通过本地 18765 连接。**Studio 1.87.0 不是这种客户端**：它只发 `foxglove.websocket.v1`，在显示机上的本地静态页面连只读中继 `ws://127.0.0.1:18766`。
 
-Foxglove Studio 打开：
-
-```text
-ws://localhost:8765
-```
-
-3D 面板：
-
-- PointCloud topic `/stereo/points`，Color mode = RGB；
-- 关闭 normals；
-- Decay 0（或 0.5 s 以内）；
-- Fixed frame `camera_left`（或补 TF 后的 `world`）。
-
-图像面板限 5–10 Hz，不要 30 Hz 全速刷图。详细设置见
-[ros2_foxglove.md](ros2_foxglove.md)。
+导入[单 3D 面板布局](../ros2/config/stereo_foxglove_layout.json)；固定 `camera_left`，无需 TF，颜色选 **BGR (packed)** 而不是 RGBA。该中继只有 `/stereo/points`，不转图像，也不支持发布。
 
 ### 4.6 在线（Pi → Docker）
 
@@ -461,8 +444,8 @@ ws://localhost:8765
 docker compose exec ros2 bash -lc '
   source /opt/ros/humble/setup.bash &&
   python3 -m pc.ros2.pointcloud_node \
-    --calib data/calib/stereo_calib.npz \
-    --endpoint tcp://<PI_IP>:5555'
+    --config configs/pc640.yaml --calib data/calib/stereo_calib_640.npz \
+    --endpoint tcp://10.42.0.1:5555 --cloud-colors packed-rgb --publish-hz 10'
 ```
 
 如果 Pi 先发到 **macOS 宿主机**上的接收端，容器内用：
@@ -489,7 +472,7 @@ docker compose down
 | 构建时某个 `ros-humble-*` 包找不到 | 换 arm64 基础镜像/去掉可选包/临时 `--platform linux/amd64`；不要硬装 CUDA |
 | 容器内 `import rclpy` 失败 | 先 `source /opt/ros/humble/setup.bash`；确认在 `ros2` 服务里 exec，不是 Mac 原生 shell |
 | `ros2 topic list` 为空 | 节点和 bridge 是否在同一容器；`ROS_DOMAIN_ID` 是否一致；DDS 不跨 Docker Desktop NAT |
-| Foxglove 连不上 8765 | `docker compose ps` 端口映射；bridge 是否真的在容器内启动；Mac 防火墙 |
+| Studio 能打开但没有点云 | 页面是 HTTP，本地数据地址是 WS；确认 Mac 节点用 packed 模式、隧道通，旧 Studio 经 18766 而非直连 18765 |
 | 容器连不上 Pi | 用 Pi 的 LAN IP，不要 `127.0.0.1`；`ping <PI_IP>`；TCP 5555 放行 |
 | `python -m pc.runtime` 没有 CoreML | 是否 arm64 Python/官方 onnxruntime；不要装 `onnxruntime-gpu` |
 | YOLO 仍显示 `color` | `.mlpackage` 是否导出到 `models/`；`detect.backend` 是否 `auto`；看启动日志 |
@@ -506,7 +489,7 @@ docker compose down
 3. **YOLO CoreML**：`.mlpackage` 导出成功，`detector` 不再是 color；
 4. **Docker 构建**：`docker compose build` 成功，容器内 `rclpy/cv2/zmq` 可导入；
 5. **Docker 回放**：`ros2 topic list` 看到 5 个话题，`/stereo/objects` 有 JSON；
-6. **Foxglove**：`ws://localhost:8765` 能看到 RGB 点云；
+6. **Foxglove**：按[回环连接与布局步骤](ros2_foxglove.md)在真正的 3D 面板检查几何和原色；只看到话题或握手成功还不算通过；
 7. **在线**：Pi → native 或 Pi → Docker（同一网段），记录端到端延迟/CPU/内存；
 8. **可选**：RTAB-Map/Nav2 只在需要时装，且只做接口验证。
 

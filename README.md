@@ -85,7 +85,7 @@ flowchart LR
 | 真实双目标定 | ✅ | v4 支架 + `--rotate 90`：1640 **RMS 0.634 px / B 80.196 mm**；640 **0.241 px / 80.195 mm** |
 | YOLO 检测 | ⚠️ | 权重不随仓库分发；Mac 未装 ultralytics，当前 `detect.backend=color`（只验链路） |
 | 学习型匹配器 | ⚠️ | 仅适配器/ONNX 预下载，未实测；Mac 没有 onnxruntime |
-| ROS 2 节点 | ✅ | Mac 上 robostack humble 实测：约 **2500 点/帧**、5 物体、5 Hz；Foxglove 8765 可连；**无 rviz2** |
+| ROS 2 / Foxglove 3D | ✅ | 旧 v4 实景 → Mac robostack → 自托管 Studio 1.87 已绘制真实彩色点云。固定输入计至 ROS 消息就绪 **115.68→49.86 ms/对**（非采集 FPS）；见[同帧对照](docs/runbook.md)及[连接步骤](docs/ros2_macos.md) |
 | 浏览器预览 | ✅ | `--preview-port 8080`，实测 **15 fps / 31.7% / 48 ms** |
 | Docker ROS 2 | ⛔ 历史（x86 已移除） | 2026-11-15 的 amd64 镜像（2.13 GB、189 包、3.66 fps）只是历史基线，tar 已删；Mac 上要跑容器得重建 arm64 |
 
@@ -235,13 +235,13 @@ macOS 没有官方 ROS 2 二进制，用 **robostack conda** 装 humble（189 �
 ```bash
 micromamba activate ros
 python -m pc.ros2.pointcloud_node \
-  --calib data/calib/stereo_calib_640.npz \
-  --endpoint tcp://10.42.0.1:5555 --publish-hz 5
+  --config configs/pc640.yaml --calib data/calib/stereo_calib_640.npz \
+  --endpoint tcp://10.42.0.1:5555 --publish-hz 10 --cloud-colors packed-rgb
 ```
 
-- 实测：点云约 **2500 点/帧**、5 个物体、5 Hz；话题 `/stereo/points`、`/stereo/depth`、`/stereo/left/image_rect`、`/stereo/objects`。
+- 五个实测话题：`/stereo/points`、`/stereo/depth`、`/stereo/left/image_rect`、`/stereo/left/camera_info`、`/stereo/objects`。省略 `--cloud-colors` 时仍输出原有独立 r/g/b。
 - macOS 上 `ros2` CLI 要加 `--no-daemon`；DDS 用默认 **CycloneDDS**（切 `rmw_fastrtps_cpp` 会丢大图像）。
-- 3D 看画面用 Foxglove：`ros2 run foxglove_bridge foxglove_bridge`，浏览器连 `ws://<PC_IP>:8765`（子协议 `foxglove.sdk.v1`）；**没有 rviz2**。
+- 导入[实机 3D 布局](ros2/config/stereo_foxglove_layout.json)，固定 `camera_left`。bridge 3.6.3 使用 `foxglove.sdk.v1`；Studio 1.87 需要[本地只读中继](docs/ros2_macos.md)。不必公开端口、上传图像或安装 rviz2。
 - **不要**在 `micromamba activate ros` 的 shell 里跑 venv 的 `pc.receive.live`（numpy 会串版本）；预览用普通 shell 的 venv。
 - Docker 方式见 [docs/macos_docker.md](docs/macos_docker.md)：amd64 镜像是历史，arm64 需重新构建。
 

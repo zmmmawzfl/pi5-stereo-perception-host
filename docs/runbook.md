@@ -301,6 +301,23 @@ cd ~/stereo/releases/640-bgr-20261129/macos-pc
   --max-pairs 32 --warmup 12 --repeats 4 --out /tmp/stereo-opt.json --reference /tmp/stereo-base.json
 ```
 
+#### 3.3.2 把点云和 ROS 封包也计入（旧 v4，2026-11-29）
+
+上一节只计双目处理。这次用同一批 **32 对真实输入**、同一台 M2、同一套 robostack Python 3.14 / NumPy 2.5.5 / OpenCV 5.1.0 跑旧→新→新→旧；每场 10 对预热、32 对循环 3 遍。保留原 640 标定（顺时针 90°）、匹配参数、stride 2 和 3 cm 体素。
+
+| 每对均值（ms，不含采集、解码、DDS 传输或显示） | 改前 | 改后 |
+|---|---:|---:|
+| 双目处理 | 44.89 | 44.59 |
+| 生成有序彩色体素点云 | 6.92 | 4.07 |
+| 组装 ROS 点云、左图、深度、CameraInfo | 63.87 | 1.20 |
+| 上面三段合计 | **115.68** | **49.86** |
+
+关键不是减少点：常用范围内用一个可稳定排序的整数表示三轴体素，超范围仍用旧排序；ROS 图像和点云交给公开 setter 的是消息自己持有的连续字节数组，避免逐字节检查/转装。默认独立 r/g/b 的消息数据、点序、字段与同输入基线一致；另用普通 venv 严格核对 32/32 的视差、掩码、深度、物体及有序点云。这里的 **−56.9% 是算到消息就绪为止的耗时，不是摄像头或面板帧率**。
+
+正式目录并行送 ROS、预览和真实 Studio：点云实收 9.24 Hz，Studio 单次最多绘制 15,614 点；Pi 采集丢 1、发送队列丢 6，120 对预览缺 7 个编号。参见[本轮现场验收](ros2_foxglove.md#release03-result)。
+
+要看 3D，用发布参数 `--cloud-colors packed-rgb` 和[本机连接与布局步骤](ros2_foxglove.md#viewer-connect)；仍使用同一个点云话题、每点 16 B。保留默认参数给依赖独立 r/g/b 的既有程序。只要 2D 预览则用下一节，不需要 ROS。
+
 ### 3.4 浏览器实时看画面（2026-11-28 新增，PC 端）
 
 运行时想看「PC 到底算出了什么」，不用装 GUI、不用 X11、也不用 rviz：
@@ -382,25 +399,26 @@ python -m pc.receive.live --replay-root data/recordings/day1 \
 再起 ROS 2 节点：
 
 ```bash
-source /opt/ros/humble/setup.bash
-python -m pc.ros2.pointcloud_node --calib data/calib/stereo_calib.npz \
-    --endpoint tcp://<PI_IP>:5555 --publish-hz 10
-ros2 run foxglove_bridge foxglove_bridge
+source /opt/ros/humble/setup.bash  # 仅 Linux；现役 Mac 激活 robostack ros
+python -m pc.ros2.pointcloud_node --config configs/pc640.yaml --calib data/calib/stereo_calib_640.npz \
+    --endpoint tcp://10.42.0.1:5555 --publish-hz 10 --cloud-colors packed-rgb
+# 另一 ROS 终端；只监听回环。SDK 客户端连 18765，Studio 1.87 通过只读中继连 18766
+ros2 run foxglove_bridge foxglove_bridge --ros-args -p address:=127.0.0.1 -p port:=18765
 ```
 
 检查顺序：
 
 1. `ros2 topic hz /stereo/points` 应接近 `--publish-hz`，而不是 Pi 的采集帧率；
 2. `ros2 topic echo /stereo/left/camera_info --once` 的 `width/height` 与深度图一致；
-3. Foxglove 里点云位置不飘、颜色正常（RGB 模式）、没有 normals；
-4. 静态 TF：`ros2 run tf2_ros static_transform_publisher 0 0 0 0 0 0 world camera_left`；
+3. 在原生布局中看 `/stereo/points`，Studio 1.87 的界面选 **BGR (packed)**（布局值 `colorMode=rgb`），不要选带 alpha 的模式；
+4. 固定坐标系选消息头的 `camera_left`，不需要 TF。仅在需要别的坐标系时提供真实变换；
 5. 端到端延迟与 CPU/内存记进验收表：`live` 的 `summary.json.resources` 是同一套进程级指标。
 
 常见故障：
 
 | 现象 | 检查 |
 |---|---|
-| Foxglove 点云全白/全黑 | 颜色字段是否为 `r/g/b`；面板 Color mode 选 RGB |
+| Foxglove 点云全白/全黑或透明 | 用 `--cloud-colors packed-rgb`，字段 `rgb`、Studio 1.87 的 **BGR (packed)**，不要用 RGBA（高字节为 0）；确认固定坐标系 `camera_left` |
 | 点云不动/重叠 | TF 是否重复发布；decay 是否过大 |
 | RTAB-Map 不同步 | 图像、深度、camera_info 是否同一 `stamp`、同一尺寸 |
 | 代价地图 CPU 高 | 是否绕过体素直接喂了稠密点云；`/stereo/points` 应已降采样 |

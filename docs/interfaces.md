@@ -149,17 +149,24 @@ FusedDisparity(disp, valid, source: uint8 HxW, stats: dict)
 二进制小端，`x y z red green blue`（float32 + uint8），BGR 输入会在写出时转 RGB。
 生成顺序：像素 stride 采样 → `Z=fB/d` 反投影 → 体素降采样（默认 0.03 m，同体素取质心/平均色）。
 
-### ROS 2 话题（`pc/ros2/pointcloud_node.py`）
+### ROS 2 话题（[发布节点](../pc/ros2/pointcloud_node.py)）
 
 | 话题 | 类型 | 关键字段 |
 |---|---|---|
-| `/stereo/points` | `sensor_msgs/PointCloud2` | `x,y,z` float32；`r,g,b` uint8；`point_step=16`；`frame_id=camera_left` |
+| `/stereo/points` | `sensor_msgs/msg/PointCloud2` | `point_step=16`；`header.frame_id=camera_left`；颜色由启动参数 `--cloud-colors` 选择，见下表 |
 | `/stereo/depth` | `sensor_msgs/Image` | `encoding=16UC1`，mm，0=无效，与左图同尺寸 |
 | `/stereo/left/image_rect` | `sensor_msgs/Image` | `encoding=bgr8`，校正后左图 |
-| `/stereo/left/camera_info` | `sensor_msgs/CameraInfo` | 校正内参；`D=0`，`K=K1`，`P=P1` |
+| `/stereo/left/camera_info` | `sensor_msgs/CameraInfo` | 校正内参；`D=0`，`K=P1[:3,:3]`，`P=P1` |
 | `/stereo/objects` | `std_msgs/String` | JSON：`pair_id/objects/coverage/timings_ms/skew_ms` |
 
-点云与 PLY 使用同一相机坐标系和单位；不发布 normals（导航/可视化不需要，省带宽）。
+点云与 PLY 均为左相机光学坐标（米；X 右、Y 下、Z 前），不发布 normals。两种 ROS 格式**在同一个话题上二选一**：小端（`is_bigendian=false`），`height=1`，`row_step=16 × width`；`x/y/z:FLOAT32` 位于偏移 0/4/8，所有字段 `count=1`。
+
+| `--cloud-colors` | 字段（字节偏移） | 记录偏移 12–15 的四字节（从 0 计） |
+|---|---|---|
+| `separate`（默认，兼容原消费方） | `r@12`、`g@13`、`b@14`，均为 `UINT8` | R、G、B、0（填充） |
+| `packed-rgb`（Foxglove 原色） | `rgb@12:UINT32`，数值 `0x00RRGGBB` | B、G、R、0（高字节，不是 alpha） |
+
+例如纯红在两种格式中分别为 `FF 00 00 00` 与 `00 00 FF 00`；不能只把默认字段改名为 `rgb`。消费者应按消息 `fields` 解析，不凭步长猜色序。Studio 1.87.0 选 **BGR (packed)**（`colorMode=rgb`、`colorField=rgb`），不是 RGBA；固定 `camera_left` 无需 TF。详见[原色点云的布局与连接](ros2_foxglove.md#viewer-connect)。
 
 ## 5. 失败策略
 

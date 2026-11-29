@@ -1,8 +1,10 @@
 # 项目状态交接（给下一个 AI / 工程师）
 
-> **2026-11-28 现状（先看这里）**：权威交接是 [`docs/HANDOFF.md`](../../docs/HANDOFF.md)，逐次实测是
+> **现役 v4 640 演示入口**：Mac `~/stereo/releases/640-bgr-20261129/macos-pc`；使用原有 640 标定（`rotation_deg=90`，不替换或再旋转）。要看原色点云请按[Mac 启动步骤](ros2_foxglove.md#mac-start)与[显示机连接步骤](ros2_foxglove.md#viewer-connect)。[release03 实机结果](ros2_foxglove.md#release03-result)记录了有线 Mac M2 发布、Pi Chrome 原生 Studio 显示；不要将历史 8765 握手当作渲染证明。
+>
+> **历史快照（2026-11-28）**：权威交接是 [`docs/HANDOFF.md`](../../docs/HANDOFF.md)，逐次实测是
 > [`docs/SESSION_CONTEXT.md`](../../docs/SESSION_CONTEXT.md)（§0 现状、§60 最新）。本文件保留下方的架构与决策记录，
-> **凡是“当时数字”都以 HANDOFF/README 为准**。当前要点：PC **152 项测试 OK（Mac 2 skip）**、Pi **81 项**；
+> **以下数字代表当时记录，不是本轮结果**。当时 PC **152 项测试 OK（Mac 2 skip）**、Pi **81 项**；
 > 两路 IMX219 已装 v4 支架（标称 80 mm）并完成真机标定（1640 RMS 0.634 px / 640 RMS 0.241 px，两份 npz）；
 > 640 实时档 13–15 fps、浏览器预览可用；ROS 2 已在 Mac 上用 robostack 跑通；**x86 主机与 amd64 镜像 tar 已移除**；
 > 下一步是 PETG `fpc_down` 新件装板后重标、真实检测器、运动场景。
@@ -28,14 +30,14 @@
 **它不是什么：**
 不是 3D 建模/CAD 软件，不做高保真纹理网格，不导出 Blender/SolidWorks，不直接给 6-DoF 抓取位姿，也不是 SLAM（自身不提供位姿）。
 
-**现在能做什么：**
+**2026-11-04 快照：当时能做什么**
 没有相机也能用**合成场景 + 录制回放**跑完整链路：标定、SGBM、融合、物体 3D、点云、压缩量化、报告。Pi↔PC 的 ZMQ 链路已在本机回环验证。`models/` 已预下载 YOLOv8n 与 Fast-FoundationStereo ONNX，但默认路径不加载，见 3.4。
 **双 IMX219 实机采集已验证**：枚举、单相机出图、Picamera2 双实例 640×480 都通过；未加控制的初始时间戳差约 52.8 ms，P 环 200 帧可到约 0.56 ms。
 
-**现在不能做什么：**
+**同一历史快照：当时尚未验证什么**
 实机**刚性固定、真实镜头标定、真实尺度/精度、运动同步、目标 PC 帧率、ROS 2/Foxglove/RTAB-Map/Nav2 运行期**，都还没有验证。相机虽然已能采集，但未固定，标定结果不可复现；`cam1` 还需要调焦。学习型匹配器（阶段三）只有预下载的 ONNX，没有任何实测；本机也没有 onnxruntime/GPU。
 
-**下一步最重要的事：**
+**当时的下一步（非现役操作步骤）：**
 相机已到，**2026-11-05 先做刚性支架并给 `cam1` 调焦**；固定后再做第一天基线（时间戳差 + 运动抖动）、真实标定和已知距离验收。固定前不要采标定板。ROS 2 相关只在装了 ROS 2 的机器上验证；模型权重只在目标 PC 上验证，不要在本机拿 `.pt`/ONNX 冒充延迟数字。
 
 ---
@@ -102,8 +104,8 @@ SGBM 是**度量锚点**。学习型匹配器只是阶段三的候选补全路�
 | 双目标定 | ✅ 真机 20 对 + 合成回归 | 1640 0.634 px / 640 0.241 px；合成 0.047 px 仅作回归 |
 | 物体级 3D + 地面约束 | ✅ 合成验证 | `\|ΔZ\|` 中位 1.2 mm；`\|ΔY\|` 近目标 7.1→0.7 mm |
 | 点云 + 体素降采样 | ✅ 合成/回放验证 | 20,620 → 3,518 点（0.03 m） |
-| ROS 2 发布节点 | ✅ Mac 实测 | robostack humble；约 2500 点/帧、5 Hz；见 `docs/ros2_macos.md` |
-| Foxglove / RTAB-Map / Nav2 配置 | Foxglove ✅ 连通；RTAB/Nav2 ❌ 未跑 | bridge 8765 握手成功；`docs/ros2_foxglove.md` |
+| ROS 2 发布节点 | Mac 历史订阅 | 当时约 2500 点/帧、5 Hz，非现行发布限频或吞吐指标；见[原生 ROS 2](ros2_macos.md) |
+| Foxglove / RTAB-Map / Nav2 配置 | 当时 bridge 握手成功；RTAB/Nav2 未跑 | 8765 的握手不等于 Studio 原色渲染；现行连接按[子协议说明](ros2_foxglove.md) |
 | YOLO 检测 | ⚠️ 权重已预下载；❌ 未跑 | `models/yolov8n.pt`；Mac 无 ultralytics，仍退彩色连通域 |
 | 学习型匹配器（阶段三） | ⚠️ ONNX 已预下载；❌ 未实测 | `models/c_fast_foundationstereo_bp2_dynbatch_dynhw.onnx`；无 GPU/onnxruntime、无数字 |
 | TSDF（阶段四） | ⚠️ 代码完成；❌ 未跑 | 缺 Open3D、缺位姿；不作为主线 |
@@ -162,8 +164,7 @@ PC 端（2026-11-01 更新为两种形态）：
 
 - **macOS 原生（当前开发/演示）**：Apple Silicon，Metal/CoreML；SGBM/校正/聚合在本机
   CPU 跑，YOLO 用 CoreML `.mlpackage`，FFS ONNX 用 CoreML EP；
-- **Docker（ROS 2 运行期）**：Docker Desktop for Mac + `ros:humble-ros-base`，纯 CPU，
-  只做话题/QoS/Foxglove/接口联调，容器内没有 GPU；
+- **ROS 2 现役演示**：Mac 原生 robostack Humble 运行节点与回环 bridge；Docker Desktop 的 Humble CPU 环境仅作可选接口联调，容器内没有 GPU；
 - **Linux + NVIDIA（最终性能确认）**：≥6GB 显存，RTX 3060 级别起；Ubuntu 22.04；
   YOLO TensorRT、FFS CUDA/TensorRT；macOS 数字不能代替这一档；
 - 千兆网口（Pi 直连或交换机）。
@@ -204,7 +205,7 @@ PC 端（2026-11-01 更新为两种形态）：
 | 校正、SGBM、聚合、体素点云 | macOS 原生 | OpenCV CPU | 真实延迟/可视化以这里为准 |
 | YOLO | macOS 原生 | CoreML `.mlpackage` | `detect.device=auto`；`.mlpackage` 输入侧走 cpu |
 | FFS | macOS 原生 | ONNX Runtime CoreML EP | `learned_provider=coreml`；失败先用 cpu 对照 |
-| ROS 2 节点、TF、Foxglove | Docker Humble | CPU | 只验证接口；容器无 GPU |
+| ROS 2 节点、Foxglove | 现役 Mac 原生 robostack Humble；Docker 是可选环境 | CPU | 固定点云自身的 `camera_left` 无需 TF |
 | RTAB-Map / Nav2 | Docker Humble（可选装） | CPU | 接口验证，不追帧率 |
 | TensorRT / CUDA | Linux + NVIDIA | CUDA/TensorRT | 最终性能数字只能在这里产生 |
 
@@ -421,7 +422,7 @@ ObjectEstimate(class_name, confidence, bbox_2d, center_3d,
 
 | 话题 | 类型 | 说明 |
 |---|---|---|
-| `/stereo/points` | `sensor_msgs/PointCloud2` | `x,y,z` float32 + `r,g,b` uint8，`point_step=16`，已体素降采样 |
+| `/stereo/points` | `sensor_msgs/msg/PointCloud2` | 小端、`point_step=16`，默认独立 `r/g/b:UINT8`；可选 `packed-rgb` 将 `rgb@12:UINT32` 编为 `0x00RRGGBB`，见[字段契约](interfaces.md) |
 | `/stereo/depth` | `sensor_msgs/Image` | `16UC1`，mm，0=无效 |
 | `/stereo/left/image_rect` | `sensor_msgs/Image` | `bgr8` |
 | `/stereo/left/camera_info` | `sensor_msgs/CameraInfo` | 校正内参：`D=0`，`K=P1[:3,:3]`，`P=P1` |
@@ -561,7 +562,7 @@ learned 只填 (~sgbm_ok) & learned.valid
 
 ## 8. 怎么运行
 
-以下命令均在本仓库根目录 `/home/chenai/桌面/深度/macos-pc`（Mac 上为 `~/Desktop/stereo-depth`）执行。
+以下命令从相应 `macos-pc` 仓库根执行。现役 Mac ROS 演示 checkout 是 `~/stereo/releases/640-bgr-20261129/macos-pc`；早期开发示例的 `~/Desktop/stereo-depth` 不是现役目录。
 
 ### 8.1 测试
 
@@ -649,24 +650,11 @@ python -m pc.receive.record_pairs \
 
 ### 8.7 ROS 2
 
-```bash
-# macOS：ROS 2 走 robostack（没有官方二进制），见 docs/ros2_macos.md
-micromamba activate ros          # 本机 ~/stereo/bin/bin/micromamba，MAMBA_ROOT_PREFIX=~/stereo/mamba
-python -m pc.ros2.pointcloud_node \
-    --calib data/calib/stereo_calib_640.npz \
-    --endpoint tcp://<PI_IP>:5555 \
-    --publish-hz 5
+现役 Mac 的复制步骤集中在[原生节点与回环 bridge](ros2_foxglove.md#mac-start)和[显示机中继与布局](ros2_foxglove.md#viewer-connect)。Pi 的 `tcp://10.42.0.1:5555` 提供 640×480 双目帧；Mac 节点用 `--config configs/pc640.yaml --calib data/calib/stereo_calib_640.npz --cloud-colors packed-rgb --publish-hz 10`，与 bridge 分别在相同 `ros` 环境和 ROS 域运行。
 
-# 无相机回放
-python -m pc.ros2.pointcloud_node \
-    --calib data/calib/stereo_calib_640.npz \
-    --replay-root ../raspberry-pi/data/recordings/calib_board2_640 --max-pairs 300
-
-# Foxglove（浏览器 http://<MAC_IP>:8765）
-ros2 run foxglove_bridge foxglove_bridge
-```
-
-- macOS 上 `ros2` 子命令要加 `--no-daemon`（daemon 在 macOS 起不来）；RMW 用默认 **CycloneDDS**，别切 `rmw_fastrtps_cpp`（Image 消息几乎全丢）。
+- 授权显示机通过 SSH 转发至 Mac 的 `127.0.0.1:18765`。只在明确支持 `foxglove.sdk.v1` 时直连本地 18765。Studio 1.87.0 请求 `foxglove.websocket.v1`，须从显示机本地 HTTP 页面连接只读中继 `ws://127.0.0.1:18766`；无图像转发、无发布。
+- 导入[3D 布局](../ros2/config/stereo_foxglove_layout.json)，固定 `camera_left`，用 **BGR (packed)** 而非 RGBA；仅看点云无需 TF。
+- 原生安装和可选无相机回放见[Mac ROS 2 手册](ros2_macos.md)。macOS 上 `ros2 topic list` 可加 `--no-daemon`，DDS 用默认 CycloneDDS。
 - **不要**在 `micromamba activate ros` 的 shell 里跑仓库 venv 的 python（会撞 conda 的 numpy，报 `No module named 'numpy._core._multiarray_umath'`）。
 
 RTAB-Map：
@@ -730,7 +718,7 @@ Nav2 obstacle layer 见 `ros2/config/nav2_obstacle.yaml`；完整说明见 `docs
 | 运动场景 / 帧同步 | 1640×1232 下 P 环不收敛（skew 中位约 −25 ms）；640 档静态可用 | 动态物体左右不同时刻 → 深度错 | 用运动纹理板跑 `tools/motion_jitter.py` 量化速度边界；必要时降低曝光时间或改用硬件触发 |
 | 640 档远处精度 | 640 焦距约 483 px，1 px 视差 ≈ 10 cm | 2 m 外深度粒度粗 | 精细测量切回 1640 档（`stereo_calib.npz`） |
 | 检测器 | `detect.backend: color` 占位；Mac 没装 ultralytics | 框/类别不可信 | 装 ultralytics 用真实数据评估；同时看 YOLO 对物体 3D 的影响 |
-| RTAB-Map / Nav2 | 未跑（Foxglove 已通） | 建图/导航链路未验证 | robostack 里补 `rtabmap_ros`、Nav2，用 `ros2/config/` 的参数 |
+| RTAB-Map / Nav2 | 当时未跑（当时只测过 bridge 握手） | 建图/导航未验证 | 按需另装与评估，不从点云显示推断导航可用 |
 | 学习型匹配器 | ONNX 已下载，适配未对齐、Mac 无 onnxruntime | 无法判断是否值得保留 | 先核对输入/归一化/输出，再按 `docs/stage3.md` 三项验收 |
 | TSDF | 缺位姿来源 | 不能作为主线 | 先确定转台/机械臂位姿，再离线试 |
 | Pi CPU/散热 | 640 档 13–15 fps 时正常（`throttled 0x0`）；1640 SGBM 约 1.7 s/帧 | 全分辨率不能实时 | 实时主线用 640；1640 只做精细测量 |
@@ -753,10 +741,10 @@ Nav2 obstacle layer 见 `ros2/config/nav2_obstacle.yaml`；完整说明见 `docs
 ### P1：机器人接入
 
 1. robostack 里补 `ros-humble-rtabmap-ros`、Nav2（`micromamba install -n ros -c robostack-humble ...`）；
-2. `pc.ros2.pointcloud_node` 已实测（约 2500 点/帧、5 Hz）→ 接 RTAB-Map：`MemoryThr=300`、`DetectionRate=1.0`，
+2. 历史 ROS 发布节点测试（2026-11-28，约 2500 点/帧、5 Hz）之后的独立事项是 RTAB-Map：`MemoryThr=300`、`DetectionRate=1.0`，
    确认图像/深度/camera_info 同步；
 3. Nav2：ObstacleLayer 订阅 `/stereo/points`，确认代价地图可跑；
-4. Foxglove：RGB 上色、关 normals、图像 5–10 Hz、点云 decay 0（bridge 已在 8765 验证）。
+4. Foxglove 点云演示走[本机 3D 布局与回环中继](ros2_foxglove.md)，不以旧 8765 握手代替验收；旧 Studio 中继不转图像。
 
 ### P2：精度与扩展
 
@@ -828,4 +816,4 @@ Nav2 obstacle layer 见 `ros2/config/nav2_obstacle.yaml`；完整说明见 `docs
 
 ## 15. 一句话交接
 
-**这是一个能跑、能测、能出报告的实时双目感知基线：合成/回放链路完整，真实相机端到端在 Mac 上 13–15 fps（640 档），真机标定与 ROS 2/Foxglove 均已跑通；尚未验收的是运动/温度漂移、真实检测器、RTAB-Map/Nav2 与学习型匹配器。**
+**历史基线（2026-11-28）：** 合成/回放链路、v4 真机标定与 Mac 原生 ROS 发布已验证；640 档视觉处理曾达 13–15 fps。不要将这一速度或当时的 bridge 握手当作今天的点云渲染速率。现役可视化看[操作步骤](ros2_foxglove.md)；运动/温度漂移、真实检测器、RTAB-Map/Nav2 与学习型匹配器需各自验收。

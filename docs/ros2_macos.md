@@ -1,9 +1,6 @@
-# 在 Mac 上跑 ROS 2（2026-11-29 实机复核）
+# 在 Mac 上跑 ROS 2：原生环境与 v4 640 回放
 
-> 结论先说：**Mac 上能跑 ROS 2**，但不是官方二进制 —— 用 **robostack 的 conda 包（osx-arm64, humble）**。
-> 本机（Mac mini M2，macOS 27.2）已装好并验证：`ros2 pkg list` 189 个包、`rclpy` 可用、
-> `pc.ros2.pointcloud_node` 能发布 `/stereo/points`（6565 点，point_step 16）与 `/stereo/objects`，
-> `foxglove_bridge` 在 8765 端口接受 WebSocket 握手。**rviz2 没有**（macOS 无官方构建），可视化用 **Foxglove（浏览器）**。
+现役 Mac mini M2 使用 robostack Humble（osx-arm64），不用 Docker 或 rviz2。实时演示入口是[原生节点 → 回环 bridge → Foxglove 3D](ros2_foxglove.md#mac-start)。本轮结果见[release03 实机验收](ros2_foxglove.md#release03-result)；下列标为「历史」的计数来自先前订阅或握手。
 
 ## 1. 为什么不是 `apt install ros-humble-...`
 
@@ -15,16 +12,15 @@
 | UTM / lima 虚拟机 | ✅ 备选 | 跑 Ubuntu 最"正统"，但多一层 VM，USB/网络都变复杂 |
 | 源码编译 | ⚠️ | 官方 Tier 3，几小时起步、坑多，本次没走 |
 
-rviz2 在 macOS 上**没有**官方构建（Qt/OGRE 依赖），所以可视化统一走 Foxglove：它是个网页，
-连 `ws://<PC>:8765` 就能看 3D 点云/图像，正好和本项目的 `/stereo/points`（RGB 上色、point_step=16）对得上。
+本机没有 rviz2。Foxglove 的网页、WebSocket bridge、ROS 图是三层；浏览器不是在 bridge 端口直接打开网页。3D 点云显色还取决于字段格式和客户端子协议，而不仅是 `point_step=16`。
 
 ## 2. 安装（本机已装，下面是完整复现步骤）
 
-装在仓库外面，不污染 `~/stereo/.venv`（那个是 Python 视觉链路用的）：
+如果使用现役 Mac，直接进入第 3 节，不重装已有环境。新机安装到仓库外，不污染 `~/stereo/.venv`（视觉链路的 Python 环境）：
 
 ```bash
 # 1) micromamba（不需要 root，也不依赖 brew）
-mkdir -p ~/stereo/bin
+mkdir -p ~/stereo/bin/bin
 cd /tmp
 curl -Ls https://micro.mamba.pm/api/micromamba/osx-arm64/latest | tar -xvj bin/micromamba
 mv bin/micromamba ~/stereo/bin/bin/micromamba
@@ -45,7 +41,7 @@ micromamba install -y -n ros -c robostack-humble -c conda-forge ros-humble-foxgl
 > 在 ROS 环境里跑 `pc.ros2.pointcloud_node`，在 venv 里跑 `pc.receive.live`（浏览器预览那条线）。
 > 两边用同一份仓库代码、同一份 `stereo_calib_640.npz`，只是解释器不同。
 
-## 3. 验证（本机实测输出）
+## 3. 激活并检查（以下输出为历史参考）
 
 ```bash
 export MAMBA_ROOT_PREFIX=~/stereo/mamba
@@ -58,19 +54,21 @@ python -c "import cv2, zmq; print(cv2.__version__, hasattr(cv2,'ximgproc'), zmq.
 # 5.1.0 True 27.3.0
 ```
 
-## 4. 跑 `pointcloud_node`（离线回放，不需要相机）
+## 4. 无相机回放（不更改标定）
+
+Mac 现役 checkout 使用以下命令；录制目录若不在示例位置，请指定自己的 v4 640 原始录制。先执行第 3 节；不要混用视觉 venv 或重算标定。
 
 ```bash
 cd ~/stereo/releases/640-bgr-20261129/macos-pc  # 现役 Mac；其他机器进自己的 host 仓库
 python -m pc.ros2.pointcloud_node \
     --config configs/pc640.yaml --calib data/calib/stereo_calib_640.npz \
     --replay-root "$HOME/stereo/raspberry-pi/data/recordings/calib_board2_640" \
-    --publish-hz 4 --idle-timeout 60
+    --cloud-colors packed-rgb --publish-hz 10 --idle-timeout 60
 ```
 
-有相机时把 `--replay-root` 换成 `--endpoint tcp://10.42.0.1:5555`（Pi 的 `pi.service` 推流）。
+有真实 Pi 流时用 `--endpoint tcp://10.42.0.1:5555` 代替 `--replay-root`。v4 640 输入宽×高 640×480；节点读标定的 `rotation_deg=90` 自动转正，不要手工二次旋转。
 
-实测（640 档、CycloneDDS 默认；v4 校正图的**宽×高是 480×640**）：
+**历史订阅参考**（640 档，默认 CycloneDDS；v4 校正图宽×高为 480×640）：
 
 | 话题 | 类型 | 实测 |
 |---|---|---|
@@ -80,29 +78,17 @@ python -m pc.ros2.pointcloud_node \
 | `/stereo/depth` | sensor_msgs/Image | 16UC1 480×640（step 960），mm，0=无效 |
 | `/stereo/left/camera_info` | sensor_msgs/CameraInfo | 来自 npz 的 P1 |
 
-`ros2 topic list --no-daemon` 能看到全部 7 个话题；用 rclpy 订阅 8 秒计到 **20/20/20/20**（点云/对象/左图/深度各 20 条）。
+该次回放用 `ros2 topic list --no-daemon` 看到 7 个话题；用 rclpy 订阅 8 秒计到 **20/20/20/20**（点云/对象/左图/深度各 20 条）。
 
-2026-11-29 修正色序后，用真实 Pi 流另测：Mac 的订阅端在点云、对象、左图、深度、CameraInfo **各收到 24 条**；末帧点云 8363 点 × 16 字节，`fx=482.779`。节点已纠正 Ctrl-C 重复关闭 ROS context，以及有界回放完成后仍 spin 的问题。Ctrl-C、`--max-pairs 30`、32 对回放自然结束、空闲超时四种情况在该机均退出 0；并非对 Foxglove 界面渲染的复测。
+历史记录（2026-11-29，此前的 Pi 流色序复核）：Mac 订阅点云、对象、左图、深度、CameraInfo 各 24 条；末帧点云 8363 点 × 16 字节，`fx=482.779`。当时 Ctrl-C、`--max-pairs 30`、32 对回放自然结束、空闲超时在该机均退出 0。这是 ROS 订阅记录，不是本轮 3D 渲染或 10 Hz 的实测。
 
-## 5. Foxglove 看 3D（不需要 rviz）
+## 5. 看 v4 640 原色点云
 
-```bash
-ros2 run foxglove_bridge foxglove_bridge --ros-args -p port:=8765
-```
+保留默认协议的 ROS 消费者可继续读独立 `r/g/b:UINT8`。演示时启动节点加 `--cloud-colors packed-rgb --publish-hz 10`，在同一 `/stereo/points` 输出 `rgb@12:UINT32`（`0x00RRGGBB`，与默认格式一样为 16 字节/点）。不要同时启两个不同格式的发布者。
 
-然后浏览器打开 <https://app.foxglove.dev/>（或 Foxglove Studio 桌面版），
-"Open connection → Foxglove WebSocket → `ws://10.42.0.190:8765`"。
+[按步骤启动点云和 Foxglove](ros2_foxglove.md)：Mac 的节点与 bridge 各占一个相同 `ros` 环境的终端；bridge 只监听 `127.0.0.1:18765`。另一台授权显示机使用 SSH 本地转发；支持 `foxglove.sdk.v1` 的客户端直连本地 18765。Studio 1.87.0 只发 `foxglove.websocket.v1`，与 bridge 3.6.3 不直接兼容，必须走显示机上的只读点云中继 `ws://127.0.0.1:18766`。从本机 HTTP 静态页面导入[原生布局](../ros2/config/stereo_foxglove_layout.json)；`camera_left` 与帧头一致，无需 TF。该中继不显示图像，不接受发布。
 
-- 3D 面板加 `/stereo/points`，Color mode 选 **RGBA/RGB**（点云自带颜色，point_step=16）。
-- **对着真实相机实测（2026-11-28 22:1x）**：Pi `pi.service --config /tmp/pi640s.yaml`（1640 采集、推流缩 640、49.5 KB/帧、1200 对 0 丢）→
-  Mac `pointcloud_node --endpoint tcp://10.42.0.1:5555 --publish-hz 5` → 60 对、**约 2500 点/帧、5 个物体**，
-  rclpy 订阅 8 s 计到 **点云 57 / 深度 56 / 左图 57 / 对象 56**；同时 @@foxglove_bridge@@ 8765 正常 advertising。
-- 图像面板加 `/stereo/left/image_rect` / `/stereo/depth`。
-- 只想要"看画面"、不想装 Foxglove：直接用 `pc.receive.live --preview-port 8080`（见 runbook §3.4），
-  它不依赖 ROS，浏览器打开就有「校正图+框 | 深度伪彩 | 状态条」。
-
-握手细节：bridge 3.6.3 只接受子协议 **`foxglove.sdk.v1`**（只给 `foxglove.websocket.v1` 会返回
-"Missing expected sec-websocket-protocol header"）。浏览器/Studio 会自动带对，手写客户端别漏。
+**历史记录（2026-11-28）**：真实 Pi 流、Mac 节点 `--publish-hz 5`，8 秒内订阅到点云 57 / 深度 56 / 左图 57 / 对象 56；bridge 在当时的 8765 上广播话题。此记录只证明 ROS 消息与 bridge 当时可用。
 
 ## 6. 踩过的坑（都是 macOS + conda 特有）
 
@@ -112,15 +98,15 @@ ros2 run foxglove_bridge foxglove_bridge --ros-args -p port:=8765
 | 图像话题收不到，点云/对象正常 | 我手动切到 `RMW_IMPLEMENTATION=rmw_fastrtps_cpp` 后，**~1 MB 的 Image 消息大量丢**（20 条只到 0–2 条） | **别切**，用默认的 **`rmw_cyclonedds_cpp`**：同一场景 20/20 全到 |
 | `import cv2` 失败 | ros-base 不带 OpenCV | `micromamba install -n ros -c conda-forge opencv`（装到 5.1.0，`ximgproc` 在） |
 | `import zmq` 失败 | 同上 | 装 `pyzmq` |
-| Foxglove 连不上 | 子协议不对 | 见 §5，用 `foxglove.sdk.v1` |
-| 端口 8765 被占用 | 上一次 bridge 没退 | `pkill -f foxglove_bridge` |
+| Studio 1.87.0 与 bridge 握手失败 | 两个版本的子协议不同 | 改连回环只读中继 18766；支持 SDK v1 的客户端才直连 18765 |
+| 18765 或 18766 已占用 | 端口已有监听者 | 先检查是否自己的进程；不要终止他人的服务。改用空闲端口时同步修改两端参数和连接地址 |
 
 ## 7. 一句话状态
 
 - ✅ **ROS 2 humble 在 Mac 上可用**（robostack conda），`pointcloud_node` 发布点云/深度/图像/对象已验证
-- ✅ **Foxglove 可视化链路可用**（bridge 8765）
+- Foxglove 连接方式取决于实际支持的子协议；成功握手不是彩色点云已经渲染的证明。
 - ⚠️ `rviz2` 不可用（macOS 无构建），要看 3D 用 Foxglove
-- ⚠️ `ros2` CLI 要带 `--no-daemon`
+- ⚠️ `ros2 topic list` 等发现命令可加 `--no-daemon`；不要把这个参数加给不支持它的子命令。
 - ⚠️ DDS 用默认的 CycloneDDS，别切 fastrtps（大图像会丢）
 
 ## 8. 要不要换 ARM Linux（2026-11-28 结论：暂不换）

@@ -110,7 +110,7 @@ SGBM 是**度量锚点**。学习型匹配器只是阶段三的候选补全路�
 | 学习型匹配器（阶段三） | ⚠️ ONNX 已预下载；❌ 未实测 | `models/c_fast_foundationstereo_bp2_dynbatch_dynhw.onnx`；无 GPU/onnxruntime、无数字 |
 | TSDF（阶段四） | ⚠️ 代码完成；❌ 未跑 | 缺 Open3D、缺位姿；不作为主线 |
 | 实机真实精度/同步/CPU/延迟 | ✅ 静态精度已验证；运动/温度漂移未测 | 0.745 m +1%；640 档 13–15 fps；1640 P 环不收敛 |
-| 运动边界 / 准静态速度上界 | ⚠️ 工具就绪；❌ 未测 | `tools/motion_jitter.py` |
+| 运动边界 / 准静态速度上界 | ⚠️ 工具就绪；❌ 未测 | `tools/motion_jitter.py`、`tools/motion_speed.py` |
 
 ### 2.1 2026-11-04 双 IMX219 实机检查（当时快照）
 
@@ -319,7 +319,8 @@ macos-pc/
 ├── tools/
 │   ├── run_demo.py             # 无相机端到端 demo + 报告
 │   ├── compression_report.py   # 压缩伪影量化
-│   └── motion_jitter.py        # 深度抖动 / 运动边界
+│   ├── motion_jitter.py        # 深度抖动 / 运动边界
+│   └── motion_speed.py         # 手推+视频反算速度；时差误差/速度上界
 ├── ros2/
 │   ├── config/rtabmap.yaml     # RTAB-Map（MemoryThr=300）
 │   ├── config/nav2_obstacle.yaml
@@ -715,7 +716,7 @@ Nav2 obstacle layer 见 `ros2/config/nav2_obstacle.yaml`；完整说明见 `docs
 |---|---|---|---|
 | v4 传感器滚转 90° | 标定与流水线靠 `--rotate 90`（`capture.json` 自动带） | 忘转 → 基线在画面里竖直、`stereoRectify` 等于没做；护栏会在残差 > 5 px 时报错 | 换 PETG `fpc_down` 新件后去掉 `--rotate` 重标 |
 | 新件未实装 | `fpc_down` 只做过 STL 几何核验（射线法 21 点、0 非流形边） | 首件可能有 FDM 收缩/孔位偏差 | 打完先用 2.5 mm 钻头通 8 个 Ø2.4 孔、逐个试塞 M2 螺母，再装板量光心距 |
-| 运动场景 / 帧同步 | 1640×1232 下 P 环不收敛（skew 中位约 −25 ms）；640 档静态可用 | 动态物体左右不同时刻 → 深度错 | 用运动纹理板跑 `tools/motion_jitter.py` 量化速度边界；必要时降低曝光时间或改用硬件触发 |
+| 运动场景 / 帧同步 | 1640×1232 下 P 环不收敛（skew 中位约 −25 ms）；640 档静态可用 | 动态物体左右不同时刻 → 深度错 | 用运动纹理板跑 `tools/motion_speed.py`（手推+视频反算速度）量化速度边界，`tools/motion_jitter.py` 看深度抖动；必要时降低曝光时间或改用硬件触发 |
 | 640 档远处精度 | 640 焦距约 483 px，1 px 视差 ≈ 10 cm | 2 m 外深度粒度粗 | 精细测量切回 1640 档（`stereo_calib.npz`） |
 | 检测器 | `detect.backend: color` 占位；Mac 没装 ultralytics | 框/类别不可信 | 装 ultralytics 用真实数据评估；同时看 YOLO 对物体 3D 的影响 |
 | RTAB-Map / Nav2 | 当时未跑（当时只测过 bridge 握手） | 建图/导航未验证 | 按需另装与评估，不从点云显示推断导航可用 |
@@ -736,7 +737,7 @@ Nav2 obstacle layer 见 `ros2/config/nav2_obstacle.yaml`；完整说明见 `docs
    丢掉现在依赖 `--rotate 90` 的隐含状态；
 3. 装 `ultralytics`（Mac 上 `~/stereo/.venv/bin/pip install ultralytics`）把 `detect.backend` 从 `color` 换成 `yolo`，
    用真实场景看框和物体 3D；
-4. 运动边界：慢速移动纹理板，量化 640 档能容忍的速度（`tools/motion_jitter.py`）。
+4. 运动边界：慢速移动纹理板，量化 640 档能容忍的速度（`tools/motion_speed.py`；`tools/motion_jitter.py` 看抖动）。
 
 ### P1：机器人接入
 

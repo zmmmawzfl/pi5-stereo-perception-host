@@ -15,7 +15,7 @@
 | 5c | Foxglove / RTAB-Map / Nav2 接入 | `docs/ros2_foxglove.md`、`ros2/config/` | ✅ 真 Studio 1.87.0 已画出现场 `/stereo/points`；RTAB-Map / Nav2 / rviz2 未跑 |
 | 5d | macOS 原生 + Docker 混合形态 | `pc/runtime.py`、`configs/pc_macos.yaml`、`docker/`、`docs/macos_docker.md` | macOS 原生 ✅；Docker 的 amd64 镜像是历史基线、tar 已删，arm64 未重建 |
 | 6 | 已知距离验证报告 | `tools/run_demo.py` 报告；实机用 `pc.receive.live` + 真值 | ✅ 打印机正面 0.745 m → 640 档近簇中位 0.752–0.762 m（+1%） |
-| 7 | 运动边界报告 | `tools/motion_jitter.py` | 工具完成；实机未测 |
+| 7 | 运动边界报告 | `tools/motion_jitter.py`、`tools/motion_speed.py` | 工具完成；实机未测（速度边界做法见 `docs/motion_measurement.md`） |
 | 8 | 可选扩展：TSDF 网格 | `pc/tsdf/fuse_offline.py` | 完成（需 Open3D + 显式 poses；不作为主线依赖） |
 
 ## 2. 验收指标与当前证据
@@ -48,7 +48,7 @@
 | 风险 | 触发信号 | 代码里的应对 |
 |---|---|---|
 | Pi CPU 余量不足 | 编码/推流时核心满载 | `pi/service.py` 统计 fps/period；`build_publisher` 可关流；`stream.transport=none` 先测采集；`stream.width/height` 降推流分辨率 |
-| 时间戳差 ≠ 曝光同步 | 时间戳小但运动抖动大 | `tools/motion_jitter.py` 以深度抖动为判据 |
+| 时间戳差 ≠ 曝光同步 | 时间戳小但运动抖动大 | `tools/motion_jitter.py` 看深度抖动；`tools/motion_speed.py` 量化 v → \|ΔZ\|/Z 边界 |
 | 压缩污染弱纹理 | SGBM 有效像素减少 | `pc/validate/compression.py` 量化；`stream.raw_max_pairs` 预留无损旁路 |
 | 学习型超延迟/显存 | >30 ms 或挤占检测 | `learned.py` 显式不可用；`fuse/router.py` 可一键回退纯 SGBM |
 | 标定不达标 | RMS >0.3/0.5 px、极线差大 | `calibrate.py` 超 `MAX_EPIPOLAR_DY_PX=5` 直接抛错不落盘；`epipolar_dy` 进 meta |

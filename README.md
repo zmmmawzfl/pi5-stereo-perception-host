@@ -1,6 +1,6 @@
 # Stereo Perception — Host
 
-> 双 IMX219 实时双目 3D 感知：校正、SGBM、物体级 3D、体素点云与 ROS 2 输出。
+> 双 IMX219 前向局部可见表面感知：校正、SGBM、物体级 3D、体素点云与 ROS 2 输出。
 
 ![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB?logo=python&logoColor=white)
 ![OpenCV](https://img.shields.io/badge/OpenCV-4.6%2B%20contrib-5C3EE8?logo=opencv&logoColor=white)
@@ -23,16 +23,14 @@
 
 ## 1. 项目定位
 
-面向机器人视觉感知，而不是 3D 建模：
+**前向局部可见表面感知 + 静态运动检测**，不是完整 3D 建模，也不是 SLAM 后端。
 
-| 用途 | 输出 |
-|---|---|
-| 导航避障 | 校正深度图、体素彩色点云、ROS 2 `PointCloud2` |
-| 抓取初筛 | 2D 框 + 框内点云 + 物体 3D 中心 + `depth_source` |
-| 场景理解 | 物体级 JSON、地面约束后的 3D 位置、覆盖率 |
-| 硬件/算法评估 | 标定 RMS、极线误差、同步、压缩伪影、帧率报告 |
+- **做**：固定视角（Stage 0 完成后）输出逐帧深度图、彩色点云、物体 2D 框 + 3D 中心；当前阶段加时间滤波与静态运动掩码；后续移动平台补位姿与多帧融合，输出**局部一致**的 2.5D 障碍栅格，经 ROS 2 对接避障栈。
+- **不做**：物体完整建模（只重建朝向相机的一面）、全局一致的大场景重建/闭环/全局位姿优化、测绘级精度、全局地图维护、360° 覆盖。
+- **精度口径**：0.75 m 已验证（+1.15% / +1.7%）；1–5 m 目标可用但未实测；5–10 m 精度下降；10 m 以上只作“有东西”的提示。640 档真实场景有效覆盖约 32%，弱纹理会有大片空洞。
+- **当前边界**：时间滤波、运动检测、Nav2 运行期都还没有；现役 1640→640 的同步中位 **28.3 ms / P95 50.4 ms**，动态同步未通过。
 
-**非目标**：完整 3D 建模、可编辑 CAD、高保真纹理网格、Blender/SolidWorks 导出、SLAM、6-DoF 抓取位姿、单目深度先验。
+完整定位、阶段目标、能力状态表与 ROS 2 避障路径见 [docs/SCOPE.md](docs/SCOPE.md)。
 
 SGBM 是**度量锚点**；学习型匹配器只是阶段三的可回退补全，必须同时通过“误差下降 / 覆盖率扩大 / 帧率达标”三项才保留，否则退回纯 SGBM。
 
@@ -86,6 +84,7 @@ flowchart LR
 | YOLO 检测 | ⚠️ | 权重不随仓库分发；Mac 未装 ultralytics，当前 `detect.backend=color`（只验链路） |
 | 学习型匹配器 | ⚠️ | 仅适配器/ONNX 预下载，未实测；Mac 没有 onnxruntime |
 | ROS 2 / Foxglove 3D | ✅ | 旧 v4 实景 → Mac robostack → 自托管 Studio 1.87 已绘制真实彩色点云。固定输入计至 ROS 消息就绪 **115.68→49.86 ms/对**（非采集 FPS）；见[同帧对照](docs/runbook.md)及[连接步骤](docs/ros2_macos.md) |
+| Nav2 / RTAB-Map | ❌ 未运行 | 只有配置片段；TF 是光学系单位变换，高度过滤会错位；见 [SCOPE](docs/SCOPE.md) |
 | 浏览器预览 | ✅ | `--preview-port 8080`，实测 **15 fps / 31.7% / 48 ms** |
 | Docker ROS 2 | ⛔ 历史（x86 已移除） | 2026-11-15 的 amd64 镜像（2.13 GB、189 包、3.66 fps）只是历史基线，tar 已删；Mac 上要跑容器得重建 arm64 |
 
@@ -120,6 +119,7 @@ flowchart LR
 | ROS 2（实时流） | ≈**2500 点/帧**、5 物体、5 Hz | robostack humble + CycloneDDS |
 | 装配体检（Pi） | 极线残差 **2.52 px**、棋盘反推基线 **81.2 mm** | `pi.tools.rig_check` |
 | 帧同步（Pi） | 640×480：52.8 ms → **0.56 ms**；1640：中位 **−25 ms**（不收敛） | P 环 200 帧 |
+| 帧同步（现役 1640→640） | 中位 **28.3 ms** / P95 **50.4 ms** | 并行验收；动态同步未通过 |
 
 | 深度图 | 视差 / 源图 |
 |---|---|

@@ -400,6 +400,14 @@ python -m tools.compression_report --replay-root data/recordings/smoke_pc \
 
 python -m tools.motion_jitter --replay-root data/recordings/static \
     --calib data/calib/stereo_calib.npz --out runs/jitter_static.json
+
+# 运动场景时差（先静止基线，再逐段；做法与判据见 docs/motion_measurement.md）
+python -m tools.motion_speed --static-root data/recordings/motion/static \
+    --calib data/calib/stereo_calib_640.npz --config configs/pc640.yaml \
+    --static-frames 30 --out runs/motion/static.json
+python -m tools.motion_speed --replay-root data/recordings/motion/slow \
+    --static-json runs/motion/static.json --calib data/calib/stereo_calib_640.npz \
+    --config configs/pc640.yaml --out runs/motion/slow.json
 ```
 
 ## 5. 端口与常见故障

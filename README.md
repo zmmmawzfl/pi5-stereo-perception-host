@@ -261,7 +261,7 @@ python -m pc.ros2.pointcloud_node \
 
 - 左目为参考相机，右目 +B；
 - `d = uL - uR > 0`，`Z = f·B/d`；
-- 标定文件包含 `K1,D1,K2,D2,R,T,E,F,Q,R1,R2,P1,P2,image_size,rms`，以及 `rotation_deg`（输入帧要先转的角度；旧 v4 支架为 90，当前 fpc_down 为 0，不要再 `--rotate`；管线与 `check_calib` 自动读）；
+- 标定文件包含 `K1,D1,K2,D2,R,T,E,F,Q,R1,R2,P1,P2,image_size,rms`，以及 `rotation_deg`（输入帧要先转的角度；旧 v4 支架为 90，fpc_down 重标时用 0，现有 npz 仍旧 v4、只回放，不要再 `--rotate`；管线与 `check_calib` 自动读）；
 - 详细字段见 [docs/interfaces.md](docs/interfaces.md)。
 
 ## 8. 目录

@@ -25,6 +25,7 @@ from pc.stereo.base import DisparityResult
 from pc.stereo.learned import build_learned_matcher
 from pc.stereo.sgbm import SGBMMatcher, auto_num_disparities
 from pc.stereo.subpixel import refine_disparity_subpixel
+from pc.temporal import TemporalDisparityFilter, TemporalResult
 from shared.config import AppConfig
 
 
@@ -40,6 +41,7 @@ class FrameResult:
     sgbm: DisparityResult
     learned: Optional[DisparityResult] = None
     motion: Optional[MotionResult] = None
+    temporal: Optional[TemporalResult] = None
     meta: Dict[str, Any] = field(default_factory=dict)
 
     @property
@@ -60,6 +62,8 @@ class FrameResult:
         }
         if self.motion is not None:
             payload["motion"] = self.motion.to_dict()
+        if self.temporal is not None:
+            payload["temporal"] = self.temporal.to_dict()
         return payload
 
 
@@ -105,6 +109,17 @@ class StereoPipeline:
         self.learned = build_learned_matcher(cfg.sgbm)
         self.detector = build_detector(cfg.detect)
         self.aggregator = ObjectAggregator(calib, cfg.objects)
+        self.temporal = (
+            TemporalDisparityFilter(
+                alpha=cfg.temporal.alpha,
+                warmup_frames=cfg.temporal.warmup_frames,
+                max_gap=cfg.temporal.max_gap,
+                jump_reset_px=cfg.temporal.jump_reset_px,
+                hold_frames=cfg.temporal.hold_frames,
+            )
+            if cfg.temporal.enabled
+            else None
+        )
         self.motion = (
             StaticMotionDetector(
                 diff_threshold=cfg.motion.diff_threshold,
@@ -165,6 +180,20 @@ class StereoPipeline:
             fused.disp = np.where(fused.valid, sub, 0.0).astype(np.float32)
             timings["subpixel"] = (time.perf_counter() - t) * 1000.0
 
+        temporal: Optional[TemporalResult] = None
+        if self.temporal is not None:
+            t = time.perf_counter()
+            coverage_before = float(fused.stats.get("coverage", np.mean(fused.valid)))
+            temporal = self.temporal.update(fused.disp, fused.valid, fused.source, pair_id)
+            fused.disp = temporal.disp
+            fused.valid = temporal.valid
+            if temporal.source is not None:
+                fused.source = temporal.source
+            fused.stats["coverage_before_temporal"] = coverage_before
+            fused.stats["coverage"] = float(np.mean(fused.valid))
+            fused.stats["temporal"] = temporal.to_dict()
+            timings["temporal"] = (time.perf_counter() - t) * 1000.0
+
         t = time.perf_counter()
         detections = self.detector.detect(rect_l)
         timings["detect"] = (time.perf_counter() - t) * 1000.0
@@ -189,6 +218,7 @@ class StereoPipeline:
             sgbm=sgbm,
             learned=learned,
             motion=motion,
+            temporal=temporal,
             meta={"detector": self.detector.name},
         )
         self._frame_id += 1

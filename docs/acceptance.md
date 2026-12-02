@@ -17,6 +17,7 @@
 | 6 | 已知距离验证报告 | `tools/run_demo.py` 报告；实机用 `pc.receive.live` + 真值 | ✅ 打印机正面 0.745 m → 640 档近簇中位 0.752–0.762 m（+1%） |
 | 7 | 运动边界报告 | `tools/motion_jitter.py`、`tools/motion_speed.py` | 工具完成；实机未测（速度边界做法见 `docs/motion_measurement.md`） |
 | 7b | 静态运动掩码（可选） | `pc/motion/static.py`、`tests/test_static_motion.py` | 代码就绪；合成 6 例；`motion.enabled` 默认关；实机未测 |
+| 7c | 视差时间滤波（可选） | `pc/temporal/filter.py`、`tests/test_temporal_filter.py` | 代码就绪；合成 9 例；`temporal.enabled` 默认关；实机未测 |
 | 8 | 可选扩展：TSDF 网格 | `pc/tsdf/fuse_offline.py` | 完成（需 Open3D + 显式 poses；不作为主线依赖） |
 
 ## 2. 验收指标与当前证据

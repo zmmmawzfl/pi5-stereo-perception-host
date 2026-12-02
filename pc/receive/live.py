@@ -110,6 +110,8 @@ def main(argv: Optional[list[str]] = None) -> int:
             }
             if result.motion is not None:
                 record["motion"] = result.motion.to_dict()
+            if result.temporal is not None:
+                record["temporal"] = result.temporal.to_dict()
             with open(out / "objects.jsonl", "a", encoding="utf-8") as fh:
                 fh.write(json.dumps(record, ensure_ascii=False) + "\n")
             timings.append(result.timings_ms["total"])

@@ -22,14 +22,14 @@
 1. 双目校正 → SGBM 视差 → 深度图
 2. 2D 检测 + 物体级 3D 中心（`objects.jsonl`）
 3. 彩色点云生成（PLY，体素 0.03 m）
-4. **当前阶段**：时间滤波 / 多帧降噪（未实现）；静态运动检测（代码就绪，默认关，实机未测）
+4. **当前阶段**：时间滤波 / 多帧降噪（代码就绪，默认关，实机未测）；静态运动检测（代码就绪，默认关，实机未测）
 5. **后续阶段**：位姿估计 + 多帧点云累积 + 障碍栅格化
 
 ### 输出
 
 - 深度图、彩色点云、物体 2D 框 + 3D 中心
 - 前方可见表面的局部点云 / 深度印象
-- 静态阶段附加：运动区域掩码（可选，`motion.enabled` 默认关；实机未测）
+- 静态阶段附加：视差时间滤波（可选，`temporal.enabled` 默认关；实机未测）与运动区域掩码（可选，`motion.enabled` 默认关；实机未测）
 - ROS 2：`/stereo/points`、`/stereo/depth`、`/stereo/objects`、`/stereo/left/image_rect`、`/stereo/left/camera_info`（字段契约见 [interfaces.md](interfaces.md)）
 
 ## 2. 能力状态（截至 2026-12-01）
@@ -46,7 +46,7 @@
 | ROS 2 五话题 | ✅ | Mac robostack：五话题各 372 条、点云 9.24 Hz、16 字节/点 |
 | Foxglove 可视化 | ✅ | 真实 Studio 1.87 已画出现场点云 |
 | Nav2 / RTAB-Map | ❌ | 只有配置片段，运行期未跑；直接接 Nav2 还有 TF 问题，见 §6 |
-| 时间滤波 / 多帧降噪 | ❌ | `pc/pipeline.py` 无 temporal/history；只有 SGBM 中值 |
+| 时间滤波 / 多帧降噪 | ⚠️ 代码就绪；实机未测 | `pc/temporal/filter.py` 逐像素 IIR + 有限补洞；`temporal.enabled` 默认关；合成 9 例 |
 | 静态运动检测 | ⚠️ 代码就绪；实机未测 | `pc/motion/static.py` 背景减除 + 亮度补偿；合成 6 例；`motion.enabled` 默认关 |
 | 运动场景实测 | ❌ | 只有离线合成 skew 扫描（[skew_offline.md](skew_offline.md)） |
 | 动态同步 | ❌ | 现役 1640→640：中位 28.3 ms / P95 50.4 ms，未通过 |
@@ -97,6 +97,7 @@
 - 按距离段调优 SGBM 参数（`numDisparities`、`blockSize`、`uniquenessRatio`）；
 - 视差后处理：小连通域填充、分层空洞填充、双边滤波；
 - 点云滤波：体素降采样、统计离群点去除；
+- 时间滤波：已提供逐像素 IIR + 有限补洞骨架（`pc/temporal/filter.py`，按 `pair_id` 掉号重置，输出统计）；多帧中值/加权平均尚未做；
 - 运动检测：已提供背景减除骨架（`pc/motion/static.py`，按 `pair_id` 掉号重置，输出掩码/框）；跨帧 3D 中心关联尚未做；
 - 在浏览器预览中验证可见表面的连续性和物体 3D 中心的稳定性。
 
@@ -115,6 +116,13 @@
 - 做法：灰度背景减除，帧差先扣全图中位亮度偏移；开运算/膨胀/连通域过滤；`pair_id` 掉号超过 `max_gap` 时重置背景。
 - 验证：`tests/test_static_motion.py` 6 例（合成平移、亮度漂移、掉号重置、warmup、JSON）；`tests/test_pipeline.py` 覆盖默认关与开启后的计时/JSON。
 - 边界：只对静态相机有效；物体停住后会被吸收进背景；曝光未锁时的漂移只能部分抵消；运动模糊/滚动快门未验证。
+
+**视差时间滤波骨架（2026-12-02）**：
+
+- 代码：`pc/temporal/filter.py`；配置段 `temporal.*`，默认 `enabled: false`，不改变现有深度/点云输出。
+- 做法：对有效视差做逐像素 IIR（`out = alpha*cur + (1-alpha)*prev`）；`|cur-prev| > jump_reset_px` 时直接采用新值，避免运动拖影；当前帧无效时最多沿用 `hold_frames` 帧上一帧视差/来源；`pair_id` 掉号超过 `max_gap` 时清空历史并重新 warmup。
+- 验证：`tests/test_temporal_filter.py` 9 例（warmup、IIR、跳变、补洞、pair 掉号、alpha=1、0/NaN）；`tests/test_pipeline.py` 覆盖默认关与开启后的计时/JSON/静态深度不变。
+- 边界：只适合静态相机、静态场景；会引入 1–2 帧延迟；曝光/AWB 跳变会形成假运动；运动物体边缘可能拖影；实机未测。
 
 ### 5.3 后续阶段：移动平台
 

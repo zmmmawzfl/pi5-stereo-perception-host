@@ -202,6 +202,35 @@ class ObjectConfig:
 
 
 @dataclass
+class TemporalConfig:
+    """静态场景视差时间滤波（IIR；默认关；会引入 1–2 帧延迟）。"""
+    enabled: bool = False
+    alpha: float = 0.5          # 新帧权重；1.0 等于不滤波
+    warmup_frames: int = 3
+    max_gap: int = 1
+    jump_reset_px: float = 1.5  # 视差跳变超过它就采用新值，避免拖影
+    hold_frames: int = 1        # 当前帧无效时沿用上一帧的帧数；0 表示不补洞
+
+    def __post_init__(self) -> None:
+        self.enabled = bool(self.enabled)
+        self.alpha = float(self.alpha)
+        self.warmup_frames = int(self.warmup_frames)
+        self.max_gap = int(self.max_gap)
+        self.jump_reset_px = float(self.jump_reset_px)
+        self.hold_frames = int(self.hold_frames)
+        if not (0.0 < self.alpha <= 1.0):
+            raise ValueError("temporal.alpha 必须在 (0,1] 内")
+        if self.warmup_frames < 1:
+            raise ValueError("temporal.warmup_frames 必须 >=1")
+        if self.max_gap < 1:
+            raise ValueError("temporal.max_gap 必须 >=1")
+        if self.jump_reset_px < 0:
+            raise ValueError("temporal.jump_reset_px 不能为负")
+        if self.hold_frames < 0:
+            raise ValueError("temporal.hold_frames 不能为负")
+
+
+@dataclass
 class MotionConfig:
     """静态相机运动检测（默认关；相机一动就会整幅误报）。"""
     enabled: bool = False
@@ -255,6 +284,7 @@ class AppConfig:
     detect: DetectConfig = field(default_factory=DetectConfig)
     objects: ObjectConfig = field(default_factory=ObjectConfig)
     pointcloud: PointCloudConfig = field(default_factory=PointCloudConfig)
+    temporal: TemporalConfig = field(default_factory=TemporalConfig)
     motion: MotionConfig = field(default_factory=MotionConfig)
     proof: ProofConfig = field(default_factory=ProofConfig)
     # 合成场景（无相机时使用）

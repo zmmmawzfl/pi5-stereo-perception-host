@@ -40,6 +40,12 @@ class TestPipeline(unittest.TestCase):
         self.assertNotIn("motion", self.result.object_json())
         self.assertNotIn("motion", self.result.timings_ms)
 
+    def test_temporal_is_off_by_default(self):
+        self.assertIsNone(self.result.temporal)
+        self.assertNotIn("temporal", self.result.object_json())
+        self.assertNotIn("temporal", self.result.timings_ms)
+        self.assertNotIn("temporal", self.result.fused.stats)
+
     def test_motion_can_be_enabled_without_changing_depth(self):
         cfg = load_config(None, {"motion.enabled": True, "motion.warmup_frames": 2})
         p = StereoPipeline(cfg, self.calib)
@@ -52,6 +58,25 @@ class TestPipeline(unittest.TestCase):
         payload = res.object_json()
         self.assertIsNotNone(payload["motion"])
         self.assertIn("changed_ratio", payload["motion"])
+
+    def test_temporal_can_be_enabled_without_changing_static_depth(self):
+        cfg = load_config(
+            None,
+            {"temporal.enabled": True, "temporal.warmup_frames": 2, "temporal.hold_frames": 0},
+        )
+        p = StereoPipeline(cfg, self.calib)
+        for i in range(3):
+            res = p.process(self.render.left, self.render.right, pair_id=i)
+        self.assertIsNotNone(res.temporal)
+        self.assertTrue(res.temporal.warm)
+        self.assertEqual(res.temporal.frames, 3)
+        self.assertIn("temporal", res.timings_ms)
+        self.assertIn("temporal", res.fused.stats)
+        self.assertIn("coverage_before_temporal", res.fused.stats)
+        payload = res.object_json()
+        self.assertIsNotNone(payload["temporal"])
+        self.assertEqual(payload["temporal"]["frames"], 3)
+        np.testing.assert_allclose(res.depth, self.result.depth)
 
     def test_fuse_texture_gate_is_opt_in(self):
         self.assertIsNone(self.pipeline.router.texture_threshold)

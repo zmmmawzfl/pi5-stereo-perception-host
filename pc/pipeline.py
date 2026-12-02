@@ -18,6 +18,7 @@ from pc.depth.pointcloud import depth_from_fused
 from pc.detect.base import Detection
 from pc.detect.factory import build_detector
 from pc.fuse.router import FusedDisparity, FuseRouter
+from pc.motion import MotionResult, StaticMotionDetector
 from pc.objects.aggregator import AggregateResult, ObjectAggregator
 from pc.rectify.rectifier import Rectifier, measure_epipolar_residual
 from pc.stereo.base import DisparityResult
@@ -38,6 +39,7 @@ class FrameResult:
     rectified_left: np.ndarray
     sgbm: DisparityResult
     learned: Optional[DisparityResult] = None
+    motion: Optional[MotionResult] = None
     meta: Dict[str, Any] = field(default_factory=dict)
 
     @property
@@ -45,7 +47,7 @@ class FrameResult:
         return self.aggregate.objects
 
     def object_json(self) -> Dict[str, Any]:
-        return {
+        payload = {
             "frame_id": self.frame_id,
             "timings_ms": {k: round(float(v), 3) for k, v in self.timings_ms.items()},
             "objects": [o.to_dict() for o in self.objects],
@@ -56,6 +58,9 @@ class FrameResult:
             if self.learned is None
             else {"source": self.learned.source, "latency_ms": round(self.learned.latency_ms, 3)},
         }
+        if self.motion is not None:
+            payload["motion"] = self.motion.to_dict()
+        return payload
 
 
 class StereoPipeline:
@@ -100,10 +105,25 @@ class StereoPipeline:
         self.learned = build_learned_matcher(cfg.sgbm)
         self.detector = build_detector(cfg.detect)
         self.aggregator = ObjectAggregator(calib, cfg.objects)
+        self.motion = (
+            StaticMotionDetector(
+                diff_threshold=cfg.motion.diff_threshold,
+                blur_ksize=cfg.motion.blur_ksize,
+                min_area_px=cfg.motion.min_area_px,
+                background_alpha=cfg.motion.background_alpha,
+                warmup_frames=cfg.motion.warmup_frames,
+                max_gap=cfg.motion.max_gap,
+                dilate_iterations=cfg.motion.dilate_iterations,
+            )
+            if cfg.motion.enabled
+            else None
+        )
         self._frame_id = 0
 
     # ------------------------------------------------------------------ #
-    def process(self, left_bgr: np.ndarray, right_bgr: np.ndarray) -> FrameResult:
+    def process(
+        self, left_bgr: np.ndarray, right_bgr: np.ndarray, pair_id: Optional[int] = None
+    ) -> FrameResult:
         timings: Dict[str, float] = {}
 
         # 标定时如果转过画面（支架侧躺 / 传感器相对基线转了 90°），运行时必须按
@@ -116,6 +136,12 @@ class StereoPipeline:
         t = time.perf_counter()
         rect_l, rect_r = self.rectifier.rectify(left_bgr, right_bgr)
         timings["rectify"] = (time.perf_counter() - t) * 1000.0
+
+        motion: Optional[MotionResult] = None
+        if self.motion is not None:
+            t = time.perf_counter()
+            motion = self.motion.update(rect_l, pair_id)
+            timings["motion"] = (time.perf_counter() - t) * 1000.0
 
         t = time.perf_counter()
         sgbm = self.sgbm.compute(rect_l, rect_r)
@@ -162,6 +188,7 @@ class StereoPipeline:
             rectified_left=rect_l,
             sgbm=sgbm,
             learned=learned,
+            motion=motion,
             meta={"detector": self.detector.name},
         )
         self._frame_id += 1

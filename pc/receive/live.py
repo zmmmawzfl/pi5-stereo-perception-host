@@ -88,7 +88,7 @@ def main(argv: Optional[list[str]] = None) -> int:
     t_start = time.time()
     try:
         for item in feed:
-            result = pipeline.process(item.left, item.right)
+            result = pipeline.process(item.left, item.right, pair_id=item.pair_id)
             cloud_points = None
             if args.save_cloud_every and (frames + 1) % args.save_cloud_every == 0:
                 pts, cols = cloud_from_result(
@@ -108,6 +108,8 @@ def main(argv: Optional[list[str]] = None) -> int:
                 "coverage": float(result.fused.coverage),
                 "cloud_points": cloud_points,
             }
+            if result.motion is not None:
+                record["motion"] = result.motion.to_dict()
             with open(out / "objects.jsonl", "a", encoding="utf-8") as fh:
                 fh.write(json.dumps(record, ensure_ascii=False) + "\n")
             timings.append(result.timings_ms["total"])

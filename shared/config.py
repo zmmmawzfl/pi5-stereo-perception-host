@@ -202,6 +202,43 @@ class ObjectConfig:
 
 
 @dataclass
+class MotionConfig:
+    """静态相机运动检测（默认关；相机一动就会整幅误报）。"""
+    enabled: bool = False
+    diff_threshold: int = 25
+    blur_ksize: int = 5
+    min_area_px: int = 64
+    background_alpha: float = 0.02
+    warmup_frames: int = 5
+    max_gap: int = 1
+    dilate_iterations: int = 1
+
+    def __post_init__(self) -> None:
+        self.enabled = bool(self.enabled)
+        self.diff_threshold = int(self.diff_threshold)
+        self.blur_ksize = int(self.blur_ksize)
+        self.min_area_px = int(self.min_area_px)
+        self.background_alpha = float(self.background_alpha)
+        self.warmup_frames = int(self.warmup_frames)
+        self.max_gap = int(self.max_gap)
+        self.dilate_iterations = int(self.dilate_iterations)
+        if self.diff_threshold <= 0:
+            raise ValueError("motion.diff_threshold 必须 > 0")
+        if self.blur_ksize not in (0, 3, 5, 7):
+            raise ValueError("motion.blur_ksize 只能取 0/3/5/7")
+        if self.min_area_px < 0:
+            raise ValueError("motion.min_area_px 不能为负")
+        if not (0.0 < self.background_alpha <= 1.0):
+            raise ValueError("motion.background_alpha 必须在 (0,1] 内")
+        if self.warmup_frames < 1:
+            raise ValueError("motion.warmup_frames 必须 >=1")
+        if self.max_gap < 1:
+            raise ValueError("motion.max_gap 必须 >=1")
+        if self.dilate_iterations < 0:
+            raise ValueError("motion.dilate_iterations 不能为负")
+
+
+@dataclass
 class ProofConfig:
     """验证用真值（仅离线合成/已知距离场景有）。"""
     enabled: bool = False
@@ -218,6 +255,7 @@ class AppConfig:
     detect: DetectConfig = field(default_factory=DetectConfig)
     objects: ObjectConfig = field(default_factory=ObjectConfig)
     pointcloud: PointCloudConfig = field(default_factory=PointCloudConfig)
+    motion: MotionConfig = field(default_factory=MotionConfig)
     proof: ProofConfig = field(default_factory=ProofConfig)
     # 合成场景（无相机时使用）
     scene: Dict[str, Any] = field(default_factory=dict)

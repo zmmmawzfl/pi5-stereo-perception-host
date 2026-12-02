@@ -90,7 +90,7 @@ class RosLifecycleTest(unittest.TestCase):
         entered, resume = threading.Event(), threading.Event()
         self.feed.__iter__.return_value = [self.item]
 
-        def process(*_):
+        def process(*_, **__):
             entered.set()
             self.assertTrue(resume.wait(5))
 

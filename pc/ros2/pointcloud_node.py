@@ -300,7 +300,7 @@ def run(args: argparse.Namespace) -> int:
                 if stop.is_set() or not rclpy.ok():
                     break
                 t0 = time.perf_counter()
-                result = pipeline.process(item.left, item.right)
+                result = pipeline.process(item.left, item.right, pair_id=item.pair_id)
                 if latest is not None:
                     with rendering:
                         if stop.is_set() or not rclpy.ok():

@@ -35,6 +35,24 @@ class TestPipeline(unittest.TestCase):
             self.assertEqual(len(obj["center_3d"]), 3)
             self.assertIn(obj["depth_source"], ("sgbm", "learned", "mixed", "unknown"))
 
+    def test_motion_is_off_by_default(self):
+        self.assertIsNone(self.result.motion)
+        self.assertNotIn("motion", self.result.object_json())
+        self.assertNotIn("motion", self.result.timings_ms)
+
+    def test_motion_can_be_enabled_without_changing_depth(self):
+        cfg = load_config(None, {"motion.enabled": True, "motion.warmup_frames": 2})
+        p = StereoPipeline(cfg, self.calib)
+        for i in range(3):
+            res = p.process(self.render.left, self.render.right, pair_id=i)
+        self.assertIsNotNone(res.motion)
+        self.assertTrue(res.motion.warm)
+        self.assertEqual(res.motion.boxes, [])
+        self.assertIn("motion", res.timings_ms)
+        payload = res.object_json()
+        self.assertIsNotNone(payload["motion"])
+        self.assertIn("changed_ratio", payload["motion"])
+
     def test_fuse_texture_gate_is_opt_in(self):
         self.assertIsNone(self.pipeline.router.texture_threshold)
         cfg = load_config(None, {"sgbm.fuse_texture_gate": True, "sgbm.texture_threshold": 4.0})

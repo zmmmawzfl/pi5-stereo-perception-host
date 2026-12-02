@@ -74,7 +74,7 @@ class SharedPreviewTest(unittest.TestCase):
         self.server = Mock(url='http://127.0.0.1:8080/')
         self.built = []
 
-        def process(left, right):
+        def process(left, right, pair_id=None):
             self.assertEqual(right, ~left)
             result = fake_result(frame_id=left)  # 内部帧号故意不同于来源 ID
             self.built.append(result)

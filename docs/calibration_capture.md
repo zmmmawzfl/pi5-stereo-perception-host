@@ -279,7 +279,9 @@ python3 -m pc.calib.cli calibrate --left runs/synth_calib/views/left \
   标定问题一模一样**。教训：合成器要给真值、并且自己先被验证过，才能拿来当"链路没问题"
   的证据。
 
-### 5.2 v4 侧躺/竖装：整批转 90° 再标定（2026-11-28）
+### 5.2 旧 v4 侧躺/竖装：整批转 90° 再标定（2026-11-28，历史）
+
+> **2026-12-02 换件后**：当前实机是 `fpc_down`，图像基线已横过来，**不要带 `--rotate`**；本节只用于回放旧 v4 数据。新件直接看 §7 的无旋转命令。
 
 ```bash
 # 采集就带上角度：会写进 capture.json 的 rotation_deg；落盘帧仍是原始方向
@@ -287,7 +289,7 @@ python3 -m pc.calib.cli calibrate --left runs/synth_calib/views/left \
     --target 20 --min-cells 8 --min-fill 0.35 --rotate 90
 # 体检：--rotate 不传就从 <root>/capture.json 读
 python3 -m tools.check_calib --root ../raspberry-pi/data/recordings/calib_board
-# 标定：同上自动读角度；也可以显式 --rotate 90
+# 旧 v4 标定：同上自动读角度；也可以显式 --rotate 90（当前 fpc_down 不要加）
 python3 -m pc.calib.cli calibrate --replay-root ../raspberry-pi/data/recordings/calib_board \
     --pattern 9x6 --square-mm 30 --min-views 15 --out data/calib/stereo_calib.npz
 ```
@@ -388,8 +390,8 @@ cd macos-pc && make synth-calib
 
 # Pi：只存合格帧（板要真的动起来）
 cd ~/桌面/深度/raspberry-pi
-.venv/bin/python -m pi.tools.capture_calib --out data/recordings/calib_board --target 20 --min-cells 8 --min-fill 0.35 \
-    --rotate 90          # v4 支架（基线在画面里竖直）必须带；换成 fpc_down 版就不带
+.venv/bin/python -m pi.tools.capture_calib --out data/recordings/calib_board --target 20 --min-cells 8 --min-fill 0.35
+# 当前 fpc_down：不要 --rotate。只有旧 v4 支架（基线在画面里竖直）才需要 --rotate 90。
 
 # Pi：体检（看得懂就往下走）
 cd ~/桌面/深度/macos-pc

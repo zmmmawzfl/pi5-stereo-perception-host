@@ -1,6 +1,8 @@
 # 项目状态交接（给下一个 AI / 工程师）
 
-> **现役 v4 640 演示入口**：Mac `~/stereo/releases/640-bgr-20261129/macos-pc`；使用原有 640 标定（`rotation_deg=90`，不替换或再旋转）。要看原色点云请按[Mac 启动步骤](ros2_foxglove.md#mac-start)与[显示机连接步骤](ros2_foxglove.md#viewer-connect)。[release03 实机结果](ros2_foxglove.md#release03-result)记录了有线 Mac M2 发布、Pi Chrome 原生 Studio 显示；不要将历史 8765 握手当作渲染证明。
+> **2026-12-02 硬件状态**：已换 `fpc_down` 新件；下方 v4 标定与 640 演示都是历史数据（`rotation_deg=90`）。新采集必须用 rotation 0 重标，旧 npz 不能直接用于新件。
+>
+> **旧 v4 640 演示入口（历史）**：Mac `~/stereo/releases/640-bgr-20261129/macos-pc`；使用原有 640 标定（`rotation_deg=90`，不替换或再旋转）。要看原色点云请按[Mac 启动步骤](ros2_foxglove.md#mac-start)与[显示机连接步骤](ros2_foxglove.md#viewer-connect)。[release03 实机结果](ros2_foxglove.md#release03-result)记录了有线 Mac M2 发布、Pi Chrome 原生 Studio 显示；不要将历史 8765 握手当作渲染证明。
 >
 > **历史快照（2026-11-28）**：权威交接是 [`docs/HANDOFF.md`](../../docs/HANDOFF.md)，逐次实测是
 > [`docs/SESSION_CONTEXT.md`](../../docs/SESSION_CONTEXT.md)（§0 现状、§60 最新）。本文件保留下方的架构与决策记录，
@@ -604,12 +606,15 @@ learned 只填 (~sgbm_ok) & learned.valid
     --pattern 9x6 --square-mm 30 --out data/calib/stereo_calib.npz
 ```
 
-> **2026-11-28 现状**：真实数据在 Pi 的 `data/recordings/calib_board2`（20 对、1640×1232、`rotation_deg=90`），
+> **2026-11-28 现状（旧 v4，历史）**：真实数据在 Pi 的 `data/recordings/calib_board2`（20 对、1640×1232、`rotation_deg=90`），
 > 640 档用 `python -m tools.rescale_record --root ... --out ..._640 --width 640 --height 480` 生成 `calib_board2_640`。
-> v4 支架的传感器相对基线滚转 90°，**标定与流水线都要先把画面转 90°**（`--rotate 90`，或让 `capture.json` 的
-> `rotation_deg` 自动生效）；换成 `fpc_down` 新件后不要再带 `--rotate`。两份产物：
+> v4 支架的传感器相对基线滚转 90°，旧标定与流水线都要先把画面转 90°（`--rotate 90`，或让 `capture.json` 的
+> `rotation_deg` 自动生效）。两份产物：
 > `data/calib/stereo_calib.npz`（1640，RMS 0.634 px / 基线 80.196 mm）与 `data/calib/stereo_calib_640.npz`
 > （640，RMS 0.241 px）。标定器自带护栏：校正后极线残差中位 > 5 px 直接报错、不写 npz。
+>
+> **2026-12-02 换件后**：`fpc_down` 已装，图像基线已横过来；重采时**不要带 `--rotate`**，新 npz 的
+> `rotation_deg` 应为 0。旧 v4 数据只保留回放/对照，不能用于新件。
 
 ### 8.5 回放 / 在线处理
 
@@ -714,8 +719,8 @@ Nav2 obstacle layer 见 `ros2/config/nav2_obstacle.yaml`；完整说明见 `docs
 
 | 风险/缺口 | 现状 | 影响 | 下一步 |
 |---|---|---|---|
-| v4 传感器滚转 90° | 标定与流水线靠 `--rotate 90`（`capture.json` 自动带） | 忘转 → 基线在画面里竖直、`stereoRectify` 等于没做；护栏会在残差 > 5 px 时报错 | 换 PETG `fpc_down` 新件后去掉 `--rotate` 重标 |
-| 新件未实装 | `fpc_down` 只做过 STL 几何核验（射线法 21 点、0 非流形边） | 首件可能有 FDM 收缩/孔位偏差 | 打完先用 2.5 mm 钻头通 8 个 Ø2.4 孔、逐个试塞 M2 螺母，再装板量光心距 |
+| 旧 v4 传感器滚转 90°（历史） | 旧标定/回放靠 `--rotate 90`；v4 三件已删 | 旧命令直接套到新件 → 画面转回竖的、校正失效 | fpc_down 已装，新采集用 rotation 0；旧数据只回放 |
+| 新件已装但未重标 | `fpc_down` 几何核验通过并已装机；旧 v4 npz 仍指向 rotation 90 | 用旧 npz 跑新件 → 基线/校正错误 | 先 `rig_check` 判 `baseline_along_x`，再不带 `--rotate` 重标 640/1640 |
 | 运动场景 / 帧同步 | 1640×1232 下 P 环不收敛（skew 中位约 −25 ms）；640 档静态可用 | 动态物体左右不同时刻 → 深度错 | 用运动纹理板跑 `tools/motion_speed.py`（手推+视频反算速度）量化速度边界，`tools/motion_jitter.py` 看深度抖动；必要时降低曝光时间或改用硬件触发 |
 | 640 档远处精度 | 640 焦距约 483 px，1 px 视差 ≈ 10 cm | 2 m 外深度粒度粗 | 精细测量切回 1640 档（`stereo_calib.npz`） |
 | 检测器 | `detect.backend: color` 占位；Mac 没装 ultralytics | 框/类别不可信 | 装 ultralytics 用真实数据评估；同时看 YOLO 对物体 3D 的影响 |
@@ -729,12 +734,12 @@ Nav2 obstacle layer 见 `ros2/config/nav2_obstacle.yaml`；完整说明见 `docs
 
 ## 11. 下一步优先级（2026-11-28 重排）
 
-### P0：换 PETG 新件 + 真实检测
+### P0：fpc_down 重标 + 真实检测
 
-1. **PETG `fpc_down` 件到货** → 装两路模组（排线座朝同侧、朝下）→ 量光心距（应 80 mm）→
+1. **fpc_down 已装（2026-12-02）** → 复核两路模组（排线座朝同侧、朝下）→ 量光心距（应 80 mm）→
    `python -m pi.tools.rig_check --out runs/rig_check` 要判 `baseline_along_x`；
 2. 用**不带 `--rotate`** 的方式重采 20 对棋盘（`--min-cells 8 --min-fill 0.35`）→ `check_calib` → 重标，
-   丢掉现在依赖 `--rotate 90` 的隐含状态；
+   新 npz 的 `rotation_deg` 应为 0；旧 v4 数据留作回放；
 3. 装 `ultralytics`（Mac 上 `~/stereo/.venv/bin/pip install ultralytics`）把 `detect.backend` 从 `color` 换成 `yolo`，
    用真实场景看框和物体 3D；
 4. 运动边界：慢速移动纹理板，量化 640 档能容忍的速度（`tools/motion_speed.py`；`tools/motion_jitter.py` 看抖动）。

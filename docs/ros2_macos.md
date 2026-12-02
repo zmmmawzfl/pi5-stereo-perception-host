@@ -65,7 +65,7 @@ python -m pc.ros2.pointcloud_node \
     --cloud-colors packed-rgb --publish-hz 10 --preview-port 8080 --idle-timeout 60
 ```
 
-回放期间在 Mac 打开 `http://127.0.0.1:8080/`。默认逐帧自适应色标；要对比相同米数的颜色，可追加 `--preview-depth-range .5 4`，不改变深度数据。只要 ROS 可省略 `--preview-port`。有真实 Pi 流时用 `--endpoint tcp://10.42.0.1:5555` 代替 `--replay-root`。v4 640 输入宽×高 640×480；节点读标定的 `rotation_deg=90` 自动转正，不要手工二次旋转。
+回放期间在 Mac 打开 `http://127.0.0.1:8080/`。默认逐帧自适应色标；要对比相同米数的颜色，可追加 `--preview-depth-range .5 4`，不改变深度数据。只要 ROS 可省略 `--preview-port`。有真实 Pi 流时用 `--endpoint tcp://10.42.0.1:5555` 代替 `--replay-root`。旧 v4 640 输入宽×高 640×480；节点读标定的 `rotation_deg=90` 自动转正，不要手工二次旋转。当前 `fpc_down` 新件用 rotation 0，这份 npz 只能回放旧 v4。
 
 **历史订阅参考**（640 档，默认 CycloneDDS；v4 校正图宽×高为 480×640）：
 

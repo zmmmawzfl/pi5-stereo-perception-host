@@ -6,6 +6,7 @@
   /stereo/points          sensor_msgs/PointCloud2  彩色点云（已体素降采样）
   /stereo/left/image_rect sensor_msgs/Image        bgr8 校正左图
   /stereo/depth           sensor_msgs/Image        16UC1，单位 mm，0=无效
+  /stereo/motion_mask     sensor_msgs/Image        mono8，0/255；仅 motion.enabled=1 时发布
   /stereo/objects         std_msgs/String          JSON：2D 框、3D 中心、来源
 
 默认 QoS 为 sensor data（best effort）。点云默认使用独立 r/g/b uint8 字段；
@@ -111,6 +112,13 @@ def _pack_image(Image, img: np.ndarray, encoding: str, frame_id: str, stamp) -> 
         mm = np.nan_to_num(img, nan=0.0, posinf=0.0, neginf=0.0)
         mm = np.clip(mm * 1000.0, 0, 65535).astype(np.uint16)
         msg.data = _ros_byte_array(np.ascontiguousarray(mm))
+    elif encoding == "mono8":
+        if img.ndim != 2:
+            raise ValueError(f"mono8 需要二维图像，收到 {img.shape}")
+        msg.height, msg.width = img.shape[:2]
+        msg.encoding = "mono8"
+        msg.step = int(img.shape[1])
+        msg.data = _ros_byte_array(np.ascontiguousarray(img, dtype=np.uint8))
     else:  # pragma: no cover
         raise ValueError(f"不支持的图像编码 {encoding}")
     msg.is_bigendian = 0
@@ -217,10 +225,14 @@ def run(args: argparse.Namespace) -> int:
     depth_pub = node.create_publisher(Image, cfg.pointcloud.depth_topic, qos)
     info_pub = node.create_publisher(CameraInfo, cfg.pointcloud.camera_info_topic, qos)
     obj_pub = node.create_publisher(String, cfg.pointcloud.objects_topic, qos)
+    motion_pub = None
+    if cfg.motion.enabled:
+        motion_pub = node.create_publisher(Image, cfg.pointcloud.motion_mask_topic, qos)
     if rclpy.ok():
+        extra = f" motion={cfg.pointcloud.motion_mask_topic}" if motion_pub is not None else ""
         node.get_logger().info(
             f"publishing cloud={cfg.pointcloud.cloud_topic} depth={cfg.pointcloud.depth_topic} "
-            f"objects={cfg.pointcloud.objects_topic} voxel={voxel}m rate={rate_hz}Hz"
+            f"objects={cfg.pointcloud.objects_topic} voxel={voxel}m rate={rate_hz}Hz{extra}"
         )
 
     stop = threading.Event()
@@ -251,6 +263,9 @@ def run(args: argparse.Namespace) -> int:
         if not args.no_images:
             image_pub.publish(_pack_image(Image, result.rectified_left, "bgr8", frame_id, stamp))
             depth_pub.publish(_pack_image(Image, result.depth, "16UC1", frame_id, stamp))
+            motion = getattr(result, "motion", None)
+            if motion_pub is not None and motion is not None:
+                motion_pub.publish(_pack_image(Image, motion.mask, "mono8", frame_id, stamp))
             info_pub.publish(_pack_camera_info(CameraInfo, calib, frame_id, stamp))
         payload = {
             "pair_id": item.pair_id,
@@ -259,6 +274,9 @@ def run(args: argparse.Namespace) -> int:
             "coverage": float(result.fused.coverage),
             "timings_ms": {k: round(v, 3) for k, v in result.timings_ms.items()},
         }
+        motion = getattr(result, "motion", None)
+        if motion is not None:
+            payload["motion"] = motion.to_dict()
         obj_pub.publish(String(data=json.dumps(payload, ensure_ascii=False)))
         published = ros_progress[0] + 1
         ros_progress = (published, item.pair_id)

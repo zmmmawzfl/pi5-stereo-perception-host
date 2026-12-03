@@ -65,6 +65,17 @@ class Ros2NodeTest(unittest.TestCase):
         self.assertEqual(msg.step, 4)
         np.testing.assert_array_equal(mm, np.array([[1500, 0], [250, 3000]], np.uint16))
 
+    def test_pack_motion_mask(self):
+        import pc.ros2.pointcloud_node as node
+        mask = np.array([[0, 255], [255, 0]], np.uint8)
+        msg = node._pack_image(_FakeImage, mask, "mono8", "camera_left", None)
+        self.assertEqual(msg.encoding, "mono8")
+        self.assertEqual((msg.height, msg.width), (2, 2))
+        self.assertEqual(msg.step, 2)
+        np.testing.assert_array_equal(
+            np.frombuffer(msg.data, dtype=np.uint8).reshape(2, 2), mask
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -57,6 +57,7 @@ ros2 run foxglove_bridge foxglove_bridge --ros-args \
 | `/stereo/points` | `sensor_msgs/msg/PointCloud2` | 默认独立 `r/g/b:UINT8`；演示用 `rgb:UINT32`（packed）；两者 `point_step=16`，见[字段契约](interfaces.md) |
 | `/stereo/left/image_rect` | `sensor_msgs/Image` (bgr8) | 校正左图，供可视化/回环 |
 | `/stereo/depth` | `sensor_msgs/Image` (16UC1) | 深度，单位 mm，0=无效 |
+| `/stereo/motion_mask` | `sensor_msgs/Image` (mono8) | 静态运动掩码，0/255；仅 `motion.enabled=true` 时发布 |
 | `/stereo/left/camera_info` | `sensor_msgs/CameraInfo` | 校正后内参（D=0），RTAB-Map 需要 |
 | `/stereo/objects` | `std_msgs/String` | JSON：2D 框、3D 中心、`depth_source`、覆盖率、耗时 |
 

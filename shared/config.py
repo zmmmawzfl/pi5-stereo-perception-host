@@ -165,6 +165,7 @@ class PointCloudConfig:
     objects_topic: str = "/stereo/objects"
     left_image_topic: str = "/stereo/left/image_rect"
     depth_topic: str = "/stereo/depth"
+    motion_mask_topic: str = "/stereo/motion_mask"
     camera_info_topic: str = "/stereo/left/camera_info"
     publish_rate_hz: float = 10.0
 

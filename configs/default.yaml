@@ -70,6 +70,7 @@ pointcloud:
   objects_topic: /stereo/objects
   left_image_topic: /stereo/left/image_rect
   depth_topic: /stereo/depth
+  motion_mask_topic: /stereo/motion_mask
   camera_info_topic: /stereo/left/camera_info
   publish_rate_hz: 10.0
 

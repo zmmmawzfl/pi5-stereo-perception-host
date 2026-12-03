@@ -155,9 +155,10 @@ FusedDisparity(disp, valid, source: uint8 HxW, stats: dict)
 |---|---|---|
 | `/stereo/points` | `sensor_msgs/msg/PointCloud2` | `point_step=16`；`header.frame_id=camera_left`；颜色由启动参数 `--cloud-colors` 选择，见下表 |
 | `/stereo/depth` | `sensor_msgs/Image` | `encoding=16UC1`，mm，0=无效，与左图同尺寸 |
+| `/stereo/motion_mask` | `sensor_msgs/Image` | `encoding=mono8`，0/255；仅 `motion.enabled=true` 时发布；与左图同尺寸 |
 | `/stereo/left/image_rect` | `sensor_msgs/Image` | `encoding=bgr8`，校正后左图 |
 | `/stereo/left/camera_info` | `sensor_msgs/CameraInfo` | 校正内参；`D=0`，`K=P1[:3,:3]`，`P=P1` |
-| `/stereo/objects` | `std_msgs/String` | JSON：`pair_id/objects/coverage/timings_ms/skew_ms` |
+| `/stereo/objects` | `std_msgs/String` | JSON：`pair_id/objects/coverage/timings_ms/skew_ms`；`motion.enabled=true` 时多一个 `motion` |
 
 点云与 PLY 均为左相机光学坐标（米；X 右、Y 下、Z 前），不发布 normals。两种 ROS 格式**在同一个话题上二选一**：小端（`is_bigendian=false`），`height=1`，`row_step=16 × width`；`x/y/z:FLOAT32` 位于偏移 0/4/8，所有字段 `count=1`。
 

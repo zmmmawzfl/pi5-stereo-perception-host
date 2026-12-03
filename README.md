@@ -314,6 +314,7 @@ macos-pc/
 |---|---|
 | 项目状态/决策/踩坑 | [docs/PROJECT_STATE.md](docs/PROJECT_STATE.md) |
 | 接口/坐标/消息 | [docs/interfaces.md](docs/interfaces.md) |
+| 点云 ROR/SOR 离线 A/B | [docs/pointcloud_filters.md](docs/pointcloud_filters.md) |
 | Mac 首次搬运与执行 | [docs/PC_MACOS_START.md](docs/PC_MACOS_START.md) |
 | macOS / Docker 设计 | [docs/macos_docker.md](docs/macos_docker.md) |
 | ROS 2 / Foxglove / RTAB-Map / Nav2 | [docs/ros2_foxglove.md](docs/ros2_foxglove.md) |

@@ -148,6 +148,7 @@ FusedDisparity(disp, valid, source: uint8 HxW, stats: dict)
 
 二进制小端，`x y z red green blue`（float32 + uint8），BGR 输入会在写出时转 RGB。
 生成顺序：像素 stride 采样 → `Z=fB/d` 反投影 → 体素降采样（默认 0.03 m，同体素取质心/平均色）。
+离线 ROR/SOR A/B 见 [pointcloud_filters.md](pointcloud_filters.md)。
 
 ### ROS 2 话题（[发布节点](../pc/ros2/pointcloud_node.py)）
 

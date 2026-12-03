@@ -189,6 +189,67 @@ def write_ply(path: str | Path, points: np.ndarray, colors: np.ndarray) -> Path:
     return p
 
 
+def read_ply(path: str | Path) -> Tuple[np.ndarray, np.ndarray]:
+    """读取本项目 write_ply 生成的二进制 PLY，返回 (N,3) 点和 BGR 颜色。
+
+    只接受 ``binary_little_endian 1.0`` 且顶点字段为
+    ``x/y/z float + red/green/blue uchar``；其他 PLY 请用 Open3D/MeshLab 转换。
+    颜色按 BGR 返回，和 write_ply 的输入约定一致，便于直接做滤波/重写。
+    """
+    p = Path(path)
+    with open(p, "rb") as fh:
+        header = []
+        while True:
+            line = fh.readline()
+            if not line:
+                raise ValueError(f"PLY 头不完整（缺少 end_header）: {p}")
+            header.append(line)
+            if line.strip() == b"end_header":
+                break
+
+        text = b"".join(header).decode("ascii", errors="strict")
+        if "format binary_little_endian 1.0" not in text:
+            raise ValueError(f"只支持 binary_little_endian 1.0 的 PLY: {p}")
+
+        n = None
+        props: list[tuple[str, str]] = []
+        in_vertex = False
+        for line in text.splitlines():
+            parts = line.split()
+            if not parts:
+                continue
+            if parts[0] == "element" and len(parts) >= 3:
+                in_vertex = parts[1] == "vertex"
+                if in_vertex:
+                    n = int(parts[2])
+            elif parts[0] == "property" and in_vertex:
+                if len(parts) != 3:
+                    raise ValueError(f"不支持的 PLY 属性行: {line!r}")
+                props.append((parts[1], parts[2]))
+
+        expected = [
+            ("float", "x"), ("float", "y"), ("float", "z"),
+            ("uchar", "red"), ("uchar", "green"), ("uchar", "blue"),
+        ]
+        if n is None or props != expected:
+            raise ValueError(
+                f"PLY 顶点字段需为 {expected}，实际 {props}（{p}）"
+            )
+
+        dtype = np.dtype([
+            ("x", "<f4"), ("y", "<f4"), ("z", "<f4"),
+            ("red", "u1"), ("green", "u1"), ("blue", "u1"),
+        ])
+        raw = fh.read(n * dtype.itemsize)
+        if len(raw) != n * dtype.itemsize:
+            raise ValueError(f"PLY 顶点数据不完整: {p}")
+
+    data = np.frombuffer(raw, dtype=dtype, count=n)
+    points = np.stack((data["x"], data["y"], data["z"]), axis=1).astype(np.float32)
+    colors = np.stack((data["blue"], data["green"], data["red"]), axis=1).astype(np.uint8)
+    return points, colors
+
+
 def depth_visualization(depth: np.ndarray, max_depth_m: float = 3.0) -> np.ndarray:
     """深度伪彩色图（近=暖色），无效点为黑色。"""
     valid = np.isfinite(depth) & (depth > 0)

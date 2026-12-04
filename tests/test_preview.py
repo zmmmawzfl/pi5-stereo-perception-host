@@ -52,7 +52,7 @@ class CompositeTest(unittest.TestCase):
 
     def test_scale_applies(self):
         img = composite(fake_result(), calib=None, scale=0.5)
-        self.assertEqual(img.shape[0], (24 + 28) // 2)
+        self.assertEqual(img.shape, (24 // 2 + 28, 2 * (32 // 2), 3))
 
     def test_grayscale_left_is_promoted(self):
         res = fake_result()
@@ -83,6 +83,9 @@ class PreviewServerTest(unittest.TestCase):
             page = r.read().decode("utf-8")
         self.assertIn("stream", page)
         self.assertIn("snapshot.jpg", page)
+        self.assertNotIn("<title>", page)
+        self.assertIn("object-fit:contain", page)
+        self.assertIn("height:100%", page)
 
         with urllib.request.urlopen(self.base + "/snapshot.jpg", timeout=5) as r:
             jpg = r.read()

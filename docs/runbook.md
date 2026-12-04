@@ -37,7 +37,7 @@ python3 -m tools.check_calib --root ../raspberry-pi/data/recordings/calib_board 
 先 Mac、后 Pi。Pi 的 PUB 不保留历史，反了会丢首帧。
 
 ```bash
-# Mac（默认 30 fps、3 路、10 Hz 预览）
+# Mac（默认 30 fps、4 路、逐帧预览）
 python -m pc.receive.live
 
 # Pi（默认 30 fps）

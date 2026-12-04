@@ -57,6 +57,11 @@ def legacy_composite(r, calib, scale):
     depth = legacy_color(r.depth, r.fused.valid)
     if depth.shape[:2] != left.shape[:2]:
         depth = cv2.resize(depth, (left.shape[1], left.shape[0]), interpolation=cv2.INTER_NEAREST)
+    if scale and abs(scale - 1.0) > 1e-3:
+        sw = max(1, int(round(left.shape[1] * scale)))
+        sh = max(1, int(round(left.shape[0] * scale)))
+        left = cv2.resize(left, (sw, sh), interpolation=cv2.INTER_AREA)
+        depth = cv2.resize(depth, (sw, sh), interpolation=cv2.INTER_AREA)
     panel = np.hstack([left, depth])
     bar = np.zeros((28, panel.shape[1], 3), np.uint8)
     text = ("pair {} | objects {} | coverage {:.1f}% | {:.0f} ms | Z 2-98%: {:.2f}-{:.2f} m"
@@ -64,8 +69,6 @@ def legacy_composite(r, calib, scale):
                     percentile(2), percentile(98)))
     cv2.putText(bar, text, (8, 19), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (230, 230, 230), 1, cv2.LINE_AA)
     panel = np.vstack([panel, bar])
-    if scale and abs(scale - 1.0) > 1e-3:
-        panel = cv2.resize(panel, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
     return panel
 
 

@@ -44,15 +44,15 @@ def main(argv: Optional[list[str]] = None) -> int:
     ap.add_argument("--preview-port", type=int, default=None,
                     help="浏览器预览端口；默认在线 8080，回放 0（关闭）")
     ap.add_argument("--preview-host", default="0.0.0.0")
-    ap.add_argument("--preview-scale", type=float, default=1.0,
-                    help="预览图缩放（1.0 = 原尺寸；0.5 可省一半带宽）")
+    ap.add_argument("--preview-scale", type=float, default=0.5,
+                    help="预览图缩放（默认 0.5，页面再按比例放大到窗口；省一半带宽和合成时间）")
     ap.add_argument("--preview-depth-range", type=float, nargs=2, metavar=("MIN", "MAX"),
                     help="固定预览色标范围（米，0 < MIN < MAX）；默认逐帧 2–98 分位，不影响测距")
-    ap.add_argument("--preview-quality", type=int, default=75)
+    ap.add_argument("--preview-quality", type=int, default=65)
     ap.add_argument("--preview-cloud", action=argparse.BooleanOptionalAction, default=True,
-                    help="预览第三格显示点云 XZ 俯视图；默认开，--no-preview-cloud 关闭")
-    ap.add_argument("--preview-every", type=int, default=3,
-                    help="每 N 对更新一次预览；30 fps 下默认约 10 Hz 预览")
+                    help="预览第三格显示点云场景；默认开，--no-preview-cloud 关闭")
+    ap.add_argument("--preview-every", type=int, default=1,
+                    help="每 N 对更新一次预览；默认逐帧，尽量跟相机帧率")
     ap.add_argument("--preview-raw", action=argparse.BooleanOptionalAction, default=True,
                     help="预览显示 raw 左/右、校正左/右、深度、掩膜和整幅点云；默认开")
     ap.add_argument("--prefetch", type=int, default=2,
@@ -177,6 +177,7 @@ def main(argv: Optional[list[str]] = None) -> int:
                 if cloud is None:
                     latest = cloud_worker.latest()
                     cloud = latest[1] if latest is not None else None
+            t_comp = time.perf_counter()
             view = composite(result, calib, args.preview_scale,
                              depth_range_m=depth_range,
                              include_cloud=args.preview_cloud,
@@ -185,6 +186,7 @@ def main(argv: Optional[list[str]] = None) -> int:
                              cloud=cloud,
                              raw_left=item.left, raw_right=item.right,
                              show_raw=args.preview_raw)
+            t_comp = time.perf_counter() - t_comp
             preview.update(view, {
                 "pair_id": item.pair_id,
                 "fps": fps_now,
@@ -192,6 +194,7 @@ def main(argv: Optional[list[str]] = None) -> int:
                 "total_ms": float(result.timings_ms["total"]),
                 "age_ms": result.meta.get("age_ms"),
                 "objects": len(result.objects),
+                "preview_ms": round(t_comp * 1000.0, 2),
             })
         if args.save_every and frames % args.save_every == 0:
             cv2.imwrite(str(out / f"overlay_{frames:05d}.png"),

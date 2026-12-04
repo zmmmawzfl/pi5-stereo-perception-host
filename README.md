@@ -25,15 +25,15 @@ Pi 端仓库是 [pi5-stereo-perception-edge](https://github.com/zmmmawzfl/pi5-st
 
 | 项目 | 当前 | 说明 |
 |---|---|---|
-| 640 动态档 | **30 fps**，p50 **约 85 ms** | 3 路 pipeline 并行，Pi 30 fps 采集，0 drop |
+| 640 动态档 | **30 fps 采集**，逐帧全画面预览 **20–24 fps** | 4 路 pipeline 并行，age 210–270 ms，0 drop |
 | 相机采集上限 | **40 fps**（全视场） | 30/40 fps 均已实测 0 drop；40 fps 曝光只有 25 ms |
 | Mac 单管线 | 约 **19 fps** | 单帧 48–52 ms，SGBM 自身约吃 2 核 |
-| 帧级并行 | 3 路约 **30–34 fps** | 2 路约 28.7；4 路 35 但 p50 约 108 ms |
+| 帧级并行 | 3 路无预览约 **30–34 fps**；4 路逐帧预览 20–24 fps | 4 路无预览 35 fps，p50 约 108 ms |
 | 点云 | 默认 0.03 m；动态档 **5 mm，约 10k–13k 点/帧** | 不降采样回放约 80k；低光墙只有约 10% 有效深度 |
 | 标定 | 1640 **RMS 0.542 px**；640 **RMS 0.204 px** | fpc_down，rotation 0 |
 | 低光 | 0.35 lux 墙，有效深度约 **10%** | 30 fps 图均值 2.7；15 fps 约 10.8 |
 
-默认档已经切到 30 fps：Pi 1640×1232@30 采集，Host 用 3 路 pipeline + 1 个点云线程。预览默认 10 Hz，处理仍是 30 fps。细节见 [动态实时档](docs/live_tuning.md)。
+默认档已经切到 30 fps：Pi 1640×1232@30 采集，Host 用 4 路 pipeline + 1 个点云线程。预览默认逐帧、合成图按 0.5 生成，浏览器再等比放大到窗口；实机全画面约 20–24 fps，相机采集仍是 30 fps。细节见 [动态实时档](docs/live_tuning.md)。
 
 ## 快速开始
 
@@ -87,7 +87,7 @@ python -m pc.receive.live
 .venv/bin/python -m pi.service
 ```
 
-浏览器打开 `http://<Mac_IP>:8080/`。预览显示 raw 左/右、校正左/右、深度、有效掩膜，以及底部整幅点云场景；页面没有标题和样式，只有图像和 snapshot/stats 两个链接。想改端点、标定或预览端口时再传参数，正常启动不需要。
+浏览器打开 `http://<Mac_IP>:8080/`。预览显示 raw 左/右、校正左/右、深度、有效掩膜，以及底部整幅点云场景；页面没有标题和装饰，保留一行纯文本读数（pair、fps、覆盖率、单帧耗时、目标数、age、预览耗时）和 snapshot/stats 链接；每格左上角有英文标签。结果图按 `object-fit: contain` 等比放大到窗口，直到某一侧贴边，不拉伸、不出现滚动条。想改端点、标定或预览端口时再传参数，正常启动不需要。
 
 1640 全分辨率用于精细测量或远距，把 `--calib` 换成 `data/calib/stereo_calib.npz`，配置换成 `configs/pc.yaml`；端到端约 2.2 fps。
 
@@ -119,7 +119,7 @@ docs/         设计、安装、标定、实时档、ROS 2、运行手册
 - [项目状态](docs/PROJECT_STATE.md)：已测数字、未完成项、已知问题。
 - [安装与运行](docs/SETUP.md)：Linux / macOS / Pi 联调 / 常见错误。
 - [标定](docs/calibration_capture.md)：采集、体检、标定、640 缩放、验收。
-- [动态实时档](docs/live_tuning.md)：30 fps 默认、3 路并行、时域滤波、点云线程。
+- [动态实时档](docs/live_tuning.md)：30 fps 默认、4 路并行、逐帧预览、时域滤波、点云线程。
 - [ROS 2 与 Foxglove](docs/ROS2.md)：发布、bridge、只读中继、Nav2 边界。
 - [接口与数据契约](docs/interfaces.md)：坐标、消息、JSON、PLY。
 - [运行手册](docs/runbook.md)：最短链路、排障、测量命令。
@@ -131,4 +131,4 @@ docs/         设计、安装、标定、实时档、ROS 2、运行手册
 - 640 档远处精度有限：4 m 处 1 px 视差约 10 cm。
 - 学习型匹配器和 YOLO 未在现役 Mac 上跑，默认检测器只是颜色连通域，不能当物体识别。
 - Nav2 / RTAB-Map 只有配置片段，没有运行期验收；TF 仍是光学系单位变换。
-- 30 fps 端到端靠 3 路并行，p50 约 85 ms；想回到 15 fps 低延迟，把配置换成 `configs/pc640.yaml`。
+- 30 fps 端到端靠 4 路并行，p50 约 100 ms；想回到 15 fps 低延迟，把配置换成 `configs/pc640.yaml`。

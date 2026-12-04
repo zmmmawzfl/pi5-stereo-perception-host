@@ -118,9 +118,9 @@ def _cloud_view(result: Any, calib: Any, w: int, h: int, *,
                 cloud: Optional[tuple[np.ndarray, np.ndarray]] = None) -> np.ndarray:
     """把点云画成有透视的场景图；没有标定/点时返回黑图。
 
-    之前的 XZ 俯视图只能看平面位置，墙上/桌上的结构看不出来。这里沿
-    相机坐标做一次 yaw+pitch 旋转再透视投影，保留 RGB，远处先画、近处
-    后画；网格线给深度参照。
+    之前的 XZ 俯视图只能看平面位置，墙上/桌上的结构看不出来。这里用
+    正视 + 轻微俯视的透视投影，不做 yaw，避免地面和整幅点云被拧斜；
+    保留 RGB，远处先画、近处后画；水平网格线给深度参照。
     """
     canvas = np.zeros((h, w, 3), np.uint8)
     if cloud is not None:
@@ -143,6 +143,11 @@ def _cloud_view(result: Any, calib: Any, w: int, h: int, *,
     colors = np.asarray(colors, np.uint8)
     if len(pts) == 0:
         return canvas
+    # 5 mm 点云可能有几万到十几万点，而预览面板只有几百像素宽；
+    # 全量排序/绘制会拖慢主循环。预览抽稀到 1.5 万点即可，PLY 和 ROS 输出不受影响。
+    if len(pts) > 15000:
+        step = int(math.ceil(len(pts) / 15000.0))
+        pts, colors = pts[::step], colors[::step]
     x, y, z = pts[:, 0], pts[:, 1], pts[:, 2]
     ok = (np.isfinite(x) & np.isfinite(y) & np.isfinite(z)
           & (z > 0.2) & (z < 6.0) & (np.abs(x) < 2.8) & (np.abs(y) < 2.0))
@@ -152,7 +157,8 @@ def _cloud_view(result: Any, calib: Any, w: int, h: int, *,
     # 低光场景的 RGB 很暗；点云面板先提亮，否则轮廓全糊在黑色背景里。
     colors = np.clip(colors.astype(np.int16) * 3 + 50, 0, 255).astype(np.uint8)
 
-    yaw, pitch = np.radians(28.0), np.radians(12.0)
+    # 不做 yaw：yaw 会让地面参考线和整幅点云倾斜；轻微俯视保留纵深。
+    yaw, pitch = 0.0, np.radians(10.0)
     xp = x * np.cos(yaw) + z * np.sin(yaw)
     zp = -x * np.sin(yaw) + z * np.cos(yaw)
     yp = y * np.cos(pitch) - zp * np.sin(pitch)
@@ -196,6 +202,7 @@ def _cloud_view(result: Any, calib: Any, w: int, h: int, *,
     kernel = np.ones((2, 2), np.uint8) if len(dep) < 30000 else np.ones((1, 1), np.uint8)
     if kernel.shape[0] > 1:
         canvas = cv2.dilate(canvas, kernel)
+    cv2.rectangle(canvas, (0, 0), (w - 1, h - 1), (40, 40, 40), 1)
     cv2.putText(canvas, f"cloud 3D | {int(ok.sum())} pts | z 0.2-6 m", (8, 20),
                 cv2.FONT_HERSHEY_SIMPLEX, 0.45, (230, 230, 230), 1, cv2.LINE_AA)
     return canvas
@@ -243,6 +250,13 @@ def composite(result: Any, calib: Any, scale: float = 1.0, *,
     h, w = left.shape[:2]
     if depth.shape[:2] != (h, w):
         depth = cv2.resize(depth, (w, h), interpolation=cv2.INTER_NEAREST)
+    # 先缩每一格再拼图。之前是拼完 1920×1468 再整体缩放，
+    # 预览线程每帧要多花约 30 ms；先缩可以把这部分省掉。
+    if scale and abs(scale - 1.0) > 1e-3:
+        w = max(1, int(round(w * scale)))
+        h = max(1, int(round(h * scale)))
+        left = cv2.resize(left, (w, h), interpolation=cv2.INTER_AREA)
+        depth = cv2.resize(depth, (w, h), interpolation=cv2.INTER_AREA)
 
     cov = float(getattr(result.fused, "coverage", 0.0)) * 100.0
     total = float(result.timings_ms.get("total", 0.0))
@@ -266,6 +280,8 @@ def composite(result: Any, calib: Any, scale: float = 1.0, *,
         else:
             mask = np.where(np.asarray(valid) > 0, 255, 0).astype(np.uint8)
             mask = cv2.cvtColor(mask, cv2.COLOR_GRAY2BGR)
+            if mask.shape[:2] != (h, w):
+                mask = cv2.resize(mask, (w, h), interpolation=cv2.INTER_NEAREST)
         rows = [
             [_panel_label(raw_l.copy(), "raw left"),
              _panel_label(raw_r.copy(), "raw right"),
@@ -303,18 +319,39 @@ def composite(result: Any, calib: Any, scale: float = 1.0, *,
         for i, part in enumerate(panels):
             panel[:h, i * w:(i + 1) * w] = part
         panel[h:] = _status_bar(text, total_w)
-    if scale and abs(scale - 1.0) > 1e-3:
-        panel = cv2.resize(panel, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
     return panel
 
 
 def _page(title: str) -> bytes:
-    # 页面只负责显示处理结果；标题、配色和轮询状态都不需要。
+    # 页面只保留处理结果和读数；用最小布局让整幅图适配浏览器窗口，不出现滚动条。
     html = """<!doctype html>
-<html><head><meta charset="utf-8"></head>
+<html><head><meta charset="utf-8">
+<style>
+html,body{margin:0;height:100%;background:#000;color:#ddd;font:12px monospace;overflow:hidden}
+body{display:flex;flex-direction:column}
+#s{padding:2px 6px;white-space:nowrap;overflow:hidden}
+#links{position:fixed;right:4px;top:2px;background:#000;padding:1px 4px}
+#links a{color:#9cf;text-decoration:none;margin-left:6px}
+#stage{flex:1;min-height:0;display:flex;align-items:center;justify-content:center}
+#stage img{width:100%;height:100%;object-fit:contain;display:block}
+</style></head>
 <body>
-<img src="/stream" width="100%" alt="stream">
-<br><a href="/snapshot.jpg">snapshot</a> <a href="/stats.json">stats</a>
+<div id="s">waiting for first frame...</div>
+<div id="links"><a href="/snapshot.jpg">snapshot</a><a href="/stats.json">stats</a></div>
+<div id="stage"><img src="/stream" alt="stream"></div>
+<script>
+setInterval(async () => {
+  try {
+    const r = await fetch('/stats.json'); const j = await r.json();
+    let text = 'pair ' + j.pair_id + ' | ' + j.fps.toFixed(1) + ' fps | ' +
+      j.coverage_pct.toFixed(1) + '% coverage | ' + j.total_ms.toFixed(0) + ' ms';
+    if (j.objects !== undefined) text += ' | ' + j.objects + ' objects';
+    if (j.age_ms !== null && j.age_ms !== undefined) text += ' | age ' + j.age_ms.toFixed(0) + ' ms';
+    if (j.preview_ms !== undefined) text += ' | preview ' + j.preview_ms.toFixed(0) + ' ms';
+    document.getElementById('s').textContent = text;
+  } catch (e) {}
+}, 1000);
+</script>
 </body></html>"""
     return html.encode("utf-8")
 

@@ -21,14 +21,12 @@ from pc.receive.sources import PairFrame
 def auto_workers(fps: float) -> int:
     """按输入帧率给一个保守的默认并行数。
 
-    15 fps 单路就够；25 fps 以上用 3 路；40 fps 才考虑 4 路。实际能不能
-    达到要看机器，命令行 --workers 可以覆盖。
+    15 fps 单路就够；25 fps 以上用 4 路，因为逐帧全画面预览也要占一个
+    核。实际能不能达到要看机器，命令行 --workers 可以覆盖。
     """
     fps = float(fps)
-    if fps >= 35.0:
-        return 4
     if fps >= 25.0:
-        return 3
+        return 4
     return 1
 
 

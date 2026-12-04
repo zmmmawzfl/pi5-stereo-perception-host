@@ -365,6 +365,8 @@ cd ~/stereo/releases/640-bgr-20261129/macos-pc
 
 合成模式逐距离、逐材质/几何 seed 渲染连续真值相机；有 `--recording` 时必须同时给独立测量的 `--labels`（校正左目的 Z 与 ROI），否则以退出码 2 拒绝，不会把估算视差当真值。产物写到 `--out` 下：Markdown 摘要（summary.md）、report.json、groups.csv、per_frame.csv、cloud.csv；同一 `--out` 已有 report.json 时拒绝覆盖，避免两次结果混在一起。
 
+近场档与 numDisparities 扫描见 [near_num_disparities.md](near_num_disparities.md)。
+
 ### 3.4 浏览器预览：共享节点或独立视觉流程（二选一）
 
 **预览 + ROS**：沿用[共享节点命令](ros2_foxglove.md#mac-start)。一个 `pc.ros2.pointcloud_node` 对 Pi 只订阅一次，每个收到的图像对只跑一次算法、更新一次预览；ROS 单独按 `--publish-hz 10` 取最新结果。不要再起 `pc.receive.live`。

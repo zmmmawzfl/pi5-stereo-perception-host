@@ -1,0 +1,26 @@
+# pc640 近场档：与 pc640.yaml 唯一差别是 sgbm.min_depth_m 0.5 -> 0.35。
+# 在 f=473.035 px、B=79.993 mm 的 fpc_down 640 标定下，自动视差范围从 80 升到 112。
+# 2026-12-04 真实桌面近场 100 对：覆盖 22.78% -> 37.38%，端到端 45.1 -> 50.8 ms。
+# 若更在意延迟，可把 min_depth_m 改成 0.4（N=96，覆盖 32.26%，端到端 47.1 ms）。
+# 合成远场 seed 1-3：N=80 覆盖 55.3%，N=112 降到 48.4%，所以本档不是默认；
+# 远场/弱纹理场景仍用 pc640.yaml。无深度真值，不能把覆盖提升当成精度提升。
+camera:
+  width: 640
+  height: 480
+  fps: 15
+
+calib:
+  calib_path: data/calib/stereo_calib_640.npz
+
+sgbm:
+  min_depth_m: 0.35
+  texture_threshold: 4.0
+  fuse_texture_gate: false
+
+detect:
+  backend: color
+  conf: 0.25
+  imgsz: 640
+
+pointcloud:
+  voxel_size_m: 0.03

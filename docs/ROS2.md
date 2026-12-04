@@ -1,18 +1,16 @@
 # ROS 2 与 Foxglove
 
-把 Host 的点云、深度、校正左图和物体 JSON 接到 ROS 2，并用 Foxglove 看 3D。这里只写当前 Mac（robostack Humble）能跑通的路径；Nav2/RTAB-Map 只有配置，没有运行期验收。
+把 Host 的点云、深度、校正左图和物体 JSON 接到 ROS 2，并用 Foxglove 看 3D。这里写 macOS + robostack Humble 的参考路径；Nav2/RTAB-Map 只有配置，没有运行期验收。
 
 ## 启动节点
 
-前提：Pi 已在 `tcp://10.42.0.1:5555` 推 640×480 双目流，`data/calib/stereo_calib_640.npz` 是当前 fpc_down、rotation 0 的标定。
+前提：Edge 已在 `tcp://<EDGE_IP>:5555` 推 640×480 双目流，`data/calib/stereo_calib_640.npz` 是当前支架的标定。
 
-Mac 终端 A、B 用同一个 ROS 环境和 `ROS_DOMAIN_ID`：
+Host 终端 A、B 使用同一个 ROS 环境和 `ROS_DOMAIN_ID`：
 
 ```bash
-export MAMBA_ROOT_PREFIX="$HOME/stereo/mamba"
-eval "$("$HOME/stereo/bin/bin/micromamba" shell hook -s bash)"
 micromamba activate ros
-cd "$HOME/stereo/releases/640-bgr-20261129/macos-pc"
+cd pi5-stereo-perception-host
 ```
 
 终端 A：一个节点同时发布 ROS 话题和二维预览，不要再起 `pc.receive.live`。
@@ -20,7 +18,7 @@ cd "$HOME/stereo/releases/640-bgr-20261129/macos-pc"
 ```bash
 python -m pc.ros2.pointcloud_node \
   --config configs/pc640.yaml --calib data/calib/stereo_calib_640.npz \
-  --endpoint tcp://10.42.0.1:5555 --cloud-colors packed-rgb --publish-hz 10 \
+  --endpoint tcp://<EDGE_IP>:5555 --cloud-colors packed-rgb --publish-hz 10 \
   --preview-port 8080
 ```
 
@@ -55,7 +53,7 @@ QoS 是 sensor data（best effort）。点云 `frame_id=camera_left`，X 向右�
 ```bash
 ssh -N -o ExitOnForwardFailure=yes \
   -L 127.0.0.1:8080:127.0.0.1:8080 \
-  -L 127.0.0.1:18765:127.0.0.1:18765 mac@10.42.0.190
+  -L 127.0.0.1:18765:127.0.0.1:18765 <USER>@<HOST_IP>
 ```
 
 2. bridge 3.6.3 只接受 `foxglove.sdk.v1`；Studio 1.87.0 只请求 `foxglove.websocket.v1`，两者不直接兼容。Studio 先在显示机开只读中继：
@@ -74,7 +72,7 @@ python3 -m tools.foxglove_readonly_relay --listen-port 18766 --upstream-port 187
 
 ## RTAB-Map / Nav2
 
-`ros2/config/rtabmap.yaml` 和 `nav2_obstacle.yaml` 只是参数片段，没在本机跑过。两个已知问题：
+`ros2/config/rtabmap.yaml` 和 `nav2_obstacle.yaml` 只是参数片段，尚未做运行期验收。两个已知问题：
 
 - TF 目前是光学系的单位变换，直接拿 `camera_left` 当 `base_link` 会把高度过滤弄错；
 - 点云是 10 Hz 上限、单帧局部观测，不是全局地图；RTAB-Map 的闭环/定位没有验收。

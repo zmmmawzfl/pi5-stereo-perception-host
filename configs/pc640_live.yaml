@@ -21,7 +21,7 @@ temporal:
   enabled: true
   alpha: 0.35             # 80 对静态回放：抖动 7.5 -> 5.2 mm，拖影换稳定
   warmup_frames: 3
-  max_gap: 3              # 3 路并行时每个 worker 看到隔 3 帧，别被当成断流
+  max_gap: 3              # 启动时自动放到 workers 大小，避免隔帧被当成断流
   jump_reset_px: 1.5      # 视差跳变 >1.5 px 直接采用新值，抑制运动拖影
   hold_frames: 1          # 当前帧无效时补 1 帧，减少点云空洞
 

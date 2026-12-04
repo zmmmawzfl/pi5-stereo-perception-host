@@ -17,7 +17,7 @@ python3 -m tools.pointcloud_filter_ab \
 
 参数：`--voxel` 建议 0.03；`--radius` 默认 0.05 m；`--min-neighbors` 不含自身；`--k` 是 SOR 近邻数；`--std-ratio` 越小越严格；SOR 默认上限 2 万点，超过先体素。
 
-为什么要先体素：640×480、stride 2 的原始点云约 7.7 万点，朴素 SOR 是 O(N²)，直接在原始点云上跑不现实；体素后约 1 万点，本机 2–3 s。点云密度随深度按 1/Z² 下降，全局 mean+1.5σ 会把远处正常点当离群点。
+为什么要先体素：640×480、stride 2 的原始点云约 7.7 万点，朴素 SOR 是 O(N²)，直接在原始点云上跑不现实；体素后约 1 万点，参考机 2–3 s。点云密度随深度按 1/Z² 下降，全局 mean+1.5σ 会把远处正常点当离群点。
 
 示例 `runs/demo/cloud.ply` 只有 3518 点，ROR 0.05 m / 6 邻居删掉 **97.5%**，说明默认参数对稀疏云太激进；先降 `--min-neighbors` 或增大半径，再看保留表面是否连续。工具删除超过 80% 会警告。
 
@@ -72,7 +72,7 @@ PYTHONPATH=. python -m tools.skew_offline \
   --pairs 32 \
   --speeds 0.05,0.1,0.2,0.35,0.5,0.75,1.0 \
   --skews-ms 10,20,30,40 \
-  --out ../runs/skew-offline-2026-12-01
+  --out ../runs/skew-offline
 ```
 
 输出 `summary.csv`、`per_pair.csv`、`meta.json`、一份 summary Markdown 和 SVG 曲线。v=0 行应全 0；有效区 p50 应接近 `ΔB/(B+ΔB)`；覆盖率随位移下降是预期，不要把覆盖率下降当成精度提升。

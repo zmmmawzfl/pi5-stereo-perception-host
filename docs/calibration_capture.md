@@ -16,10 +16,10 @@
 - 至少一张 0.35 m（占满约 2/3）、一张 0.8 m（约 1/3），保证尺寸跨度 ≥1.5×；
 - 不要连拍同一姿态，不要把棋盘贴到画面边缘。
 
-## Pi 端采集
+## Edge 端采集
 
 ```bash
-cd ~/桌面/深度/raspberry-pi
+cd pi5-stereo-perception-edge
 .venv/bin/python -m pi.tools.capture_calib \
     --out data/recordings/calib_board \
     --target 20 --attempts 600 \
@@ -33,7 +33,7 @@ cd ~/桌面/深度/raspberry-pi
     --out data/recordings/calib_board --resume
 ```
 
-当前 fpc_down 支架基线是横的，**不要加 `--rotate`**。只有旧 v4 竖基线录制才需要 `--rotate 90`。
+fpc_down 支架的基线是横的，**不要加 `--rotate`**。只有旧 v4 竖基线录制才需要 `--rotate 90`。
 
 采之前建议先跑装配体检：
 
@@ -41,16 +41,16 @@ cd ~/桌面/深度/raspberry-pi
 .venv/bin/python -m pi.tools.rig_check --out runs/rig_check
 ```
 
-它用左右角点反推基线方向和极线残差；判读见 Pi 仓库的 `docs/rig_check.md`。
+它用左右角点反推基线方向和极线残差；判读见 Edge 仓库的 `docs/rig_check.md`。
 
 ## 体检
 
-在 Mac 上（路径按实际拷贝位置）：
+在 Host 上（路径按实际拷贝位置）：
 
 ```bash
-cd ~/桌面/深度/macos-pc
+cd pi5-stereo-perception-host
 python3 -m tools.check_calib \
-    --root ../raspberry-pi/data/recordings/calib_board \
+    --root /path/to/pi5-stereo-perception-edge/data/recordings/calib_board \
     --out runs/calib_check.json \
     --montage runs/calib_coverage.png
 ```
@@ -68,7 +68,7 @@ python3 -m tools.check_calib \
 
 ## 标定 1640
 
-把录制目录拷到 Mac，再体检一次（路径不同容易漏文件），然后：
+把录制目录拷到 Host，再体检一次（路径不同容易漏文件），然后：
 
 ```bash
 python3 -m pc.calib.cli calibrate \
@@ -101,21 +101,6 @@ python3 -m pc.calib.cli calibrate \
     --out data/calib/stereo_calib_640.npz
 ```
 
-## 当前结果
-
-fpc_down，2026-12-03 采集，rotation 0。第 0、1 帧锐度只有 23/22（正常约 100），先剔除；18 对里第 3 对未检出，实际 17 对参与。
-
-| 项 | 1640 | 640 |
-|---|---:|---:|
-| image_size | (1232, 1640) | (480, 640) |
-| rotation_deg | 0 | 0 |
-| RMS | **0.542 px** | **0.204 px** |
-| baseline | **80.090 mm** | **79.993 mm** |
-| f（P1） | **1215.26 px** | **473.04 px** |
-| 极线残差中位 | 0.188 px | 0.071 px |
-
-20 对全量首标 RMS 1.457 px，不采用；14 对可到 0.492 px，但丢掉左/下覆盖，也不采用。18 对方案是精度和覆盖的折中。
-
 ## 验收
 
 ```bash
@@ -135,4 +120,4 @@ python3 -m pc.calib.cli inspect --calib data/calib/stereo_calib_640.npz
 | 全部未检出 | 反光、过曝、糊、图案不是 9×6 |
 | RMS 大但体检过 | 轻微糊片，按锐度挑出来删掉重标 |
 
-旧 v4 的 90° 标定只用于回放旧录制；新采集用 rotation 0。旧 npz 已备份为 `data/calib/stereo_calib_v4_*.npz.bak`，不要混用。
+旧 v4 的 90° 标定只用于回放旧录制；新采集使用 rotation 0。旧 npz 不要与新采集混用。

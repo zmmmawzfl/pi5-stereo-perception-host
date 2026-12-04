@@ -5,7 +5,7 @@
 ## 1. 先确认 Host 自己能跑
 
 ```bash
-cd ~/桌面/深度/macos-pc
+cd pi5-stereo-perception-host
 source .venv-macos/bin/activate
 python -m unittest discover -s tests -t .
 python -m tools.run_demo --out runs/demo --frames 8
@@ -16,7 +16,7 @@ python -m tools.run_demo --out runs/demo --frames 8
 ## 2. Pi 采集与体检
 
 ```bash
-cd ~/桌面/深度/raspberry-pi
+cd pi5-stereo-perception-edge
 .venv/bin/python -m pi.tools.rig_check --out runs/rig_check
 .venv/bin/python -m pi.tools.capture_calib \
   --out data/recordings/calib_board --target 20 --attempts 600
@@ -25,8 +25,8 @@ cd ~/桌面/深度/raspberry-pi
 当前 fpc_down 支架不要加 `--rotate`。拍完在 Mac 体检：
 
 ```bash
-cd ~/桌面/深度/macos-pc
-python3 -m tools.check_calib --root ../raspberry-pi/data/recordings/calib_board \
+cd pi5-stereo-perception-host
+python3 -m tools.check_calib --root /path/to/pi5-stereo-perception-edge/data/recordings/calib_board \
   --out runs/calib_check.json --montage runs/calib_coverage.png
 ```
 
@@ -34,22 +34,22 @@ python3 -m tools.check_calib --root ../raspberry-pi/data/recordings/calib_board 
 
 ## 3. 起实时链路
 
-先 Mac、后 Pi。Pi 的 PUB 不保留历史，反了会丢首帧。
+先 Host、后 Edge。Edge 的 PUB 不保留历史，顺序反了会丢首帧。
 
 ```bash
-# Mac（默认 30 fps、4 路、逐帧预览）
+# Host（默认 30 fps、4 路、逐帧预览）
 python -m pc.receive.live
 
-# Pi（默认 30 fps）
+# Edge（默认 30 fps）
 .venv/bin/python -m pi.service
 ```
 
-打开 `http://127.0.0.1:8080/`，或从同网段用 `http://<Mac_IP>:8080/`。页面就是一张处理结果图：raw 左/右、校正左/右、深度、有效掩膜和整幅点云；没有标题或样式。看画面、覆盖、页脚 age 和 `summary.json` 的 fps/p50。关闭全画面预览用 `--no-preview-raw`。
+打开 `http://127.0.0.1:8080/`，或从同网段用 `http://<HOST_IP>:8080/`。页面就是一张处理结果图：raw 左/右、校正左/右、深度、有效掩膜和整幅点云；没有标题或样式。看画面、覆盖、页脚 age 和 `summary.json` 的 fps/p50。关闭全画面预览用 `--no-preview-raw`。
 
-`live` 默认监听 `0.0.0.0`；如果只想本机访问，启动时加 `--preview-host 127.0.0.1`，再从显示机建隧道：
+`live` 默认监听 `0.0.0.0`；如果只想测试机访问，启动时加 `--preview-host 127.0.0.1`，再从显示机建隧道：
 
 ```bash
-ssh -N -L 127.0.0.1:8080:127.0.0.1:8080 mac@10.42.0.190
+ssh -N -L 127.0.0.1:8080:127.0.0.1:8080 <USER>@<HOST_IP>
 ```
 
 不要把 8080 暴露到局域网。
@@ -60,7 +60,7 @@ ssh -N -L 127.0.0.1:8080:127.0.0.1:8080 mac@10.42.0.190
 micromamba activate ros
 python -m pc.ros2.pointcloud_node \
   --config configs/pc640.yaml --calib data/calib/stereo_calib_640.npz \
-  --endpoint tcp://10.42.0.1:5555 --cloud-colors packed-rgb --publish-hz 10 \
+  --endpoint tcp://<EDGE_IP>:5555 --cloud-colors packed-rgb --publish-hz 10 \
   --preview-port 8080
 
 # 另一个终端
@@ -94,6 +94,6 @@ ros2 run foxglove_bridge foxglove_bridge --ros-args \
 
 ## 7. 测量与 A/B
 
-标定数字看 [项目状态](PROJECT_STATE.md)；点云 ROR/SOR、numDisparities、运动速度和离线 skew 见 [工具说明](TOOLS.md)。
+标定数字见 [标定](calibration_capture.md)；点云 ROR/SOR、numDisparities、运动速度和离线 skew 见 [工具说明](TOOLS.md)。
 
 一个原则：一次只改一个变量。改 SGBM 就不要再同时改曝光、体素和检测器；否则覆盖变了也说不清是谁的贡献。

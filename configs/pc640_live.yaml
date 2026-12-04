@@ -19,7 +19,7 @@ sgbm:
 
 temporal:
   enabled: true
-  alpha: 0.5              # 新帧权重；越小越稳、拖影越大
+  alpha: 0.35             # 80 对静态回放：抖动 7.5 -> 5.2 mm，拖影换稳定
   warmup_frames: 3
   max_gap: 3              # 3 路并行时每个 worker 看到隔 3 帧，别被当成断流
   jump_reset_px: 1.5      # 视差跳变 >1.5 px 直接采用新值，抑制运动拖影

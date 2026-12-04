@@ -370,18 +370,18 @@ body{display:flex;flex-direction:column}
 #stage img{width:100%;height:100%;object-fit:contain;display:block}
 </style></head>
 <body>
-<div id="s">waiting for first frame...</div>
-<div id="links"><a href="/snapshot.jpg">snapshot</a><a href="/stats.json">stats</a></div>
-<div id="stage"><img src="/stream" alt="stream"></div>
+<div id="s">等待第一帧...</div>
+<div id="links"><a href="/snapshot.jpg">快照</a><a href="/stats.json">统计</a></div>
+<div id="stage"><img src="/stream" alt="实时画面"></div>
 <script>
 setInterval(async () => {
   try {
     const r = await fetch('/stats.json'); const j = await r.json();
-    let text = 'pair ' + j.pair_id + ' | ' + j.fps.toFixed(1) + ' fps | ' +
-      j.coverage_pct.toFixed(1) + '% coverage | ' + j.total_ms.toFixed(0) + ' ms';
-    if (j.objects !== undefined) text += ' | ' + j.objects + ' objects';
-    if (j.age_ms !== null && j.age_ms !== undefined) text += ' | age ' + j.age_ms.toFixed(0) + ' ms';
-    if (j.preview_ms !== undefined) text += ' | preview ' + j.preview_ms.toFixed(0) + ' ms';
+    let text = '帧 ' + j.pair_id + ' | ' + j.fps.toFixed(1) + ' fps | ' +
+      '覆盖率 ' + j.coverage_pct.toFixed(1) + '% | ' + j.total_ms.toFixed(0) + ' ms';
+    if (j.objects !== undefined) text += ' | 目标 ' + j.objects;
+    if (j.age_ms !== null && j.age_ms !== undefined) text += ' | 延迟 ' + j.age_ms.toFixed(0) + ' ms';
+    if (j.preview_ms !== undefined) text += ' | 预览 ' + j.preview_ms.toFixed(0) + ' ms';
     document.getElementById('s').textContent = text;
   } catch (e) {}
 }, 1000);

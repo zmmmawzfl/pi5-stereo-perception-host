@@ -72,7 +72,20 @@ Mac M2、100 对离屏回放、`pc640_live`：
 
 ## 时域滤波与精度
 
-`TemporalDisparityFilter` 在 SGBM 之后做 IIR：当前帧有效就用 `alpha*current + (1-alpha)*previous`，当前帧无效时短暂保持上一帧，视差跳变超过 `jump_reset_px` 就重置。默认 `alpha=0.5`、`warmup_frames=3`、`jump_reset_px=1.5`、`hold_frames=1`。
+`TemporalDisparityFilter` 在 SGBM 之后做 IIR：当前帧有效就用 `alpha*current + (1-alpha)*previous`，当前帧无效时短暂保持上一帧，视差跳变超过 `jump_reset_px` 就重置。默认 `alpha=0.35`、`warmup_frames=3`、`jump_reset_px=1.5`、`hold_frames=1`。80 对静态桌面回放把相邻帧深度中位差从 7.5 mm 降到 5.2 mm，代价是运动拖影略增。
+
+同一批 80 对静态帧、N=80 的 A/B（Mac M2，单路顺序回放）：
+
+| 配置 | 覆盖 | 相邻帧深度中位差 | 单帧 p50 |
+|---|---:|---:|---:|
+| 关闭时域 | 57.9% | 19.2 mm | 66.6 ms |
+| alpha 0.5 | 62.3% | 7.5 mm | 71.5 ms |
+| **alpha 0.35** | **62.3%** | **5.2 mm** | 73.6 ms |
+| alpha 0.65 | 62.3% | 9.9 mm | 74.9 ms |
+| median 3×3 | 62.4% | 7.5 mm | 75.7 ms |
+| block 7×7 | 62.6% | 6.8 mm | 74.0 ms |
+
+降低 alpha 是唯一不增加覆盖代价的精度改动；median 和更大的 block 只是小幅改善，WLS 则明显掉覆盖。
 
 同一批 100 对真实桌面录制、N=80：
 
@@ -99,7 +112,7 @@ Mac M2、100 对离屏回放、`pc640_live`：
 
 ## 预览
 
-默认 `--preview-port 8080`，MJPEG 监听 `0.0.0.0`，同一网段可直接打开 `http://<Mac_IP>:8080/`。页面没有标题和装饰，只有一行纯文本读数（pair、fps、覆盖率、单帧耗时、目标数、age、预览耗时）、snapshot/stats 链接，以及按浏览器窗口等比放大的结果图；不出现滚动条。图像默认逐帧更新，不再人为压到 2 Hz。
+默认 `--preview-port 8080`，MJPEG 监听 `0.0.0.0`，同一网段可直接打开 `http://<Mac_IP>:8080/`。页面没有标题和装饰，只有一行纯文本读数（帧、fps、覆盖率、单帧耗时、目标数、延迟、预览耗时）、快照/统计链接，以及按浏览器窗口等比放大的结果图；不出现滚动条。图像默认逐帧更新，不再人为压到 2 Hz。
 
 默认七格：raw 左、raw 右、校正左 + 框；校正右、深度、有效掩膜；底部整行点云场景。每格左上角有英文标签，对应关系如下：
 

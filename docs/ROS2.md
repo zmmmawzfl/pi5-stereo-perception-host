@@ -1,0 +1,82 @@
+# ROS 2 与 Foxglove
+
+把 Host 的点云、深度、校正左图和物体 JSON 接到 ROS 2，并用 Foxglove 看 3D。这里只写当前 Mac（robostack Humble）能跑通的路径；Nav2/RTAB-Map 只有配置，没有运行期验收。
+
+## 启动节点
+
+前提：Pi 已在 `tcp://10.42.0.1:5555` 推 640×480 双目流，`data/calib/stereo_calib_640.npz` 是当前 fpc_down、rotation 0 的标定。
+
+Mac 终端 A、B 用同一个 ROS 环境和 `ROS_DOMAIN_ID`：
+
+```bash
+export MAMBA_ROOT_PREFIX="$HOME/stereo/mamba"
+eval "$("$HOME/stereo/bin/bin/micromamba" shell hook -s bash)"
+micromamba activate ros
+cd "$HOME/stereo/releases/640-bgr-20261129/macos-pc"
+```
+
+终端 A：一个节点同时发布 ROS 话题和二维预览，不要再起 `pc.receive.live`。
+
+```bash
+python -m pc.ros2.pointcloud_node \
+  --config configs/pc640.yaml --calib data/calib/stereo_calib_640.npz \
+  --endpoint tcp://10.42.0.1:5555 --cloud-colors packed-rgb --publish-hz 10 \
+  --preview-port 8080
+```
+
+节点只订阅一次 Pi 流，每对图只算一次；预览每对都更新，ROS 按 10 Hz 取最新结果，慢时替换待发帧，不补发。10 Hz 是上限，不是保证值。
+
+终端 B：bridge 只绑回环。
+
+```bash
+ros2 run foxglove_bridge foxglove_bridge --ros-args \
+  -p address:=127.0.0.1 -p port:=18765
+```
+
+不要省略 `address`，bridge 默认监听所有网卡。
+
+## 话题
+
+| 话题 | 类型 | 说明 |
+|---|---|---|
+| `/stereo/points` | `sensor_msgs/PointCloud2` | 默认独立 r/g/b；`packed-rgb` 是 `rgb:UINT32`，point_step 16 |
+| `/stereo/depth` | `sensor_msgs/Image` (16UC1) | 毫米，0 无效 |
+| `/stereo/left/image_rect` | `sensor_msgs/Image` (bgr8) | 校正左图 |
+| `/stereo/left/camera_info` | `sensor_msgs/CameraInfo` | 校正后内参，D=0 |
+| `/stereo/objects` | `std_msgs/String` | JSON：框、3D 中心、深度源、覆盖率、耗时 |
+| `/stereo/motion_mask` | `sensor_msgs/Image` (mono8) | 仅 `motion.enabled=true` 时发布 |
+
+QoS 是 sensor data（best effort）。点云 `frame_id=camera_left`，X 向右、Y 向下、Z 向前，单位米。固定相机不需要 `/tf`；换成 `base_link` 才需要和安装位置一致的外参。
+
+## Foxglove
+
+1. 显示机建 SSH 隧道：
+
+```bash
+ssh -N -o ExitOnForwardFailure=yes \
+  -L 127.0.0.1:8080:127.0.0.1:8080 \
+  -L 127.0.0.1:18765:127.0.0.1:18765 mac@10.42.0.190
+```
+
+2. bridge 3.6.3 只接受 `foxglove.sdk.v1`；Studio 1.87.0 只请求 `foxglove.websocket.v1`，两者不直接兼容。Studio 先在显示机开只读中继：
+
+```bash
+python3 -m tools.foxglove_readonly_relay --listen-port 18766 --upstream-port 18765
+```
+
+中继只转 `/stereo/points` 的订阅和消息，不转图像/深度/TF，也不接受发布。它只依赖 `websockets` 15.x。
+
+3. 打开显示机上的 Studio 静态站，选 Foxglove WebSocket：支持 sdk.v1 的客户端连 `ws://127.0.0.1:18765`，Studio 1.87 连 `ws://127.0.0.1:18766`。
+
+4. 导入 [`stereo_foxglove_layout.json`](../ros2/config/stereo_foxglove_layout.json)。`/stereo/points` 的颜色字段选 `rgb`、模式 **BGR (packed)**、点大小 3、Decay 0。不要选 RGBA/BGRA：最高字节是 0，会透明。
+
+如果点位置对、颜色红蓝反了，先查发布参数和 `fields` 里是不是 `rgb@12:UINT32`；把三个独立字段直接改名成 `rgb` 会交换红蓝。
+
+## RTAB-Map / Nav2
+
+`ros2/config/rtabmap.yaml` 和 `nav2_obstacle.yaml` 只是参数片段，没在本机跑过。两个已知问题：
+
+- TF 目前是光学系的单位变换，直接拿 `camera_left` 当 `base_link` 会把高度过滤弄错；
+- 点云是 10 Hz 上限、单帧局部观测，不是全局地图；RTAB-Map 的闭环/定位没有验收。
+
+在补上真实外参和运行期测试之前，不要把这两份配置当成可用的导航链路。

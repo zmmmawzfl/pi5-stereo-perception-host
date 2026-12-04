@@ -122,7 +122,7 @@ class TensorRTDisparityMatcher:
     """TensorRT 引擎适配器（通过 polygraphy / tensorrt Python API 加载）。
 
     这里只做显存与延迟的常规调用封装；具体引擎由
-    docs/stage3.md 中的导出命令生成。
+    docs/SCOPE.md 的后续阶段说明生成；当前仓库没有可用的导出脚本。
     """
 
     name = "learned_tensorrt"
@@ -140,7 +140,7 @@ class TensorRTDisparityMatcher:
         if not p.exists():
             raise LearnedMatcherUnavailable(f"引擎不存在: {p}")
         raise LearnedMatcherUnavailable(
-            "TensorRT 推理封装需要在目标 PC 上按 docs/stage3.md 校准后启用；"
+            "TensorRT 推理封装需要在目标 PC 上按 docs/SCOPE.md 的路线完成精度/延迟验收后启用；"
             "当前仓库默认走 ONNX 路径，避免在无 GPU 环境伪造延迟数据。"
         )
 
@@ -165,6 +165,6 @@ def build_learned_matcher(cfg: SgbmConfig) -> Optional[object]:
     if backend in ("tensorrt", "trt"):
         raise LearnedMatcherUnavailable(
             "TensorRT 后端需要目标 PC 的引擎文件；请先用 --learned-backend onnx 做精度对照，"
-            "再按 docs/stage3.md 导出 FP16 引擎。"
+            "再按 docs/SCOPE.md 的后续阶段在目标机导出并验收 FP16 引擎。"
         )
     raise ValueError(f"未知 learned_backend: {cfg.learned_backend}")

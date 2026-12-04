@@ -1,0 +1,88 @@
+# 离线工具与测量
+
+这些工具不接实时主线，用来做 A/B、参数扫描和边界测量。默认管线不会因为跑过它们而改变。
+
+## 点云 ROR / SOR
+
+`tools.pointcloud_filter_ab` 读本项目的二进制 PLY，先按体素降采样，再分别跑半径离群（ROR）和统计离群（SOR），输出四份 PLY 和 `report.json`。
+
+```bash
+python3 -m tools.pointcloud_filter_ab \
+    --input runs/demo/cloud.ply \
+    --out-dir runs/pointcloud_filter_ab \
+    --voxel 0.03 \
+    --radius 0.05 --min-neighbors 6 \
+    --k 20 --std-ratio 1.5
+```
+
+参数：`--voxel` 建议 0.03；`--radius` 默认 0.05 m；`--min-neighbors` 不含自身；`--k` 是 SOR 近邻数；`--std-ratio` 越小越严格；SOR 默认上限 2 万点，超过先体素。
+
+为什么要先体素：640×480、stride 2 的原始点云约 7.7 万点，朴素 SOR 是 O(N²)，直接在原始点云上跑不现实；体素后约 1 万点，本机 2–3 s。点云密度随深度按 1/Z² 下降，全局 mean+1.5σ 会把远处正常点当离群点。
+
+示例 `runs/demo/cloud.ply` 只有 3518 点，ROR 0.05 m / 6 邻居删掉 **97.5%**，说明默认参数对稀疏云太激进；先降 `--min-neighbors` 或增大半径，再看保留表面是否连续。工具删除超过 80% 会警告。
+
+当前结论：ROR/SOR 只做离线 A/B，不改默认管线；SOR 只在体素后、点数 ≤2 万的离线场景用；Open3D 不是运行期依赖。
+
+## 近场 numDisparities 扫描
+
+`tools.tune_num_disparities` 用固定 N 重建 matcher，比较覆盖和延迟，不做逐帧切换。
+
+```bash
+python -m tools.tune_num_disparities \
+  --replay-root runs/weekend/real_desk_20261204 \
+  --calib data/calib/stereo_calib_640.npz \
+  --config configs/pc640.yaml \
+  --candidates 64,80,96,112,128 --max-pairs 30 --repeats 2 \
+  --out runs/weekend/num_disparities_sweep.json
+```
+
+真实桌面 100 对的结果：N=64 覆盖 22.02%、p50 43.0 ms；N=80 22.78%、45.1 ms；N=96 32.26%、47.1 ms；N=112 37.38%、50.8 ms；N=128 35.84%、54.6 ms。`configs/pc640_near.yaml` 把 `min_depth_m` 从 0.5 改成 0.35，自动取 N=112；合成远场 N=80 覆盖 55.3%、N=112 降到 48.4%，所以近场档不能当默认。
+
+直接调 OpenCV `setNumDisparities()` 在真实帧上和 fresh matcher 结果不一致，所以运行时不切换；换范围就换配置重建 matcher。
+
+## 运动速度边界
+
+`tools.motion_speed` 用刚性随机纹理板、沿基线方向匀速平移，测左右时差造成的深度误差。它测到的是「帧时差 + 滚动快门 + 跟踪误差」的总和，不分解滚动快门。
+
+先录静止基线，再按速度段录：
+
+```bash
+python -m pc.receive.record_pairs --endpoint tcp://<PI_IP>:5555 \
+  --out data/recordings/motion/static --max-pairs 200 --format png --idle-timeout 30
+
+python -m tools.motion_speed --static-root data/recordings/motion/static \
+  --calib data/calib/stereo_calib_640.npz --config configs/pc640.yaml \
+  --static-frames 30 --out runs/motion/static.json
+
+python -m tools.motion_speed --replay-root data/recordings/motion/slow \
+  --static-json runs/motion/static.json --calib data/calib/stereo_calib_640.npz \
+  --config configs/pc640.yaml --max-frames 200 --out runs/motion/slow.json
+```
+
+看 `fit_robust_slope`（正常接近 1.0，偏离 0.4 以上先查推板方向/跟踪）、`boundaries`（5%/10% 阈值对应的速度）和静止段 `depth_std_mm`。近静止数据会拒绝拟合，这是保护，不是失败。
+
+当前只有工具和合成自检，实机运动段还没录；换 fpc_down 新件后必须用新标定重录。
+
+## 离线 skew 扫描
+
+`tools.skew_offline` 在静止录制上人为加一次水平位移，模拟不同速度和左右时差，扫出误差曲线。它只证明几何关系在真实管线里的响应，不证明实机同步。
+
+```bash
+PYTHONPATH=. python -m tools.skew_offline \
+  --pairs 32 \
+  --speeds 0.05,0.1,0.2,0.35,0.5,0.75,1.0 \
+  --skews-ms 10,20,30,40 \
+  --out ../runs/skew-offline-2026-12-01
+```
+
+输出 `summary.csv`、`per_pair.csv`、`meta.json`、一份 summary Markdown 和 SVG 曲线。v=0 行应全 0；有效区 p50 应接近 `ΔB/(B+ΔB)`；覆盖率随位移下降是预期，不要把覆盖率下降当成精度提升。
+
+## 传输预算
+
+`tools.transport_budget` 只算带宽和编码开销，不测端到端延迟：
+
+```bash
+python -m tools.transport_budget --width 640 --height 480 --fps 30
+```
+
+当前 640 JPEG q90 约 48.7 KB/帧、97 KB/对，15 fps 约 11.7 Mbps；1640 JPEG 42–50 Mbps，1640 raw BGR 约 1.45 Gbps，超过千兆网可用带宽。raw 只用于离线 A/B。

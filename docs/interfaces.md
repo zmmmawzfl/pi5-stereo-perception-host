@@ -148,7 +148,7 @@ FusedDisparity(disp, valid, source: uint8 HxW, stats: dict)
 
 二进制小端，`x y z red green blue`（float32 + uint8），BGR 输入会在写出时转 RGB。
 生成顺序：像素 stride 采样 → `Z=fB/d` 反投影 → 体素降采样（默认 0.03 m，同体素取质心/平均色）。
-离线 ROR/SOR A/B 见 [pointcloud_filters.md](pointcloud_filters.md)。
+离线 ROR/SOR A/B 见 [工具说明](TOOLS.md)。
 
 ### ROS 2 话题（[发布节点](../pc/ros2/pointcloud_node.py)）
 
@@ -168,7 +168,7 @@ FusedDisparity(disp, valid, source: uint8 HxW, stats: dict)
 | `separate`（默认，兼容原消费方） | `r@12`、`g@13`、`b@14`，均为 `UINT8` | R、G、B、0（填充） |
 | `packed-rgb`（Foxglove 原色） | `rgb@12:UINT32`，数值 `0x00RRGGBB` | B、G、R、0（高字节，不是 alpha） |
 
-例如纯红在两种格式中分别为 `FF 00 00 00` 与 `00 00 FF 00`；不能只把默认字段改名为 `rgb`。消费者应按消息 `fields` 解析，不凭步长猜色序。Studio 1.87.0 选 **BGR (packed)**（`colorMode=rgb`、`colorField=rgb`），不是 RGBA；固定 `camera_left` 无需 TF。详见[原色点云的布局与连接](ros2_foxglove.md#viewer-connect)。
+例如纯红在两种格式中分别为 `FF 00 00 00` 与 `00 00 FF 00`；不能只把默认字段改名为 `rgb`。消费者应按消息 `fields` 解析，不凭步长猜色序。Studio 1.87.0 选 **BGR (packed)**（`colorMode=rgb`、`colorField=rgb`），不是 RGBA；固定 `camera_left` 无需 TF。详见[ROS 2 与 Foxglove](ROS2.md#foxglove)。
 
 ## 5. 失败策略
 

@@ -28,7 +28,7 @@ deps:
 	echo "[deps] pip install -r $$req"; \
 	$(PY) -m pip install -r $$req; \
 	$(PY) -c "import cv2; assert hasattr(cv2,'ximgproc'), 'need opencv-contrib'; print('[deps] cv2', cv2.__version__)" || \
-	  echo "[deps] 警告: OpenCV 缺 ximgproc，请覆盖安装 opencv-contrib-python（见 docs/portability.md）"
+	  echo "[deps] 警告: OpenCV 缺 ximgproc，请覆盖安装 opencv-contrib-python（见 docs/SETUP.md）"
 
 test:
 	$(PY) -m unittest discover -s tests -t . -v

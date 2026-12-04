@@ -1,6 +1,6 @@
 # macOS Docker Desktop：ROS 2 运行期验证 + 纯 CPU 管线/接口联调。
 # 不用 network_mode: host（Docker Desktop for Mac 不支持）；用端口映射 +
-# host.docker.internal。视觉主链路仍在 macOS 原生跑，见 docs/macos_docker.md。
+# host.docker.internal。视觉主链路仍在 macOS 原生跑，见 docs/SETUP.md。
 name: stereo-depth
 
 services:

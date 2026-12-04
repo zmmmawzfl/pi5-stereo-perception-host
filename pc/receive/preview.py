@@ -102,8 +102,13 @@ def depth_colormap(depth: np.ndarray, valid: Optional[np.ndarray] = None, *,
     return color
 
 
-def _cloud_view(result: Any, calib: Any, w: int, h: int) -> np.ndarray:
-    """把点云投影成 XZ 俯视图；没有标定/点时返回黑图。"""
+def _cloud_view(result: Any, calib: Any, w: int, h: int, *,
+                stride: int = 4, voxel_size_m: float = 0.03) -> np.ndarray:
+    """把点云投影成 XZ 俯视图；没有标定/点时返回黑图。
+
+    stride/voxel_size_m 直接复用 pointcloud 配置，避免预览仍按旧的 4/0.03
+    降采样而看不到主流程实际保留的点。
+    """
     canvas = np.zeros((h, w, 3), np.uint8)
     if calib is None:
         return canvas
@@ -111,7 +116,10 @@ def _cloud_view(result: Any, calib: Any, w: int, h: int) -> np.ndarray:
         from pc.depth.pointcloud import cloud_from_result
 
         pts, colors = cloud_from_result(
-            result, calib, stride=4, max_depth_m=6.0, voxel_size_m=0.03
+            result, calib,
+            stride=max(1, int(stride)),
+            max_depth_m=6.0,
+            voxel_size_m=float(voxel_size_m),
         )
     except Exception:
         return canvas
@@ -133,7 +141,9 @@ def _cloud_view(result: Any, calib: Any, w: int, h: int) -> np.ndarray:
 
 def composite(result: Any, calib: Any, scale: float = 1.0, *,
               depth_range_m: Optional[Sequence[float]] = None,
-              include_cloud: bool = False) -> np.ndarray:
+              include_cloud: bool = False,
+              cloud_stride: int = 4,
+              cloud_voxel_m: float = 0.03) -> np.ndarray:
     """左：校正图 + 物体框；中：深度伪彩色；可选右：点云 XZ 俯视。"""
     fixed = validate_depth_range(depth_range_m)
     left = np.asarray(result.rectified_left)
@@ -151,7 +161,9 @@ def composite(result: Any, calib: Any, scale: float = 1.0, *,
 
     panels = [left, depth]
     if include_cloud:
-        panels.append(_cloud_view(result, calib, w, h))
+        panels.append(_cloud_view(result, calib, w, h,
+                                  stride=cloud_stride,
+                                  voxel_size_m=cloud_voxel_m))
     total_w = w * len(panels)
     bar = np.zeros((28, total_w, 3), np.uint8)
     cov = float(getattr(result.fused, "coverage", 0.0)) * 100.0

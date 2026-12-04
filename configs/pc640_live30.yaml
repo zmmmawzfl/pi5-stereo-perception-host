@@ -1,0 +1,31 @@
+# 30 fps 实验档（Mac 处理）；对应 raspberry-pi/configs/pi_stream640_live30.yaml。
+# 点云加密到 stride=1 / 5 mm 体素；30 fps 低光下有效像素少，算力和带宽都要复核。
+camera:
+  width: 640
+  height: 480
+  fps: 30
+
+calib:
+  calib_path: data/calib/stereo_calib_640.npz
+
+sgbm:
+  min_depth_m: 0.5
+  texture_threshold: 4.0
+  fuse_texture_gate: false
+  postprocess: none
+
+temporal:
+  enabled: true
+  alpha: 0.5
+  warmup_frames: 3
+  jump_reset_px: 1.5
+  hold_frames: 1
+
+detect:
+  backend: color
+
+pointcloud:
+  # 30 fps 低光下有效像素少；5 mm 体素约 10k 点，仍不是真正稠密。
+  voxel_size_m: 0.005
+  stride: 1
+  max_depth_m: 6.0

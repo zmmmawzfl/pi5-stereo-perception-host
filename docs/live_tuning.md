@@ -55,6 +55,24 @@ Pi 采集后端还会再按 `0.8*base..1.2*base` 夹一次，实际落到 53.3 m
 
 > 覆盖率是场景相关值，不能拿 55% 和 59% 直接当算法优劣；时域滤波的对照见 §3。
 
+### 2.3 30 fps 采集：相机够，Mac 处理不够
+
+IMX219 的 mode 4 是 1640x1232 全视场 2x2 binning，规格 0.1–40 fps；
+15 fps 是旧配置，不是硬件上限。`configs/pi_stream640_live30.yaml` 用 30 fps
+采集、20 ms 配对门限，10 s 实测：
+
+| 项目 | 结果 |
+|---|---:|
+| 配对数 | **301 对 / 10 s = 30.0 fps** |
+| dropped | 0 |
+| skew 中位 / max | **0.019 ms / 0.368 ms** |
+| period | 33332 us |
+
+但 Mac 单帧仍是 **48–52 ms**，30 fps 源跑 35 s 只处理 598 对（**17.1 fps**），
+`--prefetch 2` 只是把积压的旧帧丢掉、降低延迟，不会把处理吞吐变成 30 fps。
+要真正 30 fps 端到端，需要单帧压到 33 ms 以下（并行两路管线或降载），
+这还没有做；所以 30 fps 档目前是采集实验档，不是默认交付档。
+
 ## 3. 精度：时域滤波 A/B
 
 同一批 100 对真实桌面录制、同一标定、同一 N=80：
@@ -97,7 +115,22 @@ temporal:
 
 `--preview-cloud` 打开第三格（默认关，省 CPU/带宽）。深度图不是 Pi 原图，
 是 Mac 校正、SGBM、融合、时域滤波之后的 `result.depth`；点云来自
-`cloud_from_result()` 的 3 cm 体素降采样，和 `cloud_*.ply` 同一套坐标。
+`cloud_from_result()`，预览现在直接复用 `pointcloud` 配置的 `stride` 和
+`voxel_size_m`，不再硬编码 3 cm，和 `cloud_*.ply` 同一套坐标。
+
+`configs/pc640_live.yaml` 已从 3 cm 改为 **5 mm 体素 + stride 1**。同一批
+真实数据、同一标定下的点数/耗时：
+
+| 点云配置 | 场景 | 点数/帧 | 单帧 p50 |
+|---|---|---:|---:|
+| 1 cm 体素，stride 1 | 低光墙，30 fps 源 | 3.4k–8.2k | 约 48 ms |
+| **5 mm 体素，stride 1** | 低光墙，15 fps | **10.5k–13.5k** | **48.5 ms** |
+| 不降采样，stride 1 | 真实桌面回放 | **约 80k** | 51.5 ms |
+
+点数上限由有效深度像素决定，不是体素越小就一定越密：当前低光墙只有约
+10% 有效像素，5 mm 体素已接近该场景的上限；不降采样能到 80k，但 PLY/ROS
+带宽和下游聚类成本也同步上升。`configs/pc640_live_rawcloud.yaml` 保留
+不降采样档，只用于离线/演示，不建议长期默认。
 
 那圈黄色框是 **2D 连通域检测框**，不是点云聚类，也不是 3D 包围盒。当前
 `detect.backend=color` 只是链路占位：它按色相/饱和度找连通域，衣服徽章、
@@ -118,15 +151,23 @@ python -m pc.receive.live \
   --calib data/calib/stereo_calib_640.npz \
   --config configs/pc640_live.yaml \
   --out runs/live \
-  --preview-port 8080 --preview-cloud
+  --preview-port 8080 --preview-cloud --prefetch 2
 ```
 
+`--prefetch 2` 用一个后台线程持续收包/解码，主线程只取最新帧；30 fps 源
+来不及处理时它会丢旧帧（summary 里的 `prefetch.dropped`），避免网络队列越积越旧。
 打开 `http://<Mac_IP>:8080/`。要回到无时域滤波的基线，把 `--config` 换成
 `configs/pc640.yaml`；要 1640 精细测量，用 `configs/pc.yaml`，但端到端约 2.2 fps。
 
 ## 6. 还没解决
 
 - 动态物体没有深度真值，15 fps 只证明同步和吞吐，不证明运动精度；
+- **低光是当前精度的硬限制**：2026-12-04 夜墙场景实测 Lux **0.35**，30 fps 时
+  `ExposureTime=33287 us`、`AnalogueGain=9.85`，校正左图均值只有 **2.7**；
+  15 fps 长曝光后均值约 10.8，有效深度也只有约 10%。此时点云再密也只是
+  少量有效像素的重复投影，必须补光或接受更慢的快门，不能靠调 SGBM 解决；
+- 30 fps 采集已验证，但 Mac 单帧 48–52 ms，端到端只能到约 17 fps；
+  真正 30 fps 需要并行管线/降载，尚未实现；
 - 低光/高动态范围下 Pi AE 仍可能拉长曝光，30 ms 门限会开始丢帧；
 - 颜色检测器的误框不是深度误差，但会影响“物体级 Z”的可信度；
 - CPU 低是正常的：Pi 约 0.8 个核、Mac 约 1.75 个核；链路是延迟/相机帧率受限，

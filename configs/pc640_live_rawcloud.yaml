@@ -1,0 +1,29 @@
+# 密点云实验档：不降采样，保留全部有效深度像素；只用于评估上限，不建议长期默认。
+camera:
+  width: 640
+  height: 480
+  fps: 15
+
+calib:
+  calib_path: data/calib/stereo_calib_640.npz
+
+sgbm:
+  min_depth_m: 0.5
+  texture_threshold: 4.0
+  fuse_texture_gate: false
+  postprocess: none
+
+temporal:
+  enabled: true
+  alpha: 0.5
+  warmup_frames: 3
+  jump_reset_px: 1.5
+  hold_frames: 1
+
+detect:
+  backend: color
+
+pointcloud:
+  voxel_size_m: 0.0
+  stride: 1
+  max_depth_m: 6.0

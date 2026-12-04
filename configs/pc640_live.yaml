@@ -30,4 +30,8 @@ detect:
   backend: color
 
 pointcloud:
-  voxel_size_m: 0.03
+  # 5 mm 体素 + 每像素：100 对真实桌面回放约 10k–13k 点；
+  # 旧的 0.03/stride4 预览只有约 6k，用户会觉得太稀。
+  voxel_size_m: 0.005
+  stride: 1
+  max_depth_m: 6.0

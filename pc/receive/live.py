@@ -56,6 +56,8 @@ def main(argv: Optional[list[str]] = None) -> int:
                     help="预览第三格显示点云 XZ 俯视图（算力足够时再用）")
     ap.add_argument("--preview-every", type=int, default=1,
                     help="每 N 对更新一次预览")
+    ap.add_argument("--prefetch", type=int, default=0,
+                    help="接收/解码线程预取队列长度（0=同步；2 可避免 30fps 时网络堆积）")
     args = ap.parse_args(argv)
     try:
         depth_range = validate_depth_range(args.preview_depth_range)
@@ -74,6 +76,7 @@ def main(argv: Optional[list[str]] = None) -> int:
         replay_root=args.replay_root,
         max_pairs=args.max_pairs,
         idle_timeout_s=args.idle_timeout,
+        prefetch=args.prefetch,
     )
     preview = None
     if args.preview_port:
@@ -125,7 +128,9 @@ def main(argv: Optional[list[str]] = None) -> int:
                 fps_now = (len(recent) - 1) / span if span > 1e-6 else 0.0
                 view = composite(result, calib, args.preview_scale,
                                  depth_range_m=depth_range,
-                                 include_cloud=args.preview_cloud)
+                                 include_cloud=args.preview_cloud,
+                                 cloud_stride=cfg.pointcloud.stride,
+                                 cloud_voxel_m=cfg.pointcloud.voxel_size_m)
                 preview.update(view, {
                     "pair_id": item.pair_id,
                     "fps": fps_now,
@@ -164,6 +169,7 @@ def main(argv: Optional[list[str]] = None) -> int:
             "stride": cfg.pointcloud.stride,
             "max_depth_m": cfg.pointcloud.max_depth_m,
         },
+        "prefetch": {"queue": args.prefetch, "dropped": feed.prefetch_dropped},
         "resources": monitor.snapshot().as_dict(),
     }
     (out / "summary.json").write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")

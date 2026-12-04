@@ -127,7 +127,8 @@ Pi 并不是“完全不处理像素”：ISP、曝光、1640→640 的 `INTER_A
 | 标定（fpc_down 同批缩 640） | RMS **0.204 px**、B **79.993 mm**、f 473.0 px | `stereo_calib_640.npz` |
 | 标定（旧 v4 1640，20 对） | RMS **0.634 px**、B **80.196 mm**、f 1230.9 px、极线 **0.50 px** | 旧 v4 `--rotate 90` |
 | 标定（旧 v4 同批缩 640） | RMS **0.241 px**、B **80.195 mm**、f 482.8 px、极线 **0.194 px** | 旧 v4 `--rotate 90` |
-| 640 实时档（端到端） | **15.0 fps**、单对 p50 **47.6–51.8 ms**；覆盖随场景 20–60%，点数随场景数百到数千 | Pi 1640 采集 → 线程配对 → 推流缩 640 |
+| 640 实时档（端到端） | **15.0 fps**、单对 p50 **47.6–51.8 ms**；覆盖随场景 10–60%，`pc640_live` 5 mm 体素约 **10k–13k 点/帧** | Pi 1640 采集 → 线程配对 → 推流缩 640 |
+| 640 30 fps 采集（实验） | Pi **30.0 fps、0 drop**，skew 中位 **0.019 ms**；Mac 仅约 **17 fps** | IMX219 mode 4 支持 0.1–40 fps；Mac 单帧 48–52 ms |
 | 已知距离（打印机 0.745 m） | 0.752–0.762 m（**+1%**） | 近簇中位 |
 | 浏览器预览 | **15.0 fps / 47.6–51.8 ms** | `--preview-port 8080`，可加 `--preview-cloud` |
 | ROS 2（实时流） | ≈**2500 点/帧**、5 物体、5 Hz | robostack humble + CycloneDDS |
@@ -228,7 +229,7 @@ python -m pc.receive.live \
   --endpoint tcp://10.42.0.1:5555 \
   --calib data/calib/stereo_calib_640.npz \
   --config configs/pc640_live.yaml \
-  --out runs/live --preview-port 8080 --preview-cloud
+  --out runs/live --preview-port 8080 --preview-cloud --prefetch 2
 
 # Pi（另一个仓库）
 .venv/bin/python -m pi.service --config configs/pi_stream640_live.yaml --backend picamera2

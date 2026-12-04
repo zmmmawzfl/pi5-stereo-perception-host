@@ -38,6 +38,11 @@ class CompositeTest(unittest.TestCase):
         img = composite(fake_result(), calib=None, include_cloud=True)
         self.assertEqual(img.shape, (24 + 28, 96, 3))
 
+    def test_cloud_panel_accepts_pointcloud_density(self):
+        img = composite(fake_result(), calib=None, include_cloud=True,
+                        cloud_stride=1, cloud_voxel_m=0.005)
+        self.assertEqual(img.shape, (24 + 28, 96, 3))
+
     def test_scale_applies(self):
         img = composite(fake_result(), calib=None, scale=0.5)
         self.assertEqual(img.shape[0], (24 + 28) // 2)

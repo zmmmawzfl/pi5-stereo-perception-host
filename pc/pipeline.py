@@ -38,6 +38,7 @@ class FrameResult:
     fused: FusedDisparity
     depth: np.ndarray
     rectified_left: np.ndarray
+    rectified_right: np.ndarray
     sgbm: DisparityResult
     learned: Optional[DisparityResult] = None
     motion: Optional[MotionResult] = None
@@ -215,6 +216,7 @@ class StereoPipeline:
             fused=fused,
             depth=depth,
             rectified_left=rect_l,
+            rectified_right=rect_r,
             sgbm=sgbm,
             learned=learned,
             motion=motion,

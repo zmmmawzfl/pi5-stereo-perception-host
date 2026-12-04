@@ -102,13 +102,25 @@ def depth_colormap(depth: np.ndarray, valid: Optional[np.ndarray] = None, *,
     return color
 
 
+def _as_bgr(img: Any, w: int, h: int) -> np.ndarray:
+    if img is None:
+        return np.zeros((h, w, 3), np.uint8)
+    out = np.asarray(img)
+    if out.ndim == 2:
+        out = cv2.cvtColor(out, cv2.COLOR_GRAY2BGR)
+    if out.shape[1] != w or out.shape[0] != h:
+        out = cv2.resize(out, (w, h), interpolation=cv2.INTER_AREA)
+    return out
+
+
 def _cloud_view(result: Any, calib: Any, w: int, h: int, *,
                 stride: int = 4, voxel_size_m: float = 0.03,
                 cloud: Optional[tuple[np.ndarray, np.ndarray]] = None) -> np.ndarray:
-    """把点云投影成 XZ 俯视图；没有标定/点时返回黑图。
+    """把点云画成有透视的场景图；没有标定/点时返回黑图。
 
-    stride/voxel_size_m 直接复用 pointcloud 配置，避免预览仍按旧的 4/0.03
-    降采样而看不到主流程实际保留的点。
+    之前的 XZ 俯视图只能看平面位置，墙上/桌上的结构看不出来。这里沿
+    相机坐标做一次 yaw+pitch 旋转再透视投影，保留 RGB，远处先画、近处
+    后画；网格线给深度参照。
     """
     canvas = np.zeros((h, w, 3), np.uint8)
     if cloud is not None:
@@ -127,20 +139,80 @@ def _cloud_view(result: Any, calib: Any, w: int, h: int, *,
             )
         except Exception:
             return canvas
+    pts = np.asarray(pts, np.float32)
+    colors = np.asarray(colors, np.uint8)
     if len(pts) == 0:
         return canvas
-    x, z = pts[:, 0], pts[:, 2]
-    # XZ 俯视：横向 ±1.5 m，纵向 0.2~3.0 m；远处先画，近处后画盖住远处。
-    u = ((x + 1.5) / 3.0 * (w - 1)).astype(np.int32)
-    v = ((3.0 - z) / 2.8 * (h - 1)).astype(np.int32)
-    ok = (u >= 0) & (u < w) & (v >= 0) & (v < h) & np.isfinite(x) & np.isfinite(z)
+    x, y, z = pts[:, 0], pts[:, 1], pts[:, 2]
+    ok = (np.isfinite(x) & np.isfinite(y) & np.isfinite(z)
+          & (z > 0.2) & (z < 6.0) & (np.abs(x) < 2.8) & (np.abs(y) < 2.0))
     if not ok.any():
         return canvas
-    order = np.argsort(z[ok])[::-1]
-    canvas[v[ok][order], u[ok][order]] = colors[ok][order]
-    cv2.putText(canvas, f"cloud XZ | {int(ok.sum())} pts", (8, 20),
-                cv2.FONT_HERSHEY_SIMPLEX, 0.5, (230, 230, 230), 1, cv2.LINE_AA)
+    x, y, z, colors = x[ok], y[ok], z[ok], colors[ok]
+    # 低光场景的 RGB 很暗；点云面板先提亮，否则轮廓全糊在黑色背景里。
+    colors = np.clip(colors.astype(np.int16) * 3 + 50, 0, 255).astype(np.uint8)
+
+    yaw, pitch = np.radians(28.0), np.radians(12.0)
+    xp = x * np.cos(yaw) + z * np.sin(yaw)
+    zp = -x * np.sin(yaw) + z * np.cos(yaw)
+    yp = y * np.cos(pitch) - zp * np.sin(pitch)
+    dep = y * np.sin(pitch) + zp * np.cos(pitch)
+    ok = dep > 0.2
+    xp, yp, zp, dep, colors = xp[ok], yp[ok], zp[ok], dep[ok], colors[ok]
+    if len(dep) < 8:
+        return canvas
+    u = xp / dep
+    v = yp / dep
+    ulo, uhi = np.percentile(u, [1, 99])
+    vlo, vhi = np.percentile(v, [1, 99])
+    if uhi - ulo < 1e-6:
+        uhi = ulo + 1.0
+    if vhi - vlo < 1e-6:
+        vhi = vlo + 1.0
+
+    def project(px, py, pz):
+        qx = px * np.cos(yaw) + pz * np.sin(yaw)
+        qz = -px * np.sin(yaw) + pz * np.cos(yaw)
+        qy = py * np.cos(pitch) - qz * np.sin(pitch)
+        qd = py * np.sin(pitch) + qz * np.cos(pitch)
+        return qx / np.maximum(qd, 1e-6), qy / np.maximum(qd, 1e-6)
+
+    # 1 m 间隔的地面参考线（相机坐标 y=1 m，只作视觉参照）。
+    for gz in (1.0, 2.0, 3.0, 4.0, 5.0):
+        uu, vv = project(np.array([-1.5, 1.5]), np.array([1.0, 1.0]), np.array([gz, gz]))
+        p1 = (int((uu[0] - ulo) / (uhi - ulo) * (w - 1)), int((vv[0] - vlo) / (vhi - vlo) * (h - 1)))
+        p2 = (int((uu[1] - ulo) / (uhi - ulo) * (w - 1)), int((vv[1] - vlo) / (vhi - vlo) * (h - 1)))
+        cv2.line(canvas, p1, p2, (45, 45, 45), 1)
+        cv2.putText(canvas, f"{gz:.0f}m", (max(2, p2[0] - 26), max(12, p2[1] - 3)),
+                    cv2.FONT_HERSHEY_SIMPLEX, 0.35, (120, 120, 120), 1, cv2.LINE_AA)
+
+    px = ((u - ulo) / (uhi - ulo) * (w - 1)).astype(np.int32)
+    py = ((v - vlo) / (vhi - vlo) * (h - 1)).astype(np.int32)
+    ok = (px >= 0) & (px < w) & (py >= 0) & (py < h)
+    if not ok.any():
+        return canvas
+    order = np.argsort(dep[ok])[::-1]
+    canvas[py[ok][order], px[ok][order]] = colors[ok][order]
+    kernel = np.ones((2, 2), np.uint8) if len(dep) < 30000 else np.ones((1, 1), np.uint8)
+    if kernel.shape[0] > 1:
+        canvas = cv2.dilate(canvas, kernel)
+    cv2.putText(canvas, f"cloud 3D | {int(ok.sum())} pts | z 0.2-6 m", (8, 20),
+                cv2.FONT_HERSHEY_SIMPLEX, 0.45, (230, 230, 230), 1, cv2.LINE_AA)
     return canvas
+
+
+def _panel_label(img: np.ndarray, text: str) -> np.ndarray:
+    cv2.rectangle(img, (0, 0), (min(img.shape[1], 250), 24), (0, 0, 0), -1)
+    cv2.putText(img, text, (8, 17), cv2.FONT_HERSHEY_SIMPLEX, 0.45,
+                (235, 235, 235), 1, cv2.LINE_AA)
+    return img
+
+
+def _status_bar(text: str, width: int) -> np.ndarray:
+    bar = np.zeros((28, width, 3), np.uint8)
+    cv2.putText(bar, text, (8, 19), cv2.FONT_HERSHEY_SIMPLEX, 0.5,
+                (230, 230, 230), 1, cv2.LINE_AA)
+    return bar
 
 
 def composite(result: Any, calib: Any, scale: float = 1.0, *,
@@ -148,8 +220,16 @@ def composite(result: Any, calib: Any, scale: float = 1.0, *,
               include_cloud: bool = False,
               cloud_stride: int = 4,
               cloud_voxel_m: float = 0.03,
-              cloud: Optional[tuple[np.ndarray, np.ndarray]] = None) -> np.ndarray:
-    """左：校正图 + 物体框；中：深度伪彩色；可选右：点云 XZ 俯视。"""
+              cloud: Optional[tuple[np.ndarray, np.ndarray]] = None,
+              raw_left: Any = None,
+              raw_right: Any = None,
+              show_raw: bool = False) -> np.ndarray:
+    """默认左：校正图 + 框，中：深度，右：点云。
+
+    show_raw=True 时改为三行：raw 左/右 + 校正左；校正右 + 深度 +
+    有效掩膜；底部整行点云场景。这样能同时看到原始双目、校正结果和
+    场景轮廓，点云也不会被挤在 1/3 宽的面板里。
+    """
     fixed = validate_depth_range(depth_range_m)
     left = np.asarray(result.rectified_left)
     if left.ndim == 2:
@@ -164,60 +244,78 @@ def composite(result: Any, calib: Any, scale: float = 1.0, *,
     if depth.shape[:2] != (h, w):
         depth = cv2.resize(depth, (w, h), interpolation=cv2.INTER_NEAREST)
 
-    panels = [left, depth]
-    if include_cloud:
-        panels.append(_cloud_view(result, calib, w, h,
-                                  stride=cloud_stride,
-                                  voxel_size_m=cloud_voxel_m,
-                                  cloud=cloud))
-    total_w = w * len(panels)
-    bar = np.zeros((28, total_w, 3), np.uint8)
     cov = float(getattr(result.fused, "coverage", 0.0)) * 100.0
     total = float(result.timings_ms.get("total", 0.0))
     pair_id = result.meta.get("pair_id", result.frame_id) if hasattr(result, "meta") else result.frame_id
+    age = result.meta.get("age_ms") if hasattr(result, "meta") else None
     info = f"pair {pair_id} | objects {len(result.objects)} | coverage {cov:.1f}% | {total:.0f} ms"
+    if age is not None:
+        info += f" | age {float(age):.0f} ms"
     if fixed is None:
         text = f"{info} | Z 2-98%: {lo:.2f}-{hi:.2f} m"
     else:
         text = f"Z fixed: min={lo} m max={hi} m | {info}"
-    cv2.putText(bar, text, (8, 19), cv2.FONT_HERSHEY_SIMPLEX, 0.5,
-                (230, 230, 230), 1, cv2.LINE_AA)
-    # 不再 hstack 完整左右图后又因 vstack 状态条而复制整幅。
-    panel = np.empty((h + 28, total_w, 3), dtype=np.result_type(left.dtype, np.uint8))
-    for i, part in enumerate(panels):
-        panel[:h, i * w:(i + 1) * w] = part
-    panel[h:] = bar
+
+    if show_raw:
+        raw_l = _as_bgr(raw_left, w, h)
+        raw_r = _as_bgr(raw_right, w, h)
+        rect_r = _as_bgr(getattr(result, "rectified_right", None), w, h)
+        valid = getattr(result.fused, "valid", None)
+        if valid is None:
+            mask = np.zeros((h, w, 3), np.uint8)
+        else:
+            mask = np.where(np.asarray(valid) > 0, 255, 0).astype(np.uint8)
+            mask = cv2.cvtColor(mask, cv2.COLOR_GRAY2BGR)
+        rows = [
+            [_panel_label(raw_l.copy(), "raw left"),
+             _panel_label(raw_r.copy(), "raw right"),
+             _panel_label(left.copy(), "rect left + objects")],
+            [_panel_label(rect_r.copy(), "rect right"),
+             _panel_label(depth.copy(), "depth"),
+             _panel_label(mask, "valid mask")],
+        ]
+        total_w = 3 * w
+        panels_h = 2 * h
+        if include_cloud:
+            cloud_panel = _cloud_view(result, calib, total_w, h,
+                                      stride=cloud_stride,
+                                      voxel_size_m=cloud_voxel_m,
+                                      cloud=cloud)
+            rows.append([cloud_panel])
+            panels_h += h
+        panel = np.zeros((panels_h + 28, total_w, 3), dtype=np.result_type(left.dtype, np.uint8))
+        for r, row in enumerate(rows):
+            if len(row) == 1:
+                panel[r * h:(r + 1) * h] = row[0]
+            else:
+                for c, part in enumerate(row):
+                    panel[r * h:(r + 1) * h, c * w:(c + 1) * w] = part
+        panel[panels_h:] = _status_bar(text, total_w)
+    else:
+        panels = [left, depth]
+        if include_cloud:
+            panels.append(_cloud_view(result, calib, w, h,
+                                      stride=cloud_stride,
+                                      voxel_size_m=cloud_voxel_m,
+                                      cloud=cloud))
+        total_w = w * len(panels)
+        panel = np.zeros((h + 28, total_w, 3), dtype=np.result_type(left.dtype, np.uint8))
+        for i, part in enumerate(panels):
+            panel[:h, i * w:(i + 1) * w] = part
+        panel[h:] = _status_bar(text, total_w)
     if scale and abs(scale - 1.0) > 1e-3:
         panel = cv2.resize(panel, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
     return panel
 
 
 def _page(title: str) -> bytes:
+    # 页面只负责显示处理结果；标题、配色和轮询状态都不需要。
     html = """<!doctype html>
-<html><head><meta charset="utf-8"><title>{title}</title>
-<style>
- body {{ margin: 0; background: #111; color: #ddd; font-family: system-ui, sans-serif; }}
- header {{ padding: 10px 16px; font-size: 14px; display: flex; gap: 16px; align-items: baseline; }}
- header b {{ color: #8fd; font-weight: 600; }}
- #wrap {{ padding: 0 12px 12px; }}
- img {{ width: 100%; height: auto; display: block; image-rendering: auto; }}
- a {{ color: #8bd; }}
-</style></head>
+<html><head><meta charset="utf-8"></head>
 <body>
-<header><b>{title}</b><span id="s">等待第一帧…</span>
-<a href="/snapshot.jpg">单帧</a><a href="/stats.json">stats</a></header>
-<div id="wrap"><img src="/stream" alt="stream"></div>
-<script>
-setInterval(async () => {{
-  try {{
-    const r = await fetch('/stats.json'); const j = await r.json();
-    document.getElementById('s').textContent =
-      'pair ' + j.pair_id + ' · ' + j.fps.toFixed(1) + ' fps · ' +
-      j.coverage_pct.toFixed(1) + '% 覆盖 · ' + j.total_ms.toFixed(0) + ' ms';
-  }} catch (e) {{}}
-}}, 1000);
-</script>
-</body></html>""".format(title=title)
+<img src="/stream" width="100%" alt="stream">
+<br><a href="/snapshot.jpg">snapshot</a> <a href="/stats.json">stats</a>
+</body></html>"""
     return html.encode("utf-8")
 
 

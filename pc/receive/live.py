@@ -48,13 +48,15 @@ def main(argv: Optional[list[str]] = None) -> int:
                     help="预览图缩放（1.0 = 原尺寸；0.5 可省一半带宽）")
     ap.add_argument("--preview-depth-range", type=float, nargs=2, metavar=("MIN", "MAX"),
                     help="固定预览色标范围（米，0 < MIN < MAX）；默认逐帧 2–98 分位，不影响测距")
-    ap.add_argument("--preview-quality", type=int, default=80)
+    ap.add_argument("--preview-quality", type=int, default=75)
     ap.add_argument("--preview-cloud", action=argparse.BooleanOptionalAction, default=True,
                     help="预览第三格显示点云 XZ 俯视图；默认开，--no-preview-cloud 关闭")
     ap.add_argument("--preview-every", type=int, default=3,
-                    help="每 N 对更新一次预览；30 fps 下默认 10 Hz 预览")
-    ap.add_argument("--prefetch", type=int, default=4,
-                    help="接收/解码线程预取队列长度；默认 4")
+                    help="每 N 对更新一次预览；30 fps 下默认约 10 Hz 预览")
+    ap.add_argument("--preview-raw", action=argparse.BooleanOptionalAction, default=True,
+                    help="预览显示 raw 左/右、校正左/右、深度、掩膜和整幅点云；默认开")
+    ap.add_argument("--prefetch", type=int, default=2,
+                    help="接收/解码线程预取队列长度；默认 2")
     ap.add_argument("--workers", type=int, default=0,
                     help="并行 pipeline 数；0=按帧率自动（30 fps 用 3 路）")
     ap.add_argument("--opencv-threads", type=int, default=0,
@@ -127,6 +129,8 @@ def main(argv: Optional[list[str]] = None) -> int:
         result = outcome.result
         item = outcome.pair
         result.meta["pair_id"] = item.pair_id
+        if getattr(item, "recv_ns", 0):
+            result.meta["age_ms"] = (time.time_ns() - int(item.recv_ns)) / 1e6
         if cloud_worker is not None:
             cloud_worker.submit(item.pair_id, result)
         cloud_points = None
@@ -152,6 +156,7 @@ def main(argv: Optional[list[str]] = None) -> int:
             "timings_ms": {k: round(v, 3) for k, v in result.timings_ms.items()},
             "coverage": float(result.fused.coverage),
             "cloud_points": cloud_points,
+            "age_ms": result.meta.get("age_ms"),
         }
         if result.motion is not None:
             record["motion"] = result.motion.to_dict()
@@ -177,12 +182,15 @@ def main(argv: Optional[list[str]] = None) -> int:
                              include_cloud=args.preview_cloud,
                              cloud_stride=cfg.pointcloud.stride,
                              cloud_voxel_m=cfg.pointcloud.voxel_size_m,
-                             cloud=cloud)
+                             cloud=cloud,
+                             raw_left=item.left, raw_right=item.right,
+                             show_raw=args.preview_raw)
             preview.update(view, {
                 "pair_id": item.pair_id,
                 "fps": fps_now,
                 "coverage_pct": float(result.fused.coverage) * 100.0,
                 "total_ms": float(result.timings_ms["total"]),
+                "age_ms": result.meta.get("age_ms"),
                 "objects": len(result.objects),
             })
         if args.save_every and frames % args.save_every == 0:
@@ -201,7 +209,7 @@ def main(argv: Optional[list[str]] = None) -> int:
         for item in feed:
             pool.submit(item)
             pending += 1
-            while pending >= max(2, workers * 2):
+            while pending >= max(2, workers):
                 handle(pool.get())
                 pending -= 1
         while pending:

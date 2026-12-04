@@ -87,7 +87,7 @@ python -m pc.receive.live
 .venv/bin/python -m pi.service
 ```
 
-浏览器打开 `http://<Mac_IP>:8080/`。预览的三格是：校正左图 + 检测框、深度伪彩、点云 XZ 俯视。想改端点、标定或预览端口时再传参数，正常启动不需要。
+浏览器打开 `http://<Mac_IP>:8080/`。预览显示 raw 左/右、校正左/右、深度、有效掩膜，以及底部整幅点云场景；页面没有标题和样式，只有图像和 snapshot/stats 两个链接。想改端点、标定或预览端口时再传参数，正常启动不需要。
 
 1640 全分辨率用于精细测量或远距，把 `--calib` 换成 `data/calib/stereo_calib.npz`，配置换成 `configs/pc.yaml`；端到端约 2.2 fps。
 

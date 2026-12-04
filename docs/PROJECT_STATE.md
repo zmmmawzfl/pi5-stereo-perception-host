@@ -63,11 +63,11 @@ Mac M2，离屏回放，pc640_live，每路独立管线：
 | 3 | 33.6 fps | 4.0 核 | 83 ms |
 | 4 | 35.0 fps | 4.5 核 | 105 ms |
 
-这就是 `live` 默认的 3 路 pipeline：3 路 + 2 个 OpenCV 线程、无预览 30.3 fps / p50 87 ms；带 10 Hz 三格预览 30.9 fps / p50 85 ms。4 路能到 35 fps，但 p50 约 109 ms。点云在独立 `CloudWorker` 线程，预览约 10 Hz。
+这就是 `live` 默认的 3 路 pipeline：3 路 + 2 个 OpenCV 线程、无预览 30.3 fps / p50 87 ms；旧三格预览 30.9 fps / p50 85 ms。现在默认的全画面预览（raw 左右 + 校正左右 + 深度 + 掩膜 + 整幅点云）在实机上约 20–21 fps、age 约 210–220 ms；这是显示全过程的代价。4 路能到 35 fps，但 p50 约 109 ms。
 
 ### 测试
 
-- Mac：**306 passed, 1 skipped, 167 subtests**
+- Mac：**307 passed, 1 skipped, 167 subtests**
 - Pi：**91 passed, 20 subtests**
 - 文档检查：**133 refs, 0 problems**
 

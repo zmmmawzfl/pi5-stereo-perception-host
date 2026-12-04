@@ -43,6 +43,13 @@ class CompositeTest(unittest.TestCase):
                         cloud_stride=1, cloud_voxel_m=0.005)
         self.assertEqual(img.shape, (24 + 28, 96, 3))
 
+    def test_raw_six_panel_layout(self):
+        res = fake_result()
+        res.rectified_right = np.zeros((24, 32, 3), np.uint8)
+        raw = np.zeros((24, 32, 3), np.uint8)
+        img = composite(res, calib=None, raw_left=raw, raw_right=raw, show_raw=True)
+        self.assertEqual(img.shape, (2 * 24 + 28, 3 * 32, 3))
+
     def test_scale_applies(self):
         img = composite(fake_result(), calib=None, scale=0.5)
         self.assertEqual(img.shape[0], (24 + 28) // 2)

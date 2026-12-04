@@ -44,7 +44,7 @@ python -m pc.receive.live
 .venv/bin/python -m pi.service
 ```
 
-打开 `http://127.0.0.1:8080/`，或从同网段用 `http://<Mac_IP>:8080/`。看三件事：有没有画面、覆盖是否合理、`summary.json` 的 fps 和 p50。30 fps 档在目标不多的场景是 30–31 fps、p50 85–87 ms；目标多时聚合成本会上升，先看 `objects.jsonl` 里的 `aggregate`。
+打开 `http://127.0.0.1:8080/`，或从同网段用 `http://<Mac_IP>:8080/`。页面就是一张处理结果图：raw 左/右、校正左/右、深度、有效掩膜和整幅点云；没有标题或样式。看画面、覆盖、页脚 age 和 `summary.json` 的 fps/p50。关闭全画面预览用 `--no-preview-raw`。
 
 `live` 默认监听 `0.0.0.0`；如果只想本机访问，启动时加 `--preview-host 127.0.0.1`，再从显示机建隧道：
 

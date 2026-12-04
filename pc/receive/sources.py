@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import queue
 import threading
+import time
 from dataclasses import dataclass
 from typing import Iterator, Optional
 
@@ -26,6 +27,7 @@ class PairFrame:
     skew_ns: int
     left: np.ndarray
     right: np.ndarray
+    recv_ns: int = 0
 
 
 class PairFeed:
@@ -122,7 +124,8 @@ class PairFeed:
 
     def _iter_replay(self) -> Iterator[PairFrame]:
         for i, (rec, left, right) in enumerate(PairReplay(self.replay_root)):
-            yield PairFrame(pair_id=rec.pair_id, skew_ns=rec.ts_diff_ns, left=left, right=right)
+            yield PairFrame(pair_id=rec.pair_id, skew_ns=rec.ts_diff_ns, left=left, right=right,
+                            recv_ns=time.time_ns())
             if self.max_pairs and i + 1 >= self.max_pairs:
                 break
 
@@ -135,6 +138,7 @@ class PairFeed:
                     skew_ns=rp.ts_diff_ns,
                     left=rp.left,
                     right=rp.right,
+                    recv_ns=time.time_ns(),
                 )
         finally:
             self._stats = src.stats

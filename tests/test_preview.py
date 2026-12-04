@@ -10,7 +10,7 @@ from types import SimpleNamespace
 
 import numpy as np
 
-from pc.receive.preview import PreviewServer, composite, depth_colormap
+from pc.receive.preview import PreviewServer, PreviewWorker, composite, depth_colormap
 
 
 def fake_result(frame_id=1, h=24, w=32):
@@ -112,3 +112,27 @@ class PreviewServerTest(unittest.TestCase):
         for i in range(5):
             self.srv.update(np.full((8, 8, 3), i, np.uint8), {"pair_id": i})
             time.sleep(0.01)
+
+
+class PreviewWorkerTest(unittest.TestCase):
+    def test_runs_outside_submit_thread_and_records_cost(self):
+        updates = []
+
+        class FakeServer:
+            def update(self, view, stats):
+                updates.append((view.copy(), dict(stats)))
+
+        worker = PreviewWorker(FakeServer(), queue_depth=1).start()
+        try:
+            worker.submit(result=fake_result(3), calib=None, scale=1.0,
+                          include_cloud=False,
+                          stats={"pair_id": 3, "fps": 12.0,
+                                 "coverage_pct": 50.0, "total_ms": 42.0})
+            deadline = time.time() + 2.0
+            while not updates and time.time() < deadline:
+                time.sleep(0.01)
+        finally:
+            worker.close()
+        self.assertTrue(updates)
+        self.assertEqual(updates[-1][1]["pair_id"], 3)
+        self.assertIn("preview_ms", updates[-1][1])

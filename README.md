@@ -33,7 +33,7 @@ Pi 端仓库是 [pi5-stereo-perception-edge](https://github.com/zmmmawzfl/pi5-st
 | 标定 | 1640 **RMS 0.542 px**；640 **RMS 0.204 px** | fpc_down，rotation 0 |
 | 低光 | 0.35 lux 墙，有效深度约 **10%** | 30 fps 图均值 2.7；15 fps 约 10.8 |
 
-默认档已经切到 30 fps：Pi 1640×1232@30 采集，Host 用 4 路 pipeline + 1 个点云线程。预览默认逐帧、合成图按 0.5 生成，浏览器再等比放大到窗口；实机全画面约 16–22 fps，相机采集仍是 30 fps。细节见 [动态实时档](docs/live_tuning.md)。
+默认档已经切到 30 fps：Pi 1640×1232@30 采集，Host 用 4 路 pipeline + 1 个点云线程。预览默认逐帧、合成图按 0.5 生成，浏览器再等比放大到窗口；实机全画面约 16–23 fps，相机采集仍是 30 fps；预览合成在独立线程，丢旧帧，不阻塞主循环。细节见 [动态实时档](docs/live_tuning.md)。
 
 ## 快速开始
 

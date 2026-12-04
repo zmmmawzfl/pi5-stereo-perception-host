@@ -13,8 +13,11 @@ from __future__ import annotations
 
 import json
 import math
+import queue
 import socket
+import sys
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Dict, Optional, Sequence
 
@@ -202,14 +205,21 @@ def _cloud_view(result: Any, calib: Any, w: int, h: int, *,
         return qx / np.maximum(qd, 1e-6), qy / np.maximum(qd, 1e-6)
 
     # 1 m 间隔的地面参考线（相机坐标 y=1 m，只作视觉参照）。
+    grid_labels = []
     for gz in (1.0, 2.0, 3.0, 4.0, 5.0):
         uu, vv = project(np.array([-1.5, 1.5]), np.array([1.0, 1.0]), np.array([gz, gz]))
         xx, yy = to_px(uu, vv)
         p1 = (int(xx[0]), int(yy[0]))
         p2 = (int(xx[1]), int(yy[1]))
-        cv2.line(canvas, p1, p2, (45, 45, 45), 1)
-        cv2.putText(canvas, f"{gz:.0f}m", (max(2, p2[0] - 26), max(12, p2[1] - 3)),
-                    cv2.FONT_HERSHEY_SIMPLEX, 0.35, (120, 120, 120), 1, cv2.LINE_AA)
+        cv2.line(canvas, p1, p2, (55, 55, 55), 1)
+        label = f"{gz:.0f} m"
+        (tw, th), _ = cv2.getTextSize(label, cv2.FONT_HERSHEY_SIMPLEX, 0.55, 1)
+        # 放在参考线中点附近，并夹在画面内；原来放右端点，线一长标签就出界了。
+        mx = (xx[0] + xx[1]) * 0.5
+        my = (yy[0] + yy[1]) * 0.5
+        lx = int(min(max(4, mx - tw * 0.5), w - tw - 6))
+        ly = int(min(max(th + 6, my + th * 0.5), h - 6))
+        grid_labels.append((label, lx, ly, tw, th))
 
     ux, vy = to_px(u, v)
     px = ux.astype(np.int32)
@@ -222,6 +232,12 @@ def _cloud_view(result: Any, calib: Any, w: int, h: int, *,
     kernel = np.ones((2, 2), np.uint8) if len(dep) < 30000 else np.ones((1, 1), np.uint8)
     if kernel.shape[0] > 1:
         canvas = cv2.dilate(canvas, kernel)
+    # 距离标签最后画：否则会被点云覆盖，只剩没点的那一条可见。
+    for label, lx, ly, tw, th in grid_labels:
+        cv2.rectangle(canvas, (lx - 3, ly - th - 4), (lx + tw + 3, ly + 4),
+                      (0, 0, 0), -1)
+        cv2.putText(canvas, label, (lx, ly), cv2.FONT_HERSHEY_SIMPLEX, 0.55,
+                    (245, 245, 245), 1, cv2.LINE_AA)
     cv2.rectangle(canvas, (0, 0), (w - 1, h - 1), (40, 40, 40), 1)
     # 标出实际点云视口：宽底栏里它可能只占中间一条，左右留黑，但点云本身不缩放变形。
     bx0 = max(0, int(w * 0.5 - span_u * scale * 0.5) - 2)
@@ -522,3 +538,97 @@ class PreviewServer:
                 pass  # 已断开
         httpd.shutdown()
         httpd.server_close()
+
+
+class PreviewWorker:
+    """把七格合成/编码放到独立线程，主循环只提交最新一帧。
+
+    预览是纯显示，慢一帧不能拖住 pipeline 的接收和结果消费。队列深度 1，
+    新帧进来时丢掉未开始渲染的旧帧；页面始终取最新，不补播。
+    """
+
+    def __init__(self, server: PreviewServer, queue_depth: int = 1) -> None:
+        self._server = server
+        self._queue: queue.Queue = queue.Queue(maxsize=max(1, int(queue_depth)))
+        self._thread: Optional[threading.Thread] = None
+        self._closed = False
+        self._dropped = 0
+        self._error: Optional[BaseException] = None
+
+    @property
+    def dropped(self) -> int:
+        return self._dropped
+
+    def start(self) -> "PreviewWorker":
+        if self._thread is None:
+            self._thread = threading.Thread(target=self._run, name="preview-worker", daemon=True)
+            self._thread.start()
+        return self
+
+    def submit(self, *, result: Any, calib: Any, scale: float = 1.0,
+               depth_range_m: Optional[Sequence[float]] = None,
+               include_cloud: bool = False, cloud_stride: int = 4,
+               cloud_voxel_m: float = 0.03, cloud: Any = None,
+               raw_left: Any = None, raw_right: Any = None,
+               show_raw: bool = False, stats: Optional[Dict[str, Any]] = None) -> None:
+        if self._closed:
+            return
+        job = (result, calib, float(scale), depth_range_m, bool(include_cloud),
+               int(cloud_stride), float(cloud_voxel_m), cloud,
+               raw_left, raw_right, bool(show_raw), dict(stats or {}))
+        try:
+            self._queue.put_nowait(job)
+        except queue.Full:
+            try:
+                self._queue.get_nowait()
+                self._dropped += 1
+            except queue.Empty:
+                pass
+            try:
+                self._queue.put_nowait(job)
+            except queue.Full:
+                self._dropped += 1
+
+    def close(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
+        try:
+            self._queue.put_nowait(None)
+        except queue.Full:
+            try:
+                self._queue.get_nowait()
+            except queue.Empty:
+                pass
+            try:
+                self._queue.put_nowait(None)
+            except queue.Full:
+                pass
+        if self._thread is not None:
+            self._thread.join(timeout=2.0)
+            self._thread = None
+
+    def _run(self) -> None:
+        while True:
+            job = self._queue.get()
+            if job is None:
+                return
+            (result, calib, scale, depth_range_m, include_cloud, cloud_stride,
+             cloud_voxel_m, cloud, raw_left, raw_right, show_raw, stats) = job
+            try:
+                t0 = time.perf_counter()
+                view = composite(
+                    result, calib, scale,
+                    depth_range_m=depth_range_m,
+                    include_cloud=include_cloud,
+                    cloud_stride=cloud_stride,
+                    cloud_voxel_m=cloud_voxel_m,
+                    cloud=cloud,
+                    raw_left=raw_left, raw_right=raw_right,
+                    show_raw=show_raw,
+                )
+                stats["preview_ms"] = round((time.perf_counter() - t0) * 1000.0, 2)
+                self._server.update(view, stats)
+            except BaseException as exc:  # 预览坏了不能把整条 live 停掉
+                self._error = exc
+                print(f"[preview] 合成失败: {exc}", file=sys.stderr, flush=True)

@@ -16,12 +16,13 @@ from pathlib import Path
 from typing import Optional
 
 import cv2
+import numpy as np
 
 from pc.calib.calibrate import CalibrationResult
 from pc.depth.pointcloud import cloud_from_result, write_ply
 from pc.pipeline import build_pipeline
 from pc.receive.pool import CloudWorker, PipelinePool, auto_workers
-from pc.receive.preview import PreviewServer, composite, validate_depth_range
+from pc.receive.preview import PreviewServer, PreviewWorker, validate_depth_range
 from pc.receive.sources import PairFeed
 from pc.validate.resources import ResourceMonitor
 from pc.validate.visualize import draw_objects, source_map
@@ -103,6 +104,7 @@ def main(argv: Optional[list[str]] = None) -> int:
             quality=args.preview_quality,
         ).start()
         print("[preview] 浏览器打开 {}（Ctrl-C 结束）".format(preview.url), flush=True)
+    preview_worker = PreviewWorker(preview).start() if preview is not None else None
 
     want_cloud = bool((preview_port and args.preview_cloud) or args.save_cloud_every)
     cloud_worker = None
@@ -167,35 +169,34 @@ def main(argv: Optional[list[str]] = None) -> int:
         timings.append(result.timings_ms["total"])
         frames += 1
         recent.append(time.time())
-        if preview is not None and (frames % max(args.preview_every, 1) == 0):
+        if preview_worker is not None and (frames % max(args.preview_every, 1) == 0):
             now = recent[-1]
             span = now - recent[0] if len(recent) > 1 else 0.0
             fps_now = (len(recent) - 1) / span if span > 1e-6 else 0.0
             cloud = None
             if cloud_worker is not None:
-                cloud = cloud_worker.get(item.pair_id, timeout_s=0.002)
-                if cloud is None:
-                    latest = cloud_worker.latest()
-                    cloud = latest[1] if latest is not None else None
-            t_comp = time.perf_counter()
-            view = composite(result, calib, args.preview_scale,
-                             depth_range_m=depth_range,
-                             include_cloud=args.preview_cloud,
-                             cloud_stride=cfg.pointcloud.stride,
-                             cloud_voxel_m=cfg.pointcloud.voxel_size_m,
-                             cloud=cloud,
-                             raw_left=item.left, raw_right=item.right,
-                             show_raw=args.preview_raw)
-            t_comp = time.perf_counter() - t_comp
-            preview.update(view, {
-                "pair_id": item.pair_id,
-                "fps": fps_now,
-                "coverage_pct": float(result.fused.coverage) * 100.0,
-                "total_ms": float(result.timings_ms["total"]),
-                "age_ms": result.meta.get("age_ms"),
-                "objects": len(result.objects),
-                "preview_ms": round(t_comp * 1000.0, 2),
-            })
+                latest = cloud_worker.latest()
+                cloud = latest[1] if latest is not None else None
+            if cloud is None:
+                cloud = (np.empty((0, 3), np.float32),
+                         np.empty((0, 3), np.uint8))
+            preview_worker.submit(
+                result=result, calib=calib, scale=args.preview_scale,
+                depth_range_m=depth_range,
+                include_cloud=args.preview_cloud,
+                cloud_stride=cfg.pointcloud.stride,
+                cloud_voxel_m=cfg.pointcloud.voxel_size_m,
+                cloud=cloud, raw_left=item.left, raw_right=item.right,
+                show_raw=args.preview_raw,
+                stats={
+                    "pair_id": item.pair_id,
+                    "fps": fps_now,
+                    "coverage_pct": float(result.fused.coverage) * 100.0,
+                    "total_ms": float(result.timings_ms["total"]),
+                    "age_ms": result.meta.get("age_ms"),
+                    "objects": len(result.objects),
+                },
+            )
         if args.save_every and frames % args.save_every == 0:
             cv2.imwrite(str(out / f"overlay_{frames:05d}.png"),
                         draw_objects(result.rectified_left, result.objects, calib))
@@ -225,6 +226,8 @@ def main(argv: Optional[list[str]] = None) -> int:
         if cloud_worker is not None:
             cloud_worker.close()
         objects_fh.close()
+        if preview_worker is not None:
+            preview_worker.close()
         if preview is not None:
             preview.close()
         if feed.stats is not None:
@@ -250,6 +253,10 @@ def main(argv: Optional[list[str]] = None) -> int:
         "cloud": {
             "workers": 1 if cloud_worker is not None else 0,
             "dropped": cloud_worker.dropped if cloud_worker is not None else 0,
+        },
+        "preview": {
+            "worker": 1 if preview_worker is not None else 0,
+            "dropped": preview_worker.dropped if preview_worker is not None else 0,
         },
         "resources": monitor.snapshot().as_dict(),
     }

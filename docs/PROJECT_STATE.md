@@ -38,6 +38,13 @@ fpc_down 支架，rotation 0，2026-12-03 采集：
 
 旧 v4 的 npz 只保留给旧录制回放，不要用于新采集。完整流程见 [标定](calibration_capture.md)。
 
+### 帧率口径
+
+- Pi 采集：**30 fps**，0 drop。
+- Host 离屏 pipeline：4 路约 **35 fps**。
+- Host 七格网页预览：约 **18–23 fps**，30k 点云时偏低。
+- ROS 2 发布：默认 **10 Hz**（`pointcloud.publish_rate_hz`），不是 30 Hz。
+
 ### 深度与点云
 
 同一批真实桌面录制、N=80、pc640_live：
@@ -63,11 +70,11 @@ Mac M2，离屏回放，pc640_live，每路独立管线：
 | 3 | 33.6 fps | 4.0 核 | 83 ms |
 | 4 | 35.0 fps | 4.5 核 | 105 ms |
 
-`live` 默认用 4 路 pipeline：4 路 + 1 个 OpenCV 线程、无预览约 35 fps / p50 约 109 ms；逐帧全画面预览（raw 左右 + 校正左右 + 深度 + 掩膜 + 整幅点云）实机约 16–22 fps、age 约 210–270 ms。预览合成先按 0.5 缩放、点云抽稀到 3 万点，浏览器再等比放大，既不让七格合成拖死主循环，也不改 PLY/ROS 的完整点云。
+`live` 默认用 4 路 pipeline：4 路 + 1 个 OpenCV 线程、无预览约 35 fps / p50 约 109 ms；逐帧全画面预览（raw 左右 + 校正左右 + 深度 + 掩膜 + 整幅点云）实机约 16–22 fps、age 约 210–270 ms。预览合成先按 0.5 缩放、点云抽稀到 3 万点，浏览器再等比放大；合成在 `PreviewWorker` 独立线程，主循环只丢最新帧，不阻塞 pipeline，也不改 PLY/ROS 的完整点云。
 
 ### 测试
 
-- Mac：**307 passed, 1 skipped, 167 subtests**
+- Mac：**308 passed, 1 skipped, 167 subtests**
 - Pi：**91 passed, 20 subtests**
 - 文档检查：**133 refs, 0 problems**
 

@@ -144,9 +144,9 @@ def _cloud_view(result: Any, calib: Any, w: int, h: int, *,
     if len(pts) == 0:
         return canvas
     # 5 mm 点云可能有几万到十几万点，而预览面板只有几百像素宽；
-    # 全量排序/绘制会拖慢主循环。预览抽稀到 1.5 万点即可，PLY 和 ROS 输出不受影响。
-    if len(pts) > 15000:
-        step = int(math.ceil(len(pts) / 15000.0))
+    # 全量排序/绘制会拖慢主循环。预览抽稀到 3 万点即可，PLY 和 ROS 输出不受影响。
+    if len(pts) > 30000:
+        step = int(math.ceil(len(pts) / 30000.0))
         pts, colors = pts[::step], colors[::step]
     x, y, z = pts[:, 0], pts[:, 1], pts[:, 2]
     ok = (np.isfinite(x) & np.isfinite(y) & np.isfinite(z)
@@ -154,8 +154,16 @@ def _cloud_view(result: Any, calib: Any, w: int, h: int, *,
     if not ok.any():
         return canvas
     x, y, z, colors = x[ok], y[ok], z[ok], colors[ok]
-    # 低光场景的 RGB 很暗；点云面板先提亮，否则轮廓全糊在黑色背景里。
-    colors = np.clip(colors.astype(np.int16) * 3 + 50, 0, 255).astype(np.uint8)
+    # 低光场景的 RGB 很暗，但直接乘 3 再加 50 会把颜色洗成灰白。
+    # 用同一个增益乘 BGR，再在 HSV 里补饱和度，亮度上来但色相还在。
+    cf = colors.astype(np.float32)
+    hi = float(np.percentile(cf, 95)) if cf.size else 0.0
+    gain = float(np.clip(220.0 / max(hi, 1.0), 1.0, 6.0))
+    cf = np.clip(cf * gain, 0, 255).astype(np.uint8).reshape(-1, 1, 3)
+    hsv = cv2.cvtColor(cf, cv2.COLOR_BGR2HSV)
+    hsv[..., 1] = np.clip(hsv[..., 1].astype(np.float32) * 1.5 + 12, 0, 255).astype(np.uint8)
+    hsv[..., 2] = np.clip(hsv[..., 2].astype(np.float32) * 1.15, 0, 255).astype(np.uint8)
+    colors = cv2.cvtColor(hsv, cv2.COLOR_HSV2BGR).reshape(-1, 3)
 
     # 不做 yaw：yaw 会让地面参考线和整幅点云倾斜；轻微俯视保留纵深。
     yaw, pitch = 0.0, np.radians(10.0)
@@ -176,6 +184,16 @@ def _cloud_view(result: Any, calib: Any, w: int, h: int, *,
     if vhi - vlo < 1e-6:
         vhi = vlo + 1.0
 
+    # 关键：u/v 用同一个像素比例，而不是各自铺满宽度/高度。
+    # 底部点云格是 3:1 的横条；分别归一化会把点云横向拉扁。
+    span_u = max(uhi - ulo, 1e-6)
+    span_v = max(vhi - vlo, 1e-6)
+    scale = min((w * 0.94) / span_u, (h * 0.88) / span_v)
+    cu, cv = (ulo + uhi) * 0.5, (vlo + vhi) * 0.5
+
+    def to_px(uu, vv):
+        return (np.asarray(uu) - cu) * scale + w * 0.5, (np.asarray(vv) - cv) * scale + h * 0.5
+
     def project(px, py, pz):
         qx = px * np.cos(yaw) + pz * np.sin(yaw)
         qz = -px * np.sin(yaw) + pz * np.cos(yaw)
@@ -186,14 +204,16 @@ def _cloud_view(result: Any, calib: Any, w: int, h: int, *,
     # 1 m 间隔的地面参考线（相机坐标 y=1 m，只作视觉参照）。
     for gz in (1.0, 2.0, 3.0, 4.0, 5.0):
         uu, vv = project(np.array([-1.5, 1.5]), np.array([1.0, 1.0]), np.array([gz, gz]))
-        p1 = (int((uu[0] - ulo) / (uhi - ulo) * (w - 1)), int((vv[0] - vlo) / (vhi - vlo) * (h - 1)))
-        p2 = (int((uu[1] - ulo) / (uhi - ulo) * (w - 1)), int((vv[1] - vlo) / (vhi - vlo) * (h - 1)))
+        xx, yy = to_px(uu, vv)
+        p1 = (int(xx[0]), int(yy[0]))
+        p2 = (int(xx[1]), int(yy[1]))
         cv2.line(canvas, p1, p2, (45, 45, 45), 1)
         cv2.putText(canvas, f"{gz:.0f}m", (max(2, p2[0] - 26), max(12, p2[1] - 3)),
                     cv2.FONT_HERSHEY_SIMPLEX, 0.35, (120, 120, 120), 1, cv2.LINE_AA)
 
-    px = ((u - ulo) / (uhi - ulo) * (w - 1)).astype(np.int32)
-    py = ((v - vlo) / (vhi - vlo) * (h - 1)).astype(np.int32)
+    ux, vy = to_px(u, v)
+    px = ux.astype(np.int32)
+    py = vy.astype(np.int32)
     ok = (px >= 0) & (px < w) & (py >= 0) & (py < h)
     if not ok.any():
         return canvas
@@ -203,6 +223,12 @@ def _cloud_view(result: Any, calib: Any, w: int, h: int, *,
     if kernel.shape[0] > 1:
         canvas = cv2.dilate(canvas, kernel)
     cv2.rectangle(canvas, (0, 0), (w - 1, h - 1), (40, 40, 40), 1)
+    # 标出实际点云视口：宽底栏里它可能只占中间一条，左右留黑，但点云本身不缩放变形。
+    bx0 = max(0, int(w * 0.5 - span_u * scale * 0.5) - 2)
+    bx1 = min(w - 1, int(w * 0.5 + span_u * scale * 0.5) + 2)
+    by0 = max(0, int(h * 0.5 - span_v * scale * 0.5) - 2)
+    by1 = min(h - 1, int(h * 0.5 + span_v * scale * 0.5) + 2)
+    cv2.rectangle(canvas, (bx0, by0), (bx1, by1), (55, 55, 55), 1)
     cv2.putText(canvas, f"cloud 3D | {int(ok.sum())} pts | z 0.2-6 m", (8, 20),
                 cv2.FONT_HERSHEY_SIMPLEX, 0.45, (230, 230, 230), 1, cv2.LINE_AA)
     return canvas

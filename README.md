@@ -40,7 +40,8 @@ SGBM 是**度量锚点**；学习型匹配器只是阶段三的可回退补全�
 flowchart LR
     subgraph Pi["Raspberry Pi 5 · Edge 仓库"]
         CAM[2× IMX219] --> SYNC[双实例采集 + P 环同步]
-        SYNC --> PUB[ZMQ PUB :5555<br/>SDP1 + pair_id + timestamps]
+        SYNC --> SCALE[1640→640<br/>INTER_AREA]
+        SCALE --> PUB[ZMQ PUB :5555<br/>SDP1 + pair_id + timestamps]
     end
 
     subgraph Host["macOS / PC · 本仓库"]
@@ -58,6 +59,17 @@ flowchart LR
 
     PUB -->|SDP1| SUB
 ```
+
+### 2.1 为什么 Pi 只采集/缩放，不先做矫正
+
+Pi 并不是“完全不处理像素”：ISP、曝光、1640→640 的 `INTER_AREA` 缩放和编码都在端侧完成。**矫正（rectify）留在 Host**，是刻意的分工，不是 Pi 做不到：
+
+- **标定会变**：矫正依赖 `K/D/R/P` 和 remap 表；这次刚换 `fpc_down` 并重标。放 Pi 上，每次重标都要同步 npz/maps 到端侧、重启采集；放 Host 则原始流不变，换标定、回放、A/B 都不用动 Pi。
+- **矫正不是瓶颈**：Pi 5 640 档 demo 里 `rectify` 中位约 **5 ms/对**，而 SGBM 约 **150 ms/对**、整条约 **266 ms**（3.75 fps）。把 5 ms 挪到端侧只省很小一块，却要占用采集、P 环同步和推流的 CPU，增加热降频/丢帧风险。
+- **保留后处理自由**：传原始/JPEG 双目流，Host 可以随时换标定、调 SGBM、做离线复算；传矫正图会把标定和插值结果焊死在端侧，黑边/插值也难回退。
+- **Host 才是算力与 ROS 所在**：SGBM、点云、检测、ROS 2/Foxglove 都在 Host；只下放矫正不会减少 Host 的深度处理，只会多一层端侧状态。
+
+如果以后目标是低带宽/低延迟的端侧产品，或换成 Jetson/NPU，可以把矫正甚至 SGBM 下放；当前 Pi 5 + Mac 的分工不划算。
 
 ## 3. 功能
 

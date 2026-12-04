@@ -85,4 +85,4 @@ PYTHONPATH=. python -m tools.skew_offline \
 python -m tools.transport_budget --width 640 --height 480 --fps 30
 ```
 
-当前 640 JPEG q90 约 48.7 KB/帧、97 KB/对，15 fps 约 11.7 Mbps；1640 JPEG 42–50 Mbps，1640 raw BGR 约 1.45 Gbps，超过千兆网可用带宽。raw 只用于离线 A/B。
+640 JPEG q90 约 24–49 KB/帧，30 fps 约 23–24 Mbps，15 fps 约 11.7 Mbps；1640 JPEG 42–50 Mbps，1640 raw BGR 约 1.45 Gbps，超过千兆网可用带宽。raw 只用于离线 A/B。

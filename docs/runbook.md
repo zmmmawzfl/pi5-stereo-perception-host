@@ -37,18 +37,14 @@ python3 -m tools.check_calib --root ../raspberry-pi/data/recordings/calib_board 
 先 Mac、后 Pi。Pi 的 PUB 不保留历史，反了会丢首帧。
 
 ```bash
-# Mac
-python -m pc.receive.live \
-  --endpoint tcp://10.42.0.1:5555 \
-  --calib data/calib/stereo_calib_640.npz \
-  --config configs/pc640_live.yaml \
-  --out runs/live --preview-port 8080 --preview-cloud --prefetch 2
+# Mac（默认 30 fps、3 路、10 Hz 预览）
+python -m pc.receive.live
 
-# Pi
-.venv/bin/python -m pi.service --config configs/pi_stream640_live.yaml --backend picamera2
+# Pi（默认 30 fps）
+.venv/bin/python -m pi.service
 ```
 
-打开 `http://127.0.0.1:8080/`。看三件事：有没有画面、覆盖是否合理、`summary.json` 的 fps 和 p50。
+打开 `http://127.0.0.1:8080/`。看三件事：有没有画面、覆盖是否合理、`summary.json` 的 fps 和 p50。30 fps 档正常是 30–31 fps、p50 85–87 ms；如果只有 15–19 fps，先看是不是只起了 1 路。
 
 从另一台机器看预览，在显示机建隧道：
 

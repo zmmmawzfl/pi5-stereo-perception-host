@@ -60,18 +60,14 @@ python -m pc.receive.live \
 先起 Mac 接收端，再起 Pi；ZMQ PUB 不保留历史。
 
 ```bash
-# Mac
-python -m pc.receive.live \
-  --endpoint tcp://10.42.0.1:5555 \
-  --calib data/calib/stereo_calib_640.npz \
-  --config configs/pc640_live.yaml \
-  --out runs/live --preview-port 8080 --preview-cloud --prefetch 2
+# Mac（默认 640×480 / 30 fps）
+python -m pc.receive.live
 
-# Pi（另一个仓库）
-.venv/bin/python -m pi.service --config configs/pi_stream640_live.yaml --backend picamera2
+# Pi（另一个仓库，默认 30 fps）
+.venv/bin/python -m pi.service
 ```
 
-浏览器打开 `http://<Mac_IP>:8080/`。`--prefetch 2` 让接收线程持续收包，处理慢时丢旧帧，不把网络队列越积越旧。
+浏览器打开 `http://<Mac_IP>:8080/`。默认已经用 3 路 pipeline、异步点云和 10 Hz 预览；要改端点、标定或输出目录时再传 `--endpoint`、`--calib`、`--out`。
 
 1640 全分辨率用于精细测量，配置换 `configs/pc.yaml`、标定换 `data/calib/stereo_calib.npz`；端到端约 2.2 fps。
 

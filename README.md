@@ -25,15 +25,15 @@ Pi 端仓库是 [pi5-stereo-perception-edge](https://github.com/zmmmawzfl/pi5-st
 
 | 项目 | 当前 | 说明 |
 |---|---|---|
-| 640 动态档 | **15 fps**，p50 **48–52 ms** | 默认交付档，线程采集 + 最近帧配对，0 drop |
+| 640 动态档 | **30 fps**，p50 **约 85 ms** | 3 路 pipeline 并行，Pi 30 fps 采集，0 drop |
 | 相机采集上限 | **40 fps**（全视场） | 30/40 fps 均已实测 0 drop；40 fps 曝光只有 25 ms |
-| Mac 单管线 | 约 **17–20 fps** | 单帧 48–52 ms，SGBM 自身约吃 2 核 |
-| 帧级并行（离屏） | 2/3/4 路 **28.7/33.6/35.0 fps** | 延迟 63/83/105 ms，尚未集成到 `live` |
+| Mac 单管线 | 约 **19 fps** | 单帧 48–52 ms，SGBM 自身约吃 2 核 |
+| 帧级并行 | 3 路约 **30–34 fps** | 2 路约 28.7；4 路 35 但 p50 约 108 ms |
 | 点云 | 默认 0.03 m；动态档 **5 mm，约 10k–13k 点/帧** | 不降采样回放约 80k；低光墙只有约 10% 有效深度 |
 | 标定 | 1640 **RMS 0.542 px**；640 **RMS 0.204 px** | fpc_down，rotation 0 |
 | 低光 | 0.35 lux 墙，有效深度约 **10%** | 30 fps 图均值 2.7；15 fps 约 10.8 |
 
-30/40 fps 只证明采集和推流；Mac 端到端还没跟上，所以默认仍是 15 fps。细节见 [动态实时档](docs/live_tuning.md)。
+默认档已经切到 30 fps：Pi 1640×1232@30 采集，Host 用 3 路 pipeline + 1 个点云线程。预览默认 10 Hz，处理仍是 30 fps。细节见 [动态实时档](docs/live_tuning.md)。
 
 ## 快速开始
 
@@ -80,18 +80,14 @@ python -m pc.receive.live \
 先起 Mac 接收端，再起 Pi；ZMQ PUB 不保留历史，反了会丢首帧。
 
 ```bash
-# Mac
-python -m pc.receive.live \
-  --endpoint tcp://10.42.0.1:5555 \
-  --calib data/calib/stereo_calib_640.npz \
-  --config configs/pc640_live.yaml \
-  --out runs/live --preview-port 8080 --preview-cloud --prefetch 2
+# Mac（默认就是 640×480 / 30 fps）
+python -m pc.receive.live
 
-# Pi（另一个仓库）
-.venv/bin/python -m pi.service --config configs/pi_stream640_live.yaml --backend picamera2
+# Pi（另一个仓库，默认同样是 30 fps）
+.venv/bin/python -m pi.service
 ```
 
-浏览器打开 `http://<Mac_IP>:8080/`。预览的三格是：校正左图 + 检测框、深度伪彩、点云 XZ 俯视。
+浏览器打开 `http://<Mac_IP>:8080/`。预览的三格是：校正左图 + 检测框、深度伪彩、点云 XZ 俯视。想改端点、标定或预览端口时再传参数，正常启动不需要。
 
 1640 全分辨率用于精细测量或远距，把 `--calib` 换成 `data/calib/stereo_calib.npz`，配置换成 `configs/pc.yaml`；端到端约 2.2 fps。
 
@@ -123,7 +119,7 @@ docs/         设计、安装、标定、实时档、ROS 2、运行手册
 - [项目状态](docs/PROJECT_STATE.md)：已测数字、未完成项、已知问题。
 - [安装与运行](docs/SETUP.md)：Linux / macOS / Pi 联调 / 常见错误。
 - [标定](docs/calibration_capture.md)：采集、体检、标定、640 缩放、验收。
-- [动态实时档](docs/live_tuning.md)：15/30/40 fps、时域滤波、点云密度、多核。
+- [动态实时档](docs/live_tuning.md)：30 fps 默认、3 路并行、时域滤波、点云线程。
 - [ROS 2 与 Foxglove](docs/ROS2.md)：发布、bridge、只读中继、Nav2 边界。
 - [接口与数据契约](docs/interfaces.md)：坐标、消息、JSON、PLY。
 - [运行手册](docs/runbook.md)：最短链路、排障、测量命令。
@@ -135,4 +131,4 @@ docs/         设计、安装、标定、实时档、ROS 2、运行手册
 - 640 档远处精度有限：4 m 处 1 px 视差约 10 cm。
 - 学习型匹配器和 YOLO 未在现役 Mac 上跑，默认检测器只是颜色连通域，不能当物体识别。
 - Nav2 / RTAB-Map 只有配置片段，没有运行期验收；TF 仍是光学系单位变换。
-- 30/40 fps 采集已验证，但单管线处理只有约 17–20 fps；多路并行仍是实验代码。
+- 30 fps 端到端靠 3 路并行，p50 约 85 ms；想回到 15 fps 低延迟，把配置换成 `configs/pc640.yaml`。

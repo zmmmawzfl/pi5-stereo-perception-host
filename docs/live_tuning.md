@@ -1,35 +1,33 @@
-# 动态实时档：帧率、同步与精度
+# 动态实时档：30 fps、并行和精度
 
-这页只讲 640×480 实时链路：为什么以前只有 9 fps，现在怎么到 15 fps，30/40 fps 卡在哪，以及开时域滤波和密点云后数字变成什么样。
+这页只讲 640×480 实时链路：默认怎么启动、30 fps 现在卡在哪、3 路 pipeline 和点云线程怎么分工，以及弱光下为什么点云还是稀。
 
-## 默认档
+## 默认启动
+
+正常不需要参数：
 
 ```bash
-# Mac
-python -m pc.receive.live \
-  --endpoint tcp://10.42.0.1:5555 \
-  --calib data/calib/stereo_calib_640.npz \
-  --config configs/pc640_live.yaml \
-  --out runs/live --preview-port 8080 --preview-cloud --prefetch 2
+# Mac（默认 640×480、30 fps、3 路 pipeline、10 Hz 预览）
+python -m pc.receive.live
 
-# Pi（另一个仓库）
-.venv/bin/python -m pi.service --config configs/pi_stream640_live.yaml --backend picamera2
+# Pi（另一个仓库，默认 30 fps）
+.venv/bin/python -m pi.service
 ```
 
-`pc640_live.yaml` 开了时域滤波、5 mm 点云和预览；`configs/pc640.yaml` 是更保守的基线，不开时域、0.03 m 体素。
+默认值是：`configs/pc640_live.yaml`、`data/calib/stereo_calib_640.npz`、`tcp://10.42.0.1:5555`、`runs/live`、预览 8080。要换端点、标定或输出目录时再传参数。
 
-## 旧版为什么只有 9 fps
+`pc640_live.yaml` 开了时域滤波、5 mm 点云和 30 fps；`configs/pc640.yaml` 是更保守的基线，不开时域、0.03 m 体素。Pi 的 `configs/pi_stream640_live.yaml` 同样是 30 fps；`configs/pi_stream640.yaml` 是 15 fps 基线。
+
+## 以前为什么只有 9 fps
 
 两个问题叠在一起：
 
-1. `shared/config.py` 的 `sync.max_frame_us` 默认 40 ms，而 15 fps 的标称周期是 66.7 ms；P 环输出被夹到 40 ms，采集后端又按 0.8–1.2× 夹到 53.3 ms，左右周期不一致。
-2. `picamera2_backend` 先左后右串行 `capture_array`，右目天然晚 20–50 ms；P 环只能改周期，不能改相位。30 ms 的配对门限于是丢掉约一半的帧。
+1. `shared/config.py` 的 `sync.max_frame_us` 默认 40 ms，而旧默认 15 fps 的周期是 66.7 ms。P 环输出被夹到 40 ms，采集后端又按 0.8–1.2× 夹，左右周期不一致。
+2. `picamera2_backend` 先左后右串行 `capture_array`，右目天然晚 20–50 ms。P 环只能改周期，不能改相位，30 ms 配对门限于是丢掉约一半的帧。
 
-旧实测：Pi 3401 对 / 375.1 s = 9.1 fps，Mac 处理 3232 帧 / 353.1 s = 9.15 fps，p50 46.87 ms、p95 64.35 ms。CPU 不高，因为大部分时间在等相机，不是在算。
+修复分两部分：`max_frame_us` 放到 120 ms；每台相机一个采集线程，各自保留最近 4 帧，主线程按 `SensorTimestamp` 选最近的一对，超过 `max_skew_ms` 就丢更旧的一侧。P 环只负责周期，配对负责相位。
 
-修复分两部分：`max_frame_us` 放到 120 ms，且每个相机一个采集线程、各自维护最近 4 帧；主线程按 `SensorTimestamp` 选最近的一对，超过 `max_skew_ms` 就丢更旧的一侧。这样 P 环只负责周期，配对负责相位。
-
-修复后 30 s 探针：451/451 对、15.0 fps、0 drop，skew 中位 -0.022 ms、max 6.9 ms。
+修复后 15 fps 探针是 451/451 对、0 drop，skew 中位 -0.022 ms、max 6.9 ms。现在 30 fps 探针是 601 对 / 20 s = 30.0 fps，0 drop，skew 中位 0.018 ms，周期 33332 µs。
 
 ## 15 / 30 / 40 fps
 
@@ -37,32 +35,42 @@ IMX219 的 1640×1232 全视场模式规格是 0.1–40 fps。实测：
 
 | 档位 | 采集结果 | Mac 单管线 | 说明 |
 |---|---:|---:|---|
-| 15 fps（默认） | 15.0 fps，0 drop | p50 47.6–51.8 ms，约 15 fps | 曝光 66 ms，低光更稳 |
-| 30 fps | 30.0 fps，0 drop，skew 0.019 ms | 约 17.1 fps | 曝光 33 ms，单帧 48–52 ms |
-| 40 fps | 40.0 fps，0 drop，skew -0.087 ms | 约 17–20 fps | 曝光 25 ms，画面明显变暗 |
+| 15 fps | 15.0 fps，0 drop | p50 47–52 ms，约 15 fps | 曝光 66 ms，低光更稳 |
+| **30 fps（默认）** | **30.0 fps，0 drop** | 约 17–19 fps | 曝光 33 ms，单帧 48–52 ms |
+| 40 fps | 40.0 fps，0 drop | 约 17–20 fps | 曝光 25 ms，画面明显变暗 |
 
-30/40 fps 的意义是给多核处理留余量，不是单管线能跑满。Pi 推 640 JPEG：15 fps 约 48.7 KB/帧，40 fps 约 32.2 KB/帧（曝光短、画面暗，JPEG 更小）。
+Pi 推 640 JPEG：15 fps 约 48.7 KB/帧，30 fps 约 24–33 KB/帧，40 fps 约 32.2 KB/帧。30/40 fps 的曝光更短，低光下 JPEG 反而更小，但噪声更大。
 
-`--prefetch 2` 只解决“接收线程被处理阻塞、网络队列变旧”的问题：后台线程持续收包解码，队列满时丢最旧帧。它不会提高单管线吞吐。
+单管线约 19 fps，所以 30 fps 必须靠帧级并行，不能继续加 OpenCV 线程。`cv2.setNumThreads` 从 1 到 2 单帧从 92 ms 降到 51 ms，4/8 基本没收益。
 
-## 多核
+## 3 路 pipeline
 
-Mac M2，离屏回放，`pc640_live`，每路独立管线：
+`pc/receive/pool.py` 里是 `PipelinePool`：每路一个独立 `StereoPipeline`、一个深度 1 的输入队列和一个专属线程，主线程 round-robin 投递，结果按完成顺序返回。每路状态（时域背景、运动背景）互不共享。
 
-| 并行 | 吞吐 | CPU | p50 |
-|---:|---:|---:|---:|
-| 1 | 19.4 fps | 2.1 核 | 51 ms |
-| 2 | 28.7 fps | 3.3 核 | 63 ms |
-| 3 | 33.6 fps | 4.0 核 | 83 ms |
-| 4 | 35.0 fps | 4.5 核 | 105 ms |
+`live.py` 默认按 fps 自动选路数：`>=35` 用 4 路，`>=25` 用 3 路，否则 1 路。30 fps 默认就是 3 路，每路 2 个 OpenCV 线程；4 路会把每路压到 1 个线程，避免超订。
 
-单管线已经接近 SGBM 自身的并行上限：`cv2.setNumThreads` 1→2 单帧从 92 ms 降到 51 ms，4/8 基本没收益。要跑 30 fps 端到端，得做帧级并行，不是继续加 OpenCV 线程。
+Mac M2、100 对离屏回放、`pc640_live`：
 
-并行也不是白拿：单帧延迟从 51 ms 涨到 63–105 ms，时域滤波的状态要按管线分开，输出还要按 `pair_id` 重排。这部分还没接进 `live`。
+| 配置 | 吞吐 | CPU | p50 |
+|---|---:|---:|---:|
+| 单管线 | 19.4 fps | 2.1 核 | 51 ms |
+| 3 路 + 2 线程，无预览 | 30.3 fps | 4.2 核 | 87 ms |
+| 3 路 + 2 线程，10 Hz 三格预览 | 30.9 fps | 4.7 核 | 85 ms |
+| 4 路 + 1 线程 | 35.4 fps | 4.5 核 | 109 ms |
 
-## 时域滤波
+3 路比单路多约 10 ms 排队延迟，4 路再多 20 ms 左右。30 fps 档选 3 路，是因为它刚好够 30 fps，延迟比 4 路低；如果机器更慢，优先降预览频率或关点云面板，不要盲目加到 4 路。
 
-`TemporalDisparityFilter` 在 SGBM 之后、检测/点云之前做 IIR：当前帧有效就用 `alpha*current + (1-alpha)*previous`，当前帧无效时短暂保持上一帧，视差跳变超过 `jump_reset_px` 就重置。默认 `alpha=0.5`、`warmup_frames=3`、`jump_reset_px=1.5`、`hold_frames=1`。
+时域滤波的状态现在按 pipeline 分开，`max_gap` 会自动放到 workers 大小（3 路就是 3），这样每路隔 3 帧仍能接上，不会每帧都重置。代价是快速运动时拖影更明显；需要低延迟就把 `temporal.enabled` 关掉。
+
+## 点云线程
+
+5 mm 点云在 Mac 上单帧约 16–20 ms，塞进每个 pipeline 会把 30 fps 吃掉。现在 `CloudWorker` 是一个独立线程、深度 2 的队列，只处理最新一帧；预览按 `--preview-every 3`（约 10 Hz）取最近结果，不会为每一帧都生成点云。
+
+`pc640_live.yaml` 的 5 mm、stride 1 在低光墙约 10.5k–13.5k 点/帧；`pc640.yaml` 的 0.03 m 约 600–900 点。不降采样回放约 80k 点/帧。点云少通常不是体素设大了，而是有效深度少：0.35 lux 的墙只有约 10% 像素有效。
+
+## 时域滤波与精度
+
+`TemporalDisparityFilter` 在 SGBM 之后做 IIR：当前帧有效就用 `alpha*current + (1-alpha)*previous`，当前帧无效时短暂保持上一帧，视差跳变超过 `jump_reset_px` 就重置。默认 `alpha=0.5`、`warmup_frames=3`、`jump_reset_px=1.5`、`hold_frames=1`。
 
 同一批 100 对真实桌面录制、N=80：
 
@@ -73,17 +81,17 @@ Mac M2，离屏回放，`pc640_live`，每路独立管线：
 | median 3×3 | 22.87% | 1.537 mm | 45.91 ms | 638 |
 | median + temporal | 27.28% | 0.470 mm | 49.87 ms | 741 |
 
-时域滤波把覆盖提高约 4.5 个百分点、抖动降到约 1/3，代价约 4.8 ms；中值滤波单独没有明显收益。它补的是随机空洞，补不了整片弱纹理。
+覆盖提高约 4.5 个百分点、抖动降到约 1/3，代价约 4.8 ms；中值滤波单独没有明显收益。它补随机空洞，补不了整片弱纹理。
 
-## 点云密度
+## 弱光和精度
 
-`pc640_live.yaml` 用 5 mm 体素、stride 1，低光墙约 10.5k–13.5k 点/帧；`pc640.yaml` 是 0.03 m，约 600–900 点。不降采样回放约 80k 点/帧，p50 约 51.9 ms。
+相机对白墙、环境光只有 0.35 lux 时，30 fps 的曝光被压到 33 ms 左右，校正左图均值只有 2.7，有效深度约 10%。15 fps 能到均值约 10.8，覆盖也更高。这是曝光预算的硬限制，不是 SGBM 参数问题。
 
-点云少通常不是体素设大了，而是有效深度少：0.35 lux 的墙只有约 10% 像素有效。先补光，再谈密度。
+优先顺序：补光 > 降到 15 fps > 加曝光 > 调 SGBM。点云再密也只是少量有效像素的投影。
 
 ## 预览
 
-`--preview-port 8080` 起 MJPEG，默认只监听回环；`--preview-cloud` 加第三格 XZ 俯视点云。预览的体素和 stride 跟 `pointcloud` 配置一致，不再额外固定 0.03 m。
+默认 `--preview-port 8080`，MJPEG 只监听回环；三格是校正左图 + 检测框、深度伪彩、点云 XZ 俯视。点云面板复用 `pointcloud` 的体素和 stride，不再固定 0.03 m。
 
 从另一台机器看要建 SSH 隧道，不要把 8080 暴露到局域网：
 
@@ -91,9 +99,13 @@ Mac M2，离屏回放，`pc640_live`，每路独立管线：
 ssh -N -L 127.0.0.1:8080:127.0.0.1:8080 mac@10.42.0.190
 ```
 
-## 现在的限制
+## 散热
 
-- 30/40 fps 只有采集和推流；Mac 单管线约 17–20 fps，端到端 30 fps 还没做。
-- 40 fps 曝光 25 ms，低光下噪声和暗部会明显变差；默认仍用 15 fps。
-- 时域滤波会拖影：快速运动时要么关掉，要么用 `jump_reset_px` 更小、`alpha` 更大。
-- 低光、弱纹理的覆盖问题不是调 SGBM 能解决的；补光或延长曝光更直接。
+Pi 5 是 3.0 GHz 超频 + 双相机，20 s 30 fps 探针时温度 65.3°C、风扇 PWM 125，`throttled=0x0`。已在 `/boot/firmware/config.txt` 加风扇曲线（45°C→80、55°C→140、65°C→200、75°C→255，各带回差），重启后生效。主动散热是为了避免长时间 30 fps 掉到降频档，不是让芯片跑得更快。
+
+## 还没解决
+
+- 30 fps 端到端只在离屏回放和 Pi 采集上确认；Mac 相机实时联调在最后一次网络断开后没重跑。
+- 4 路能到 35 fps，但 p50 约 109 ms；要低延迟就 3 路，要高吞吐再考虑 4 路。
+- 时域滤波在 3 路下是隔 3 帧的 IIR，快速运动会有拖影。
+- 弱光、白墙的覆盖问题不是调 SGBM 能解决的。

@@ -1,14 +1,12 @@
-# 640 动态实时档（2026-12-04）：默认参数 + 时域视差滤波。
-# 100 对真实桌面回放 A/B：覆盖率 22.78% -> 27.24%，相邻帧深度中位差
-# 1.54 mm -> 0.47 mm，单帧 +4.8 ms；median 单独几乎不变，所以不再叠加。
-# 用法：
-#   python -m pc.receive.live --endpoint tcp://10.42.0.1:5555 \
-#     --calib data/calib/stereo_calib_640.npz --config configs/pc640_live.yaml \
-#     --out runs/live --preview-port 8080 --preview-cloud
+# 640 动态实时档（默认）：30 fps 采集 + 3 路 pipeline 并行。
+# 100 对真实桌面回放 A/B：时域滤波覆盖率 22.78% -> 27.24%，
+# 相邻帧深度中位差 1.54 mm -> 0.47 mm；30 fps 下预览默认 10 Hz。
+# 用法（无参数也能跑）：
+#   python -m pc.receive.live
 camera:
   width: 640
   height: 480
-  fps: 15
+  fps: 30
 
 calib:
   calib_path: data/calib/stereo_calib_640.npz
@@ -23,6 +21,7 @@ temporal:
   enabled: true
   alpha: 0.5              # 新帧权重；越小越稳、拖影越大
   warmup_frames: 3
+  max_gap: 3              # 3 路并行时每个 worker 看到隔 3 帧，别被当成断流
   jump_reset_px: 1.5      # 视差跳变 >1.5 px 直接采用新值，抑制运动拖影
   hold_frames: 1          # 当前帧无效时补 1 帧，减少点云空洞
 

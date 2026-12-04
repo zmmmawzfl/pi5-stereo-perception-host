@@ -370,6 +370,23 @@ python3 -m pc.calib.cli calibrate --replay-root ../raspberry-pi/data/recordings/
   但不代表精度更高；真实误差看 0.745 m 处的 +1.7%（约 13 mm）和极线残差。
 - 深度精度仍是 640 档的短板：远处 4 m 时 1 px 视差 ≈ 10 cm；需要毫米级就近距/全分辨率。
 
+### 5.5 fpc_down 重标（2026-12-03 采集，当前）
+
+新支架 `fpc_down` 用 rotation 0 采集 20 对（Pi 侧 `raspberry-pi/data/recordings/calib_board_fpc_20261203`）。第 0、1 帧锐度只有 23/22（正常约 100），先剔除；选 18 对后第 3 对未检出，实际 17 对参与。
+
+| 项 | 1640（`stereo_calib.npz`） | 同批缩 640（`stereo_calib_640.npz`） |
+|---|---|---|
+| image_size | (1232, 1640) | (480, 640) |
+| rotation_deg | 0 | 0 |
+| 实际参与 / 选中 | 17 / 18（第 3 对未检出） | 17 / 18 |
+| RMS stereo | **0.542 px** | **0.204 px** |
+| baseline | **80.090 mm** | **79.993 mm** |
+| f（P1） | **1215.26 px** | **473.04 px** |
+| 校正后极线残差中位 | 0.188 px | 0.071 px |
+
+- 20 对全量首标 RMS 1.457 px（糊片和小棋盘拖累），不采用；剔到 14 对可到 0.492 px，但丢掉左/下覆盖，也不采用。18 对方案保留 17 个有效视角，是精度与覆盖的折中。
+- 旧 v4 的 1640/640 npz 已备份为 `stereo_calib_v4_1640.npz.bak` / `stereo_calib_v4_640.npz.bak`；回放旧 v4 录制时才用，不要用于新采集。
+
 ## 6. 失败对照表
 
 | 现象 | 先查什么 |

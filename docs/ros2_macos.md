@@ -57,6 +57,8 @@ python -c "import cv2, zmq; print(cv2.__version__, hasattr(cv2,'ximgproc'), zmq.
 
 Mac 现役 checkout 使用以下命令；录制目录若不在示例位置，请指定自己的 v4 640 原始录制。先执行第 3 节；不要混用视觉 venv 或重算标定。
 
+> **注意**：当前仓库的 `data/calib/stereo_calib_640.npz` 已是 fpc_down（rotation 0）。下面命令示例针对仍自带旧标定的 `640-bgr-20261129` release checkout；若要在当前仓库回放这段旧 v4 录制，把 `--calib` 改指 `data/calib/stereo_calib_v4_640.npz.bak`，不能拿新标定跑旧录制。
+
 ```bash
 cd ~/stereo/releases/640-bgr-20261129/macos-pc  # 现役 Mac；其他机器进自己的 host 仓库
 python -m pc.ros2.pointcloud_node \
@@ -65,7 +67,7 @@ python -m pc.ros2.pointcloud_node \
     --cloud-colors packed-rgb --publish-hz 10 --preview-port 8080 --idle-timeout 60
 ```
 
-回放期间在 Mac 打开 `http://127.0.0.1:8080/`。默认逐帧自适应色标；要对比相同米数的颜色，可追加 `--preview-depth-range .5 4`，不改变深度数据。只要 ROS 可省略 `--preview-port`。有真实 Pi 流时用 `--endpoint tcp://10.42.0.1:5555` 代替 `--replay-root`。旧 v4 640 输入宽×高 640×480；节点读标定的 `rotation_deg=90` 自动转正，不要手工二次旋转。当前 `fpc_down` 新件用 rotation 0，这份 npz 只能回放旧 v4。
+回放期间在 Mac 打开 `http://127.0.0.1:8080/`。默认逐帧自适应色标；要对比相同米数的颜色，可追加 `--preview-depth-range .5 4`，不改变深度数据。只要 ROS 可省略 `--preview-port`。有真实 Pi 流时用 `--endpoint tcp://10.42.0.1:5555` 代替 `--replay-root`。旧 v4 640 输入宽×高 640×480；v4 备份 npz 的 `rotation_deg=90` 会自动转正，不要手工二次旋转。当前 fpc_down 标定为 rotation 0，不能用于这段旧 v4 录制。
 
 **历史订阅参考**（640 档，默认 CycloneDDS；v4 校正图宽×高为 480×640）：
 

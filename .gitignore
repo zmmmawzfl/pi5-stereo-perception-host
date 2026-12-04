@@ -5,6 +5,7 @@ __pycache__/
 runs/
 data/recordings/
 data/calib/*.npz
+data/calib/*.bak
 models/
 *.engine
 *.onnx

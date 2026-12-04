@@ -9,11 +9,11 @@ ZMQ/回放 → 校正 → SGBM（现役 640 自动取 80 视差） → 融合 �
 
 <a name="mac-start"></a>
 
-## 1. Mac：启动 640 发布节点与 bridge（旧 v4 标定，仅回放）
+## 1. Mac：启动 640 发布节点与 bridge
 
-> **2026-12-02 换件后**：`stereo_calib_640.npz` 是旧 v4 + rotation 90，只适用于旧 v4 录制回放；当前 `fpc_down` 实机必须用 rotation 0 重标，不能拿这份 npz 跑新采集。
+> **2026-12-03 重标后**：当前 `stereo_calib_640.npz` 是 `fpc_down` + rotation 0（RMS 0.204 px / B 79.993 mm），可用于新采集；旧 v4 备份为 `stereo_calib_v4_640.npz.bak`，只用于旧 v4 录制回放。
 
-现役 Mac 使用原生 ROS 2 Humble，不需要 Docker。前提：Pi 在 `tcp://10.42.0.1:5555` 推送 640×480 双目流。使用现有 v4 标定 `data/calib/stereo_calib_640.npz`：管线按其 `rotation_deg=90` 转正，得到 480×640（宽×高）校正图。不要再转一次，也不要换成合成、1640 或其他支架的标定（此 npz 仅旧 v4 回放）。
+现役 Mac 使用原生 ROS 2 Humble，不需要 Docker。前提：Pi 在 `tcp://10.42.0.1:5555` 推送 640×480 双目流。使用当前 fpc_down 标定 `data/calib/stereo_calib_640.npz`：`rotation_deg=0`，输入 640×480 直接校正，不要再手动旋转。只有回放旧 v4 录制时才用备份 `stereo_calib_v4_640.npz.bak`（rotation 90）。
 
 **Mac 终端 A、B 各执行一次**（Bash；两窗口使用同一 ROS 环境和 `ROS_DOMAIN_ID`）：
 

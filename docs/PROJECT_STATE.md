@@ -2,6 +2,8 @@
 
 > **2026-12-02 硬件状态**：已换 `fpc_down` 新件；下方 v4 标定与 640 演示都是历史数据（`rotation_deg=90`）。新采集必须用 rotation 0 重标，旧 npz 不能直接用于新件。
 >
+> **2026-12-03 采集，已重标**：fpc_down 1640 **RMS 0.542 px / B 80.090 mm / f 1215.3**（选 18 对、实际 17 对；剔除 2 张糊片，1 对未检出）；同批 640 **RMS 0.204 px / B 79.993 mm / f 473.0**；`rotation_deg=0`。旧 v4 npz 已备份为 `stereo_calib_v4_1640.npz.bak` / `stereo_calib_v4_640.npz.bak`。
+>
 > **旧 v4 640 演示入口（历史）**：Mac `~/stereo/releases/640-bgr-20261129/macos-pc`；使用原有 640 标定（`rotation_deg=90`，不替换或再旋转）。要看原色点云请按[Mac 启动步骤](ros2_foxglove.md#mac-start)与[显示机连接步骤](ros2_foxglove.md#viewer-connect)。[release03 实机结果](ros2_foxglove.md#release03-result)记录了有线 Mac M2 发布、Pi Chrome 原生 Studio 显示；不要将历史 8765 握手当作渲染证明。
 >
 > **历史快照（2026-11-28）**：权威交接是 [`docs/HANDOFF.md`](../../docs/HANDOFF.md)，逐次实测是
@@ -717,20 +719,20 @@ Nav2 obstacle layer 见 `ros2/config/nav2_obstacle.yaml`；完整说明见 `docs
 
 ---
 
-## 10. 未验证 / 已知风险（2026-11-28 更新）
+## 10. 未验证 / 已知风险（2026-12-04 更新）
 
 | 风险/缺口 | 现状 | 影响 | 下一步 |
 |---|---|---|---|
 | 旧 v4 传感器滚转 90°（历史） | 旧标定/回放靠 `--rotate 90`；v4 三件已删 | 旧命令直接套到新件 → 画面转回竖的、校正失效 | fpc_down 已装，新采集用 rotation 0；旧数据只回放 |
-| 新件已装但未重标 | `fpc_down` 几何核验通过并已装机；旧 v4 npz 仍指向 rotation 90 | 用旧 npz 跑新件 → 基线/校正错误 | 先 `rig_check` 判 `baseline_along_x`，再不带 `--rotate` 重标 640/1640 |
+| 新件已重标 | `fpc_down` 于 2026-12-03 采集、2026-12-04 标定：1640 RMS 0.542 px / B 80.090 mm；640 RMS 0.204 px / B 79.993 mm；rotation 0 | 旧 v4 npz 只适用于旧录制，不能跑新件 | 新采集用 `stereo_calib_640.npz` 或 `stereo_calib.npz`；旧 v4 录制才用 `*.v4_*.npz.bak` |
 | 运动场景 / 帧同步 | 1640×1232 下 P 环不收敛（skew 中位约 −25 ms）；640 档静态可用 | 动态物体左右不同时刻 → 深度错 | 用运动纹理板跑 `tools/motion_speed.py`（手推+视频反算速度）量化速度边界，`tools/motion_jitter.py` 看深度抖动；必要时降低曝光时间或改用硬件触发 |
-| 640 档远处精度 | 640 焦距约 483 px，1 px 视差 ≈ 10 cm | 2 m 外深度粒度粗 | 精细测量切回 1640 档（`stereo_calib.npz`） |
+| 640 档远处精度 | 640 焦距 473.0 px，1 px 视差 ≈ 10 cm | 2 m 外深度粒度粗 | 精细测量切回 1640 档（`stereo_calib.npz`） |
 | 检测器 | `detect.backend: color` 占位；Mac 没装 ultralytics | 框/类别不可信 | 装 ultralytics 用真实数据评估；同时看 YOLO 对物体 3D 的影响 |
 | RTAB-Map / Nav2 | 当时未跑（当时只测过 bridge 握手） | 建图/导航未验证 | 按需另装与评估，不从点云显示推断导航可用 |
 | 学习型匹配器 | ONNX 已下载，适配未对齐、Mac 无 onnxruntime | 无法判断是否值得保留 | 先核对输入/归一化/输出，再按 `docs/stage3.md` 三项验收 |
 | TSDF | 缺位姿来源 | 不能作为主线 | 先确定转台/机械臂位姿，再离线试 |
 | Pi CPU/散热 | 640 档 13–15 fps 时正常（`throttled 0x0`）；1640 SGBM 约 1.7 s/帧 | 全分辨率不能实时 | 实时主线用 640；1640 只做精细测量 |
-| 标定只覆盖静态 | 20 对、RMS 0.634/0.241 px；温度漂移未测 | 长时间运行可能漂 | 隔一段时间复跑 `rig_check`（反推基线）做漂移监控 |
+| 标定只覆盖静态 | fpc_down 选 18 对、实际 17 对；RMS 0.542/0.204 px；温度漂移未测 | 长时间运行可能漂 | 隔一段时间复跑 `rig_check`（反推基线）做漂移监控 |
 
 ---
 

@@ -5,7 +5,7 @@ camera:
   fps: 30
 
 calib:
-  calib_path: data/calib/stereo_calib.npz
+  calib_path: data/calib/stereo_calib_640.npz
 
 sgbm:
   num_disparities: 96

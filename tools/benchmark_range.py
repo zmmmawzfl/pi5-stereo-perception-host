@@ -176,10 +176,12 @@ def synthetic_calib(c):
 
 
 def rig_check(c):
-    if not (c.image_size == (480,640) and c.rotation_deg == 90 and
+    # Rotation 0/180 keep the raw landscape 640x480; 90/270 swap to portrait.
+    expected = (640,480) if c.rotation_deg in (0,180) else (480,640)
+    if not (c.rotation_deg in (0,90,180,270) and c.image_size == expected and
             np.allclose(c.P1[:,:3], c.P2[:,:3]) and abs(c.P2[1,3]) < 1e-6 and
             np.isclose(-c.P2[0,3], c.focal_px*c.baseline_m)):
-        raise ValueError('Expected the v4 horizontal rectified model with raw 640x480, rotation 90°, '
+        raise ValueError('Expected a horizontal rectified model with raw 640x480, rotation 0/90/180/270, '
                          'equal rectified intrinsics, P2[0,3] = -P1.fx * |T|.')
 
 

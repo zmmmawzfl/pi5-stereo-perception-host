@@ -30,7 +30,7 @@ calib:
   square_mm: 30.0          # 实测值，不要用标称值
   min_views: 10
   clahe: false
-  calib_path: data/calib/stereo_calib.npz
+  calib_path: data/calib/stereo_calib_640.npz
 
 sgbm:
   min_disparity: 0

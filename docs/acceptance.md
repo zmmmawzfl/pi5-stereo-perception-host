@@ -68,6 +68,6 @@
 5. YOLO 真实检测（Mac 未装 ultralytics，当前 `detect.backend=color` 只验链路）；
 6. RTAB-Map / Nav2 / rviz2（Mac 上只有 Foxglove）；
 7. TSDF 的位姿来源确认与网格质量评估；
-8. `fpc_down` 新件已装（2026-12-02），待用 rotation 0 重标 1640+640（不要 `--rotate 90`）；旧 v4 数据只回放。
+8. `fpc_down` 新件已装（2026-12-02），已于 2026-12-03 用 rotation 0 重标 1640+640（1640 RMS 0.542 px / B 80.090 mm；640 RMS 0.204 px / B 79.993 mm）；旧 v4 数据只回放。
 
 **没有这些数据之前，任何“已达验收”的结论都不成立。**

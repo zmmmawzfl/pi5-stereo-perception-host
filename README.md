@@ -80,7 +80,7 @@ flowchart LR
 | 真实双目链路（Mac） | ✅ | Mac M2（10.42.0.190）：640 档连续 150 对 **15.20 对/s**、在线处理项中位 **43.49 ms**（2026-11-29） |
 | macOS 原生基础链路 | ✅ | 同上；1640 全分辨率约 2.2 fps（每对 318–344 ms） |
 | Linux/NVIDIA 目标机 | ❌ 未测 | 不能在 Pi 5 上代替目标 PC 帧率 |
-| 真实双目标定 | ✅ | 旧 v4 支架 + `--rotate 90`（2026-12-02 已换 fpc_down，新标定待做）：1640 **RMS 0.634 px / B 80.196 mm**；640 **0.241 px / 80.195 mm** |
+| 真实双目标定 | ✅ | fpc_down 新支架（2026-12-03 采集，rotation 0）：1640 **RMS 0.542 px / B 80.090 mm / f 1215.3**（选 18 对、实际 17 对；剔除 2 张糊片，1 对未检出）；640 **RMS 0.204 px / B 79.993 mm / f 473.0**；旧 v4 数据仅历史 |
 | YOLO 检测 | ⚠️ | 权重不随仓库分发；Mac 未装 ultralytics，当前 `detect.backend=color`（只验链路） |
 | 学习型匹配器 | ⚠️ | 仅适配器/ONNX 预下载，未实测；Mac 没有 onnxruntime |
 | ROS 2 / Foxglove 3D | ✅ | 旧 v4 实景 → Mac robostack → 自托管 Studio 1.87 已绘制真实彩色点云。固定输入计至 ROS 消息就绪 **115.68→49.86 ms/对**（非采集 FPS）；见[同帧对照](docs/runbook.md)及[连接步骤](docs/ros2_macos.md) |
@@ -107,12 +107,14 @@ flowchart LR
 | Mac 短序列 demo | **20.27 fps** | M2，3 帧，非目标 PC |
 | 处理耗时（x86 Pentium G4560，2026-11-15 历史） | SGBM **173.7 ms** / 总 **359.8 ms** / **2.78 fps** | 8 帧合成 demo，纯 CPU；该机器 2026-11-28 已移除 |
 
-真实相机（2026-11-27/28，旧 v4 支架 80 mm，Mac M2 处理）：
+真实相机（旧 v4 2026-11-27/28；fpc_down 2026-12-03 重标，Mac M2 处理）：
 
 | 指标 | 结果 | 条件 |
 |---|---|---|
-| 标定（1640，20 对） | RMS **0.634 px**、B **80.196 mm**、f 1230.9 px、极线 **0.50 px** | 旧 v4 `--rotate 90` |
-| 标定（同批缩 640） | RMS **0.241 px**、B **80.195 mm**、f 482.8 px、极线 **0.194 px** | `stereo_calib_640.npz` |
+| 标定（fpc_down 1640） | RMS **0.542 px**、B **80.090 mm**、f 1215.3 px | rotation 0；选 18 对、实际 17 对（剔除 2 张糊片，1 对未检出） |
+| 标定（fpc_down 同批缩 640） | RMS **0.204 px**、B **79.993 mm**、f 473.0 px | `stereo_calib_640.npz` |
+| 标定（旧 v4 1640，20 对） | RMS **0.634 px**、B **80.196 mm**、f 1230.9 px、极线 **0.50 px** | 旧 v4 `--rotate 90` |
+| 标定（旧 v4 同批缩 640） | RMS **0.241 px**、B **80.195 mm**、f 482.8 px、极线 **0.194 px** | 旧 v4 `--rotate 90` |
 | 640 实时档（端到端） | **13–15 fps**、单对 **57 ms**、覆盖 **32%**、≈2900 点、4 物体 | Pi 1640 采集 → 推流缩 640 |
 | 已知距离（打印机 0.745 m） | 0.752–0.762 m（**+1%**） | 近簇中位 |
 | 浏览器预览 | **15.05 fps / 31.7% / 48 ms / 7 物体** | `--preview-port 8080` |
@@ -147,7 +149,7 @@ make docker-cpu
 docker run --rm --network host \
   -v "$PWD/data:/data:ro" -v "$PWD/runs:/out" \
   stereo-depth-cpu:latest \
-  --endpoint tcp://10.42.0.1:5555 --calib /data/calib/stereo_calib.npz --out /out/live
+  --endpoint tcp://10.42.0.1:5555 --calib /data/calib/stereo_calib_640.npz --out /out/live
 ```
 
 镜像只含 numpy / PyYAML / pyzmq / opencv-contrib-headless，跑的是同一条 `pc.receive.live` 链路
@@ -261,7 +263,7 @@ python -m pc.ros2.pointcloud_node \
 
 - 左目为参考相机，右目 +B；
 - `d = uL - uR > 0`，`Z = f·B/d`；
-- 标定文件包含 `K1,D1,K2,D2,R,T,E,F,Q,R1,R2,P1,P2,image_size,rms`，以及 `rotation_deg`（输入帧要先转的角度；旧 v4 支架为 90，fpc_down 重标时用 0，现有 npz 仍旧 v4、只回放，不要再 `--rotate`；管线与 `check_calib` 自动读）；
+- 标定文件包含 `K1,D1,K2,D2,R,T,E,F,Q,R1,R2,P1,P2,image_size,rms`，以及 `rotation_deg`（输入帧要先转的角度；旧 v4 为 90，fpc_down 新标定为 0；当前 `data/calib/*.npz` 已替换为 fpc_down，旧 v4 备份为 `*.v4_*.npz.bak`，不要再给新采集加 `--rotate`；管线与 `check_calib` 自动读）；
 - 详细字段见 [docs/interfaces.md](docs/interfaces.md)。
 
 ## 8. 目录

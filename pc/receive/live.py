@@ -52,6 +52,8 @@ def main(argv: Optional[list[str]] = None) -> int:
     ap.add_argument("--preview-depth-range", type=float, nargs=2, metavar=("MIN", "MAX"),
                     help="固定预览色标范围（米，0 < MIN < MAX）；默认逐帧 2–98 分位，不影响测距")
     ap.add_argument("--preview-quality", type=int, default=80)
+    ap.add_argument("--preview-cloud", action="store_true",
+                    help="预览第三格显示点云 XZ 俯视图（算力足够时再用）")
     ap.add_argument("--preview-every", type=int, default=1,
                     help="每 N 对更新一次预览")
     args = ap.parse_args(argv)
@@ -121,7 +123,9 @@ def main(argv: Optional[list[str]] = None) -> int:
                 now = recent[-1]
                 span = now - recent[0] if len(recent) > 1 else 0.0
                 fps_now = (len(recent) - 1) / span if span > 1e-6 else 0.0
-                view = composite(result, calib, args.preview_scale, depth_range_m=depth_range)
+                view = composite(result, calib, args.preview_scale,
+                                 depth_range_m=depth_range,
+                                 include_cloud=args.preview_cloud)
                 preview.update(view, {
                     "pair_id": item.pair_id,
                     "fps": fps_now,

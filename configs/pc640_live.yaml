@@ -1,0 +1,33 @@
+# 640 动态实时档（2026-12-04）：默认参数 + 时域视差滤波。
+# 100 对真实桌面回放 A/B：覆盖率 22.78% -> 27.24%，相邻帧深度中位差
+# 1.54 mm -> 0.47 mm，单帧 +4.8 ms；median 单独几乎不变，所以不再叠加。
+# 用法：
+#   python -m pc.receive.live --endpoint tcp://10.42.0.1:5555 \
+#     --calib data/calib/stereo_calib_640.npz --config configs/pc640_live.yaml \
+#     --out runs/live --preview-port 8080 --preview-cloud
+camera:
+  width: 640
+  height: 480
+  fps: 15
+
+calib:
+  calib_path: data/calib/stereo_calib_640.npz
+
+sgbm:
+  min_depth_m: 0.5        # f*B/Z 自动取 N=80（近距 0.5 m）
+  texture_threshold: 4.0
+  fuse_texture_gate: false
+  postprocess: none       # median 单独无收益；WLS 会明显降覆盖，暂不默认
+
+temporal:
+  enabled: true
+  alpha: 0.5              # 新帧权重；越小越稳、拖影越大
+  warmup_frames: 3
+  jump_reset_px: 1.5      # 视差跳变 >1.5 px 直接采用新值，抑制运动拖影
+  hold_frames: 1          # 当前帧无效时补 1 帧，减少点云空洞
+
+detect:
+  backend: color
+
+pointcloud:
+  voxel_size_m: 0.03

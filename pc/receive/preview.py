@@ -102,9 +102,39 @@ def depth_colormap(depth: np.ndarray, valid: Optional[np.ndarray] = None, *,
     return color
 
 
+def _cloud_view(result: Any, calib: Any, w: int, h: int) -> np.ndarray:
+    """把点云投影成 XZ 俯视图；没有标定/点时返回黑图。"""
+    canvas = np.zeros((h, w, 3), np.uint8)
+    if calib is None:
+        return canvas
+    try:
+        from pc.depth.pointcloud import cloud_from_result
+
+        pts, colors = cloud_from_result(
+            result, calib, stride=4, max_depth_m=6.0, voxel_size_m=0.03
+        )
+    except Exception:
+        return canvas
+    if len(pts) == 0:
+        return canvas
+    x, z = pts[:, 0], pts[:, 2]
+    # XZ 俯视：横向 ±1.5 m，纵向 0.2~3.0 m；远处先画，近处后画盖住远处。
+    u = ((x + 1.5) / 3.0 * (w - 1)).astype(np.int32)
+    v = ((3.0 - z) / 2.8 * (h - 1)).astype(np.int32)
+    ok = (u >= 0) & (u < w) & (v >= 0) & (v < h) & np.isfinite(x) & np.isfinite(z)
+    if not ok.any():
+        return canvas
+    order = np.argsort(z[ok])[::-1]
+    canvas[v[ok][order], u[ok][order]] = colors[ok][order]
+    cv2.putText(canvas, f"cloud XZ | {int(ok.sum())} pts", (8, 20),
+                cv2.FONT_HERSHEY_SIMPLEX, 0.5, (230, 230, 230), 1, cv2.LINE_AA)
+    return canvas
+
+
 def composite(result: Any, calib: Any, scale: float = 1.0, *,
-              depth_range_m: Optional[Sequence[float]] = None) -> np.ndarray:
-    """左：校正图 + 物体框；右：深度伪彩色。默认自适应，也可固定米制色标。"""
+              depth_range_m: Optional[Sequence[float]] = None,
+              include_cloud: bool = False) -> np.ndarray:
+    """左：校正图 + 物体框；中：深度伪彩色；可选右：点云 XZ 俯视。"""
     fixed = validate_depth_range(depth_range_m)
     left = np.asarray(result.rectified_left)
     if left.ndim == 2:
@@ -119,7 +149,11 @@ def composite(result: Any, calib: Any, scale: float = 1.0, *,
     if depth.shape[:2] != (h, w):
         depth = cv2.resize(depth, (w, h), interpolation=cv2.INTER_NEAREST)
 
-    bar = np.zeros((28, w * 2, 3), np.uint8)
+    panels = [left, depth]
+    if include_cloud:
+        panels.append(_cloud_view(result, calib, w, h))
+    total_w = w * len(panels)
+    bar = np.zeros((28, total_w, 3), np.uint8)
     cov = float(getattr(result.fused, "coverage", 0.0)) * 100.0
     total = float(result.timings_ms.get("total", 0.0))
     info = f"pair {result.frame_id} | objects {len(result.objects)} | coverage {cov:.1f}% | {total:.0f} ms"
@@ -130,9 +164,9 @@ def composite(result: Any, calib: Any, scale: float = 1.0, *,
     cv2.putText(bar, text, (8, 19), cv2.FONT_HERSHEY_SIMPLEX, 0.5,
                 (230, 230, 230), 1, cv2.LINE_AA)
     # 不再 hstack 完整左右图后又因 vstack 状态条而复制整幅。
-    panel = np.empty((h + 28, w * 2, 3), dtype=np.result_type(left.dtype, np.uint8))
-    panel[:h, :w] = left
-    panel[:h, w:] = depth
+    panel = np.empty((h + 28, total_w, 3), dtype=np.result_type(left.dtype, np.uint8))
+    for i, part in enumerate(panels):
+        panel[:h, i * w:(i + 1) * w] = part
     panel[h:] = bar
     if scale and abs(scale - 1.0) > 1e-3:
         panel = cv2.resize(panel, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)

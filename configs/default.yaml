@@ -14,7 +14,7 @@ sync:
   target_offset_ns: 0
   max_step_us: 300
   min_frame_us: 30000
-  max_frame_us: 40000
+  max_frame_us: 120000   # 必须覆盖 15 fps 的 66667 us，否则 P 环被夹死
 
 stream:
   transport: zmq           # zmq | none

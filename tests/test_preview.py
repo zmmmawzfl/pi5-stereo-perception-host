@@ -34,6 +34,10 @@ class CompositeTest(unittest.TestCase):
         self.assertEqual(img.shape, (24 + 28, 64, 3))
         self.assertEqual(img.dtype, np.uint8)
 
+    def test_optional_cloud_panel(self):
+        img = composite(fake_result(), calib=None, include_cloud=True)
+        self.assertEqual(img.shape, (24 + 28, 96, 3))
+
     def test_scale_applies(self):
         img = composite(fake_result(), calib=None, scale=0.5)
         self.assertEqual(img.shape[0], (24 + 28) // 2)

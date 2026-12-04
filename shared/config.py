@@ -35,7 +35,9 @@ class SyncConfig:
     target_offset_ns: int = 0
     max_step_us: int = 300
     min_frame_us: int = 30_000
-    max_frame_us: int = 40_000
+    # 必须覆盖相机标称周期：15 fps = 66_667 us。旧值 40_000 会让 15 fps
+    # 配置永远卡在 max，P 控制器无法收敛，左右目相位持续漂移。
+    max_frame_us: int = 120_000
 
 
 @dataclass

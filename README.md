@@ -28,7 +28,7 @@
 - **做**：固定视角（Stage 0 完成后）输出逐帧深度图、彩色点云、物体 2D 框 + 3D 中心；当前阶段加时间滤波与静态运动掩码；后续移动平台补位姿与多帧融合，输出**局部一致**的 2.5D 障碍栅格，经 ROS 2 对接避障栈。
 - **不做**：物体完整建模（只重建朝向相机的一面）、全局一致的大场景重建/闭环/全局位姿优化、测绘级精度、全局地图维护、360° 覆盖。
 - **精度口径**：0.75 m 已验证（+1.15% / +1.7%）；1–5 m 目标可用但未实测；5–10 m 精度下降；10 m 以上只作“有东西”的提示。640 档真实场景有效覆盖约 32%，弱纹理会有大片空洞。
-- **当前边界**：时间滤波、运动检测、Nav2 运行期都还没有；现役 1640→640 的同步中位 **28.3 ms / P95 50.4 ms**，动态同步未通过。
+- **当前边界**：动态同步已通过线程采集 + 最近帧配对（15 fps、skew 中位 <0.1 ms）；时域滤波已在 `pc640_live` 实测；Nav2 运行期仍未做。
 
 完整定位、阶段目标、能力状态表与 ROS 2 避障路径见 [docs/SCOPE.md](docs/SCOPE.md)。
 
@@ -80,7 +80,7 @@ Pi 并不是“完全不处理像素”：ISP、曝光、1640→640 的 `INTER_A
 - **点云**：`Z=fB/d` 反投影，体素 0.03 m 降采样，PLY 二进制导出；
 - **ROS 2**：`/stereo/points`、`/stereo/depth`、`/stereo/left/image_rect`、`/stereo/left/camera_info`、`/stereo/objects`（macOS 上经 robostack 实测）；
 - **640×480 实时档**：Pi 推流前降采样 + `stereo_calib_640.npz`；Mac M2 同一录制的纯处理 **49.56→44.11 ms/对**，另测开启预览的连续 150 对 **15.20 对/s**。条件与复测命令见 [运行手册 §3.3.1](docs/runbook.md)；
-- **浏览器实时预览**：`--preview-port 8080` 起 MJPEG，左=校正图+框、右=深度伪彩、底部状态条；
+- **浏览器实时预览**：`--preview-port 8080` 起 MJPEG，左=校正图+框、中=深度伪彩、右=可选点云 XZ 俯视；见 [动态实时档](docs/live_tuning.md)；
 - **验证报告**：标定/极线、已知距离误差、覆盖率、压缩伪影、分段耗时；
 - **无相机路径**：合成场景 + 录制回放，完整跑通链路。
 
@@ -97,7 +97,7 @@ Pi 并不是“完全不处理像素”：ISP、曝光、1640→640 的 `INTER_A
 | 学习型匹配器 | ⚠️ | 仅适配器/ONNX 预下载，未实测；Mac 没有 onnxruntime |
 | ROS 2 / Foxglove 3D | ✅ | 旧 v4 实景 → Mac robostack → 自托管 Studio 1.87 已绘制真实彩色点云。固定输入计至 ROS 消息就绪 **115.68→49.86 ms/对**（非采集 FPS）；见[同帧对照](docs/runbook.md)及[连接步骤](docs/ros2_macos.md) |
 | Nav2 / RTAB-Map | ❌ 未运行 | 只有配置片段；TF 是光学系单位变换，高度过滤会错位；见 [SCOPE](docs/SCOPE.md) |
-| 浏览器预览 | ✅ | `--preview-port 8080`，实测 **15 fps / 31.7% / 48 ms** |
+| 浏览器预览 | ✅ | `--preview-port 8080`；15 fps，`pc640_live` 实测 p50 **51.8 ms** / 覆盖 **59.6%**（近距场景） |
 | Docker ROS 2 | ⛔ 历史（x86 已移除） | 2026-11-15 的 amd64 镜像（2.13 GB、189 包、3.66 fps）只是历史基线，tar 已删；Mac 上要跑容器得重建 arm64 |
 
 > 测试覆盖平台/provider、ROS 打包、SGBM ROI、点云体素、预览服务和同帧等价性；**测试通过不等于实机精度通过**。
@@ -115,7 +115,7 @@ Pi 并不是“完全不处理像素”：ISP、曝光、1640→640 的 `INTER_A
 | 真值几何区覆盖率 | **65.4%** | 合成场景 |
 | 点云体素化 | **20,620 → 3,518 点** | 0.03 m 体素 |
 | H.264 2.5 Mbps 最大深度偏移 | **0.41%** | 压缩往返量化 |
-| 处理耗时（Pi 5） | SGBM **150 ms** / 总 **266 ms** / **3.75 fps** | 2026-10-31 的 640×480 测量，仅供正确性参考（现役实时档在 Mac 上 13–15 fps） |
+| 处理耗时（Pi 5） | SGBM **150 ms** / 总 **266 ms** / **3.75 fps** | 2026-10-31 的 640×480 测量，仅供正确性参考（现役实时档在 Mac 上 15 fps） |
 | Mac 短序列 demo | **20.27 fps** | M2，3 帧，非目标 PC |
 | 处理耗时（x86 Pentium G4560，2026-11-15 历史） | SGBM **173.7 ms** / 总 **359.8 ms** / **2.78 fps** | 8 帧合成 demo，纯 CPU；该机器 2026-11-28 已移除 |
 
@@ -127,13 +127,13 @@ Pi 并不是“完全不处理像素”：ISP、曝光、1640→640 的 `INTER_A
 | 标定（fpc_down 同批缩 640） | RMS **0.204 px**、B **79.993 mm**、f 473.0 px | `stereo_calib_640.npz` |
 | 标定（旧 v4 1640，20 对） | RMS **0.634 px**、B **80.196 mm**、f 1230.9 px、极线 **0.50 px** | 旧 v4 `--rotate 90` |
 | 标定（旧 v4 同批缩 640） | RMS **0.241 px**、B **80.195 mm**、f 482.8 px、极线 **0.194 px** | 旧 v4 `--rotate 90` |
-| 640 实时档（端到端） | **13–15 fps**、单对 **57 ms**、覆盖 **32%**、≈2900 点、4 物体 | Pi 1640 采集 → 推流缩 640 |
+| 640 实时档（端到端） | **15.0 fps**、单对 p50 **47.6–51.8 ms**；覆盖随场景 20–60%，点数随场景数百到数千 | Pi 1640 采集 → 线程配对 → 推流缩 640 |
 | 已知距离（打印机 0.745 m） | 0.752–0.762 m（**+1%**） | 近簇中位 |
-| 浏览器预览 | **15.05 fps / 31.7% / 48 ms / 7 物体** | `--preview-port 8080` |
+| 浏览器预览 | **15.0 fps / 47.6–51.8 ms** | `--preview-port 8080`，可加 `--preview-cloud` |
 | ROS 2（实时流） | ≈**2500 点/帧**、5 物体、5 Hz | robostack humble + CycloneDDS |
 | 装配体检（Pi） | 极线残差 **2.52 px**、棋盘反推基线 **81.2 mm** | `pi.tools.rig_check` |
 | 帧同步（Pi） | 640×480：52.8 ms → **0.56 ms**；1640：中位 **−25 ms**（不收敛） | P 环 200 帧 |
-| 帧同步（现役 1640→640） | 中位 **28.3 ms** / P95 **50.4 ms** | 并行验收；动态同步未通过 |
+| 帧同步（现役 1640→640） | 中位 **-0.04 ms**、max **6.9 ms**、0 drop | 线程采集 + 最近帧配对；2026-12-04 实测 |
 
 | 深度图 | 视差 / 源图 |
 |---|---|
@@ -220,21 +220,21 @@ python -m pc.receive.live \
 ### 6.4 接 Pi 实时流（640 主线，2026-11-28）
 
 主线：Pi 按 1640×1232@15 采集、**推流前缩到 640×480**（`stream.width/height`，约 **48.7 KB/帧**），
-PC 用 `configs/pc640.yaml` + `data/calib/stereo_calib_640.npz`。先起 PC 接收器，再起 Pi（ZMQ PUB 不保留历史）：
+PC 用 `configs/pc640_live.yaml` + `data/calib/stereo_calib_640.npz`。先起 PC 接收器，再起 Pi（ZMQ PUB 不保留历史）：
 
 ```bash
 # PC / Mac
 python -m pc.receive.live \
   --endpoint tcp://10.42.0.1:5555 \
   --calib data/calib/stereo_calib_640.npz \
-  --config configs/pc640.yaml \
-  --out runs/live --preview-port 8080
+  --config configs/pc640_live.yaml \
+  --out runs/live --preview-port 8080 --preview-cloud
 
 # Pi（另一个仓库）
-.venv/bin/python -m pi.service --config configs/pi_stream640.yaml --backend picamera2
+.venv/bin/python -m pi.service --config configs/pi_stream640_live.yaml --backend picamera2
 ```
 
-浏览器打开 **http://<PC_IP>:8080/** 就能看到「校正图+物体框 | 深度伪彩 | 状态条」。
+浏览器打开 **http://<PC_IP>:8080/** 就能看到「校正图+物体框 | 深度伪彩 | 点云 XZ（可选） | 状态条」。
 只录不算是 `python -m pc.receive.record_pairs --endpoint tcp://<PI_IP>:5555 --out data/recordings/live --max-pairs 100`。
 
 1640 全分辨率（精细测量/远距）把 `--calib` 换成 `data/calib/stereo_calib.npz`、配置换 `configs/pc.yaml`，
@@ -314,7 +314,7 @@ macos-pc/
 ## 10. 已知限制
 
 - 温度漂移与长期刚性（M2 预紧下 PLA/PETG 蠕变）未验证；标定只代表当前这一副装配；
-- 1640×1232 下 Pi 的 P 环不收敛（skew 中位约 −25 ms），动态场景左右不是同一时刻；
+- 动态同步依赖线程采集 + 最近帧配对；极低光/高动态范围下 30 ms 门限仍可能丢帧；旧串行采集的 P 环问题已修，历史数据见 [动态实时档](docs/live_tuning.md)；
 - 640 实时档牺牲精度：远处 1 px 视差约 10 cm，精细测量仍用 1640；
 - 学习型匹配器未实测（Mac 没有 onnxruntime），不能拿预下载 ONNX 当性能证据；
 - YOLO 权重不随仓库分发、Mac 未装 ultralytics，彩色连通域只验证链路；

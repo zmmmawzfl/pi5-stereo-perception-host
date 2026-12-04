@@ -270,18 +270,23 @@ sgbm: {min_depth_m: 0.5, texture_threshold: 4.0, fuse_texture_gate: false}
 - 精细测量/远距仍用 1640 全分辨率（`docs/calibration_capture.md` §5.3）；`sgbm.scale: 0.5` 是另一条路
   （半分辨率匹配、视差上采样），在 640 输入上已无意义。
 
+> **2026-12-04 更新**：动态档已改为线程采集 + 最近帧配对，实测 15.0 fps、0 drop、
+> skew 中位 <0.1 ms；精度用 `pc640_live` 的时域滤波。当前命令与数字见
+> [动态实时档](live_tuning.md)。下面 2026-11-29 的表格保留为历史基线。
+
 #### 3.3.1 同帧优化与独立视觉流程实测（2026-11-29）
 
-在两端各自的仓库目录运行，**先启动 Mac 接收，再启动 Pi 推流**。保留 v4 的带旋转记录的 640 标定；不改视差范围、不跳帧。
+下面表格是 2026-11-29 的历史基线。命令已换成 2026-12-04 动态档（新件 fpc_down，rotation 0）；旧 v4 录制回放请用当时命令与旧 npz。
 
 ```bash
 # 现役 Mac：用独立发布目录，不动旧工作区；--out 用新目录
 cd ~/stereo/releases/640-bgr-20261129/macos-pc
 ~/stereo/.venv/bin/python -m pc.receive.live --endpoint tcp://10.42.0.1:5555 \
-  --calib data/calib/stereo_calib_640.npz --config configs/pc640.yaml \
-  --out "runs/live-$(date +%Y%m%d-%H%M%S)" --preview-host 127.0.0.1 --preview-port 8080 --save-cloud-every 50
+  --calib data/calib/stereo_calib_640.npz --config configs/pc640_live.yaml \
+  --out "runs/live-$(date +%Y%m%d-%H%M%S)" --preview-host 127.0.0.1 --preview-port 8080 \
+  --preview-cloud --save-cloud-every 50
 # Pi：从 raspberry-pi 工作目录运行
-.venv/bin/python -m pi.service --backend picamera2 --config configs/pi_stream640.yaml
+.venv/bin/python -m pi.service --backend picamera2 --config configs/pi_stream640_live.yaml
 ```
 
 | Mac M2，640×480 输入 | 改前 | 改后 |

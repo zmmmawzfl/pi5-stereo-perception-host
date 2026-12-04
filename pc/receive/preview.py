@@ -205,21 +205,19 @@ def _cloud_view(result: Any, calib: Any, w: int, h: int, *,
         return qx / np.maximum(qd, 1e-6), qy / np.maximum(qd, 1e-6)
 
     # 1 m 间隔的地面参考线（相机坐标 y=1 m，只作视觉参照）。
-    grid_labels = []
     for gz in (1.0, 2.0, 3.0, 4.0, 5.0):
         uu, vv = project(np.array([-1.5, 1.5]), np.array([1.0, 1.0]), np.array([gz, gz]))
         xx, yy = to_px(uu, vv)
         p1 = (int(xx[0]), int(yy[0]))
         p2 = (int(xx[1]), int(yy[1]))
-        cv2.line(canvas, p1, p2, (55, 55, 55), 1)
-        label = f"{gz:.0f} m"
-        (tw, th), _ = cv2.getTextSize(label, cv2.FONT_HERSHEY_SIMPLEX, 0.55, 1)
-        # 放在参考线中点附近，并夹在画面内；原来放右端点，线一长标签就出界了。
+        cv2.line(canvas, p1, p2, (45, 45, 45), 1)
+        # 小号灰字，只做距离参照；放在线中点并夹在画面内，不压过点云。
         mx = (xx[0] + xx[1]) * 0.5
         my = (yy[0] + yy[1]) * 0.5
-        lx = int(min(max(4, mx - tw * 0.5), w - tw - 6))
-        ly = int(min(max(th + 6, my + th * 0.5), h - 6))
-        grid_labels.append((label, lx, ly, tw, th))
+        lx = int(min(max(4, mx - 12), w - 26))
+        ly = int(min(max(12, my + 4), h - 6))
+        cv2.putText(canvas, f"{gz:.0f}m", (lx, ly),
+                    cv2.FONT_HERSHEY_SIMPLEX, 0.35, (120, 120, 120), 1, cv2.LINE_AA)
 
     ux, vy = to_px(u, v)
     px = ux.astype(np.int32)
@@ -232,12 +230,6 @@ def _cloud_view(result: Any, calib: Any, w: int, h: int, *,
     kernel = np.ones((2, 2), np.uint8) if len(dep) < 30000 else np.ones((1, 1), np.uint8)
     if kernel.shape[0] > 1:
         canvas = cv2.dilate(canvas, kernel)
-    # 距离标签最后画：否则会被点云覆盖，只剩没点的那一条可见。
-    for label, lx, ly, tw, th in grid_labels:
-        cv2.rectangle(canvas, (lx - 3, ly - th - 4), (lx + tw + 3, ly + 4),
-                      (0, 0, 0), -1)
-        cv2.putText(canvas, label, (lx, ly), cv2.FONT_HERSHEY_SIMPLEX, 0.55,
-                    (245, 245, 245), 1, cv2.LINE_AA)
     cv2.rectangle(canvas, (0, 0), (w - 1, h - 1), (40, 40, 40), 1)
     # 标出实际点云视口：宽底栏里它可能只占中间一条，左右留黑，但点云本身不缩放变形。
     bx0 = max(0, int(w * 0.5 - span_u * scale * 0.5) - 2)

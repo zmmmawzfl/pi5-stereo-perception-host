@@ -44,9 +44,9 @@ python -m pc.receive.live
 .venv/bin/python -m pi.service
 ```
 
-打开 `http://127.0.0.1:8080/`。看三件事：有没有画面、覆盖是否合理、`summary.json` 的 fps 和 p50。30 fps 档正常是 30–31 fps、p50 85–87 ms；如果只有 15–19 fps，先看是不是只起了 1 路。
+打开 `http://127.0.0.1:8080/`，或从同网段用 `http://<Mac_IP>:8080/`。看三件事：有没有画面、覆盖是否合理、`summary.json` 的 fps 和 p50。30 fps 档在目标不多的场景是 30–31 fps、p50 85–87 ms；目标多时聚合成本会上升，先看 `objects.jsonl` 里的 `aggregate`。
 
-从另一台机器看预览，在显示机建隧道：
+`live` 默认监听 `0.0.0.0`；如果只想本机访问，启动时加 `--preview-host 127.0.0.1`，再从显示机建隧道：
 
 ```bash
 ssh -N -L 127.0.0.1:8080:127.0.0.1:8080 mac@10.42.0.190
@@ -87,7 +87,7 @@ ros2 run foxglove_bridge foxglove_bridge --ros-args \
 | 640 深度全错 | 用了 1640 的 npz；换 `stereo_calib_640.npz` |
 | 实时 fps 只有 9–10 | 采集/配对门限或旧配置；看 [动态实时档](live_tuning.md) |
 | 覆盖只有 10% | 先看场景是不是白墙/低光；0.35 lux 下这是正常上限 |
-| 预览打不开 | 默认只绑回环；从远端看要 SSH 隧道 |
+| 预览打不开 | `live` 默认监听 `0.0.0.0`；若加了 `--preview-host 127.0.0.1`，从远端看要 SSH 隧道 |
 | ROS 没有点云 | 节点和 bridge 是否同一 ROS 环境/域；bridge 是否绑了 127.0.0.1 |
 | Foxglove 连不上 | Studio 1.87 需要 18766 中继；18765 是 sdk.v1 |
 | `cv2` 卡住 | 无 GPU 环境加 `OPENCV_OPENCL_RUNTIME=disabled` |

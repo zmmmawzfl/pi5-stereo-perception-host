@@ -69,7 +69,7 @@ Mac M2，离屏回放，pc640_live，每路独立管线：
 
 - Mac：**306 passed, 1 skipped, 167 subtests**
 - Pi：**91 passed, 20 subtests**
-- 文档检查：**132 refs, 0 problems**
+- 文档检查：**133 refs, 0 problems**
 
 测试通过只说明代码路径没坏，不等于实机精度验收。
 

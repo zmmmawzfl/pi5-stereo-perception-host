@@ -96,5 +96,5 @@ macOS 用 robostack Humble，不用 Docker；具体启动、bridge、Foxglove �
 - **OpenCV 卡在初始化**：无 GPU 环境加 `OPENCV_OPENCL_RUNTIME=disabled`，或 `cv2.ocl.setUseOpenCL(False)`。
 - **SGBM 报 ximgproc 缺失**：装的是普通 opencv；重装 `opencv-contrib-python`。
 - **Pi 没有画面**：先确认 Pi 服务已起、Mac 先订阅；PUB/SUB 慢加入会丢首帧。
-- **预览端口打不开**：节点默认只监听回环；从另一台机器看要建 SSH 隧道，见 [运行手册](runbook.md)。
+- **预览端口打不开**：`live` 默认监听 `0.0.0.0`，同一网段用 `http://<Mac_IP>:8080/`；ROS 节点默认只监听回环，从另一台机器看要建 SSH 隧道。见 [运行手册](runbook.md)。
 - **标定后深度全错**：确认 640 用的是 `stereo_calib_640.npz`，不是 1640 的 npz；两者焦距不同。

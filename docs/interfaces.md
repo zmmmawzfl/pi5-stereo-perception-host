@@ -201,6 +201,7 @@ FusedDisparity(disp, valid, source: uint8 HxW, stats: dict)
 - `detect.model_path`：Linux/NVIDIA 指向 `.engine`，macOS 指向 `.mlpackage`；
   `detect.device: auto` 会按平台解析（`.mlpackage` 固定为 cpu 输入侧，模型由 CoreML 执行）。
 - `pointcloud.voxel_size_m`：默认 0.03；`0` 关闭体素降采样。
-- `stream.width` / `stream.height`：推流前把画面缩到这个尺寸（0 = 原样）。Pi 端在 JPEG 编码前
-  `INTER_AREA` 缩放，带宽从 1640 的 174 KB/帧降到 640 的 49 KB/帧；PC 的 `camera.width/height`
-  必须改成同一尺寸，否则分辨率检查会拒绝或校正错位。
+- `stream.width` / `stream.height`：推流尺寸（0 = 原样）。Pi 默认由 ISP 直接把 1640×1232 全视场
+  缩到 640×480，Python 不再 `INTER_AREA`；旧路径可把 `camera.isp_output` 设为 `false`。带宽从
+  1640 的 174 KB/帧降到 640 的 49 KB/帧；PC 的 `camera.width/height` 必须改成同一尺寸，否则
+  分辨率检查会拒绝或校正错位。

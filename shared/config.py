@@ -22,6 +22,9 @@ class CameraConfig:
     height: int = 480
     fps: int = 30
     buffer_count: int = 3
+    # Pi 端：True = sensor 仍按 width/height 采集，ISP 直接输出 stream 尺寸。
+    # Host 不使用该字段，保留是为了两边配置结构一致。
+    isp_output: bool = False
     # "auto" 时按平台自动选：有 Picamera2 用真实相机，否则合成
     backend: str = "auto"
     left_index: int = 0

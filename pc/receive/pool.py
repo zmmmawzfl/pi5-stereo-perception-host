@@ -40,8 +40,14 @@ class PoolItem:
 class PipelinePool:
     """固定 worker 数的线程池，每个 worker 独占一个 pipeline。
 
-    输入按 round-robin 分配，输出按完成顺序返回；调用方负责按需重排或
-    直接消费。关闭时丢弃尚未开始的输入，已在处理的帧会跑完。
+    所有 worker 从同一个输入队列取任务，而不是按 round-robin 往每个 worker
+    的私有队列塞。旧实现每个 worker 一个深度 1 的队列：主线程拿到的结果可能
+    不是队首 worker 的，下一次 submit 却仍按 round-robin 塞给一个还在忙的
+    worker，主线程因此被队首阻塞，其他 worker 空闲。共享队列让先空下来的
+    worker 直接取下一帧；每个 pipeline 仍然只被一个线程调用，时域状态不串线。
+
+    输出按完成顺序返回；调用方负责按需重排或直接消费。关闭时丢弃尚未开始
+    的输入，已在处理的帧会跑完。
     """
 
     def __init__(
@@ -54,11 +60,12 @@ class PipelinePool:
             raise ValueError("PipelinePool 至少需要一个 pipeline")
         self._pipelines = list(pipelines)
         depth = max(1, int(queue_depth))
-        self._inputs = [queue.Queue(maxsize=depth) for _ in self._pipelines]
+        # 旧语义是每个 worker 一个 depth 队列，总容量 workers*depth；共享队列
+        # 保留同样的总容量，避免改变调用方的背压预期。
+        self._inputs: queue.Queue = queue.Queue(maxsize=depth * len(self._pipelines))
         self._output: queue.Queue = queue.Queue()
         self._name = name
         self._threads: list[threading.Thread] = []
-        self._next = 0
         self._closed = False
 
     def start(self) -> "PipelinePool":
@@ -78,9 +85,7 @@ class PipelinePool:
     def submit(self, pair: PairFrame) -> None:
         if self._closed:
             raise RuntimeError("PipelinePool 已关闭")
-        index = self._next
-        self._next = (index + 1) % len(self._inputs)
-        self._inputs[index].put(pair)
+        self._inputs.put(pair)
 
     def get(self) -> PoolItem:
         item = self._output.get()
@@ -95,15 +100,15 @@ class PipelinePool:
         if self._closed:
             return
         self._closed = True
-        for q in self._inputs:
-            while True:
-                try:
-                    q.get_nowait()
-                except queue.Empty:
-                    break
+        while True:
             try:
-                q.put_nowait(None)
-            except queue.Full:
+                self._inputs.get_nowait()
+            except queue.Empty:
+                break
+        for _ in self._pipelines:
+            try:
+                self._inputs.put_nowait(None)
+            except queue.Full:  # pragma: no cover - 正常已在上面清空
                 pass
         for thread in self._threads:
             thread.join(timeout=2.0)
@@ -111,7 +116,7 @@ class PipelinePool:
 
     def _worker(self, index: int, pipeline: Any) -> None:
         while True:
-            pair = self._inputs[index].get()
+            pair = self._inputs.get()
             if pair is None:
                 return
             try:

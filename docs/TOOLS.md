@@ -7,11 +7,11 @@
 `tools.jpeg_quality_ab` 把同一批录制帧按 q90/q80/q75 重编码，再跑同一条 pipeline，报告覆盖率、深度中位、相邻帧抖动、编码耗时和每对大小。没有真实距离真值，只能看相对变化。
 
 ```bash
-python -m tools.jpeg_quality_ab --replay-root runs/weekend/real_desk_20261204 \
+python -m tools.jpeg_quality_ab --replay-root data/recordings/real_desk \
   --qualities 90 80 75 --max-pairs 30
 ```
 
-2026-12-11 实测 q90/q80/q75 覆盖率 26.86/25.80/26.03%，编码 p50 2.66/2.43/2.18 ms，每对 96.5/71.2/53.0 KB；q90 覆盖最好，保留默认 q90。
+参考测试中 q90/q80/q75 覆盖率 26.86/25.80/26.03%，编码 p50 2.66/2.43/2.18 ms，每对 96.5/71.2/53.0 KB；q90 覆盖最好，保留默认 q90。
 
 ## 点云 ROR / SOR
 
@@ -40,14 +40,14 @@ python3 -m tools.pointcloud_filter_ab \
 
 ```bash
 python -m tools.tune_num_disparities \
-  --replay-root runs/weekend/real_desk_20261204 \
+  --replay-root data/recordings/real_desk \
   --calib data/calib/stereo_calib_640.npz \
   --config configs/pc640.yaml \
   --candidates 64,80,96,112,128 --max-pairs 30 --repeats 2 \
-  --out runs/weekend/num_disparities_sweep.json
+  --out runs/num_disparities_sweep.json
 ```
 
-真实桌面 100 对的结果：N=64 覆盖 22.02%、p50 43.0 ms；N=80 22.78%、45.1 ms；N=96 32.26%、47.1 ms；N=112 37.38%、50.8 ms；N=128 35.84%、54.6 ms。`configs/pc640_near.yaml` 把 `min_depth_m` 从 0.5 改成 0.35，自动取 N=112；合成远场 N=80 覆盖 55.3%、N=112 降到 48.4%，所以近场档不能当默认。
+参考测试的真实桌面 100 对：N=64 覆盖 22.02%、p50 43.0 ms；N=80 22.78%、45.1 ms；N=96 32.26%、47.1 ms；N=112 37.38%、50.8 ms；N=128 35.84%、54.6 ms。`configs/pc640_near.yaml` 把 `min_depth_m` 从 0.5 改成 0.35，自动取 N=112；合成远场 N=80 覆盖 55.3%、N=112 降到 48.4%，所以近场档不能当默认。
 
 直接调 OpenCV `setNumDisparities()` 在真实帧上和 fresh matcher 结果不一致，所以运行时不切换；换范围就换配置重建 matcher。
 

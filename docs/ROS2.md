@@ -41,7 +41,7 @@ ros2 run foxglove_bridge foxglove_bridge --ros-args \
 | `/stereo/depth` | `sensor_msgs/Image` (16UC1) | 毫米，0 无效 |
 | `/stereo/left/image_rect` | `sensor_msgs/Image` (bgr8) | 校正左图 |
 | `/stereo/left/camera_info` | `sensor_msgs/CameraInfo` | 校正后内参，D=0 |
-| `/stereo/objects` | `std_msgs/String` | JSON：框、3D 中心、深度源、覆盖率、耗时 |
+| `/stereo/objects` | `std_msgs/String` | JSON：框、3D 中心、深度源、覆盖率、耗时；每个 object 带 `reliable/reliability` 与深度离散度 |
 | `/stereo/motion_mask` | `sensor_msgs/Image` (mono8) | 仅 `motion.enabled=true` 时发布 |
 
 QoS 是 sensor data（best effort）。点云 `frame_id=camera_left`，X 向右、Y 向下、Z 向前，单位米。固定相机不需要 `/tf`；换成 `base_link` 才需要和安装位置一致的外参。

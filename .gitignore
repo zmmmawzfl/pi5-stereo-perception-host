@@ -6,7 +6,8 @@ runs/
 data/recordings/
 data/calib/*.npz
 data/calib/*.bak
-models/
+models/*
+!models/README.md
 *.engine
 *.onnx
 *.mp4

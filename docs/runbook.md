@@ -37,14 +37,14 @@ python3 -m tools.check_calib --root /path/to/pi5-stereo-perception-edge/data/rec
 先 Host、后 Edge。Edge 的 PUB 不保留历史，顺序反了会丢首帧。
 
 ```bash
-# Host（默认 30 fps、3 路、逐帧预览）
+# Host（默认 30 fps、3 路、异步预览）
 python -m pc.receive.live
 
 # Edge（默认 30 fps）
 .venv/bin/python -m pi.service
 ```
 
-打开 `http://127.0.0.1:8080/`，或从同网段用 `http://<HOST_IP>:8080/`。页面就是一张处理结果图：raw 左/右、校正左/右、深度、有效掩膜和整幅点云；没有标题或样式。看画面、覆盖、页脚 age 和 `summary.json` 的 fps/p50。关闭全画面预览用 `--no-preview-raw`。
+打开 `http://127.0.0.1:8080/`，或从同网段用 `http://<HOST_IP>:8080/`。页面是一张带状态栏的七格结果图：raw 左/右、校正左/右、深度、有效掩膜和整幅点云；状态栏有中文读数、快照和统计链接。看画面、覆盖、age 和 `summary.json` 的稳态 fps/p50/p95。关闭全画面预览用 `--no-preview-raw`。
 
 `live` 默认监听 `0.0.0.0`；如果只想测试机访问，启动时加 `--preview-host 127.0.0.1`，再从显示机建隧道：
 
@@ -52,7 +52,7 @@ python -m pc.receive.live
 ssh -N -L 127.0.0.1:8080:127.0.0.1:8080 <USER>@<HOST_IP>
 ```
 
-不要把 8080 暴露到局域网。
+只在可信局域网内开 8080；不要直接暴露到公网。
 
 ## 4. ROS 2
 
@@ -85,7 +85,7 @@ ros2 run foxglove_bridge foxglove_bridge --ros-args \
 | `check_calib` 退出 1 | 覆盖/尺寸/重复姿态，按报告补拍，不要带病标定 |
 | 标定 RMS 大 | 糊片、板不平、反光；按锐度挑掉再标 |
 | 640 深度全错 | 用了 1640 的 npz；换 `stereo_calib_640.npz` |
-| 实时 fps 只有 9–10 | 采集/配对门限或旧配置；看 [动态实时档](live_tuning.md) |
+| 实时稳态 fps 明显低于采集 fps | 看 `summary.json` 的 `fps`/`fps_wall`、worker 数和 age；旧 9–10 的读法见 [动态实时档](live_tuning.md) |
 | 覆盖只有 10% | 先看场景是不是白墙/低光；0.35 lux 下这是正常上限 |
 | 预览打不开 | `live` 默认监听 `0.0.0.0`；若加了 `--preview-host 127.0.0.1`，从远端看要 SSH 隧道 |
 | ROS 没有点云 | 节点和 bridge 是否同一 ROS 环境/域；bridge 是否绑了 127.0.0.1 |

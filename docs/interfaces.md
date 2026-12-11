@@ -108,6 +108,10 @@ FusedDisparity(disp, valid, source: uint8 HxW, stats: dict)
   "depth_source": "sgbm",
   "valid_ratio": 0.43,
   "n_pixels": 15220,
+  "depth_mad_m": 0.012,
+  "depth_iqr_m": 0.021,
+  "reliable": true,
+  "reliability": "ok",
   "height_m": 0.161,
   "ground_applied": true,
   "contact_3d": [-0.146, 0.250, 0.618],
@@ -118,6 +122,7 @@ FusedDisparity(disp, valid, source: uint8 HxW, stats: dict)
 - `center_3d` 是最终值（地面约束生效时为修正值）；`unconstrained_center_3d` 始终保留。
 - `depth_source` 取框内像素来源的多数；混合时按多数标注，原始计数在 `extra` 可扩展。
 - 有效像素不足的检测不输出，写入 `aggregate.diagnostics.skipped` 并带原因。
+- `depth_mad_m` / `depth_iqr_m` 是框内深度的中位绝对偏差和四分位距；超过 `objects.max_depth_mad_m`（默认 0.08 m）或 `max_depth_iqr_m`（默认 0.15 m）时 `reliable=false`、`reliability="depth_spread"`，默认仍保留结果供预览，规划不应直接使用其中心。
 
 ## 4. 文件格式
 
@@ -159,7 +164,7 @@ FusedDisparity(disp, valid, source: uint8 HxW, stats: dict)
 | `/stereo/motion_mask` | `sensor_msgs/Image` | `encoding=mono8`，0/255；仅 `motion.enabled=true` 时发布；与左图同尺寸 |
 | `/stereo/left/image_rect` | `sensor_msgs/Image` | `encoding=bgr8`，校正后左图 |
 | `/stereo/left/camera_info` | `sensor_msgs/CameraInfo` | 校正内参；`D=0`，`K=P1[:3,:3]`，`P=P1` |
-| `/stereo/objects` | `std_msgs/String` | JSON：`pair_id/objects/coverage/timings_ms/skew_ms`；`motion.enabled=true` 时多一个 `motion` |
+| `/stereo/objects` | `std_msgs/String` | JSON：`pair_id/objects/coverage/timings_ms/skew_ms`；每个 object 带 `depth_mad_m/depth_iqr_m/reliable/reliability`；`motion.enabled=true` 时多一个 `motion` |
 
 点云与 PLY 均为左相机光学坐标（米；X 右、Y 下、Z 前），不发布 normals。两种 ROS 格式**在同一个话题上二选一**：小端（`is_bigendian=false`），`height=1`，`row_step=16 × width`；`x/y/z:FLOAT32` 位于偏移 0/4/8，所有字段 `count=1`。
 
@@ -175,7 +180,7 @@ FusedDisparity(disp, valid, source: uint8 HxW, stats: dict)
 - 标定角点不足 / 视图数不够：抛 `CalibrationError`，不生成"能用"的文件。
 - 学习型模型缺失：抛 `LearnedMatcherUnavailable`，**不静默用 SGBM 冒充补全**。
 - YOLO 权重缺失且显式指定 `backend: yolo`：抛 `DetectorUnavailable`；`auto` 才退到彩色占位并打印告警。
-- 左右帧时间戳差超过 0.75 帧周期：`Picamera2Backend` 重试，仍失败抛 `FrameSkewError`，由服务丢弃该帧对。
+- 左右帧时间戳差超过 `camera.max_skew_ms`（默认约 0.75 帧周期）：`Picamera2Backend` 重试，仍失败抛 `FrameSkewError`，由服务丢弃该帧对。
 - 地面平面不可信（倾斜/在相机上方/内点太少）：不施加约束，`ground_applied=false`。
 
 ## 6. 配置
@@ -185,7 +190,7 @@ FusedDisparity(disp, valid, source: uint8 HxW, stats: dict)
 
 算力相关的三项：
 
-- `sgbm.num_disparities`：默认 96（实时档位；必须是 16 的倍数）。
+- `sgbm.num_disparities`：dataclass 默认 96（必须是 16 的倍数）；`pc640*.yaml` 同时设了 `min_depth_m: 0.5`，实际自动取 N=80，自动值优先。
 - `sgbm.min_depth_m` / `sgbm.max_disparities`：>0 时按 `f*B/Z` 自动算视差范围（向上取 16 的倍数，
   上限 max_disparities，默认 256），解决"96 只够测到 ~1 m"的近距盲区；0 = 关闭自动。
 - `sgbm.postprocess`：`none | median | wls`，默认 none。median 用 3/5 中值去孤立尖刺并补 1 px 洞

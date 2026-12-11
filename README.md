@@ -65,7 +65,7 @@ python -m pc.receive.live --endpoint tcp://<EDGE_IP>:5555
 .venv/bin/python -m pi.service
 ```
 
-浏览器打开 `http://<HOST_IP>:8080/`。默认 640×480、30 fps、3 路 pipeline、逐帧预览；输出目录、标定和端点都可以用参数覆盖。
+浏览器打开 `http://<HOST_IP>:8080/`。默认 640×480、30 fps、3 路 pipeline、异步预览；输出目录、标定和端点都可以用参数覆盖。
 
 没有现成标定时，先跑 `make synth-calib` 验证链路，再按 [标定](docs/calibration_capture.md) 采集。
 

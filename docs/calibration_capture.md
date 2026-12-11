@@ -81,7 +81,7 @@ python3 -m pc.calib.cli calibrate \
 标定器会打印有效视图数、跳过的帧号、baseline、f 和 stereo RMS，并做一次逐视图极线残差剔除。看三个数：
 
 - baseline 应接近 80 mm；差超过 0.5 mm 先查装配或姿态；
-- RMS <0.5 px 算好，>1 px 通常有糊片或误检；
+- 640 输出 RMS <0.3 px、1640 全分辨率 <0.6 px 算好；>1 px 通常有糊片或误检；
 - 跳过的帧应和体检判废的帧基本一致。
 
 ## 缩到 640

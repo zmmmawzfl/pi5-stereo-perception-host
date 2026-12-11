@@ -67,7 +67,7 @@ python -m pc.receive.live
 .venv/bin/python -m pi.service
 ```
 
-浏览器打开 `http://<HOST_IP>:8080/`。默认已经用 3 路 pipeline、异步点云和逐帧全画面预览；页面只显示处理结果和一行读数，结果图等比放大到窗口，不滚动。要改端点、标定或输出目录时再传 `--endpoint`、`--calib`、`--out`。
+浏览器打开 `http://<HOST_IP>:8080/`。默认已经用 3 路 pipeline、异步点云和异步全画面预览；页面只显示处理结果和状态栏读数，结果图等比放大到窗口，不滚动。要改端点、标定或输出目录时再传 `--endpoint`、`--calib`、`--out`。
 
 1640 全分辨率用于精细测量，配置换 `configs/pc.yaml`、标定换 `data/calib/stereo_calib.npz`；端到端约 2.2 fps。
 

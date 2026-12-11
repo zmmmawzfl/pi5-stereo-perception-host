@@ -30,6 +30,11 @@ from shared.config import load_config
 from shared.stats import summarize
 
 
+# 低照度只做告警，不改帧率/曝光。8/255 约为室内正常画面的 1/10，
+# 0.35 lux 白墙实测约 2.7，会稳定落在告警区。
+LOW_LIGHT_MEAN = 8.0
+
+
 def main(argv: Optional[list[str]] = None) -> int:
     ap = argparse.ArgumentParser(description="PC 端在线/回放实时双目 3D 感知")
     ap.add_argument("--endpoint", default="tcp://10.42.0.1:5555")
@@ -123,6 +128,7 @@ def main(argv: Optional[list[str]] = None) -> int:
     pool = PipelinePool(pipelines, queue_depth=1).start()
 
     frames = 0
+    low_light_frames = 0
     timings = []
     frame_times: list[float] = []
     recent = collections.deque(maxlen=120)
@@ -130,10 +136,16 @@ def main(argv: Optional[list[str]] = None) -> int:
     t_start: Optional[float] = None
 
     def handle(outcome) -> None:
-        nonlocal frames
+        nonlocal frames, low_light_frames
         result = outcome.result
         item = outcome.pair
         result.meta["pair_id"] = item.pair_id
+        left_mean = float(np.asarray(result.rectified_left).mean())
+        low_light = left_mean < LOW_LIGHT_MEAN
+        result.meta["left_mean"] = left_mean
+        result.meta["low_light"] = low_light
+        if low_light:
+            low_light_frames += 1
         if getattr(item, "recv_ns", 0):
             result.meta["age_ms"] = (time.time_ns() - int(item.recv_ns)) / 1e6
         cloud_submitted = False
@@ -168,6 +180,8 @@ def main(argv: Optional[list[str]] = None) -> int:
             "cloud_points": cloud_points,
             "age_ms": result.meta.get("age_ms"),
             "detections_cached": bool(result.meta.get("detections_cached", False)),
+            "left_mean": left_mean,
+            "low_light": low_light,
         }
         if result.motion is not None:
             record["motion"] = result.motion.to_dict()
@@ -206,6 +220,8 @@ def main(argv: Optional[list[str]] = None) -> int:
                     "total_ms": float(result.timings_ms["total"]),
                     "age_ms": result.meta.get("age_ms"),
                     "objects": len(result.objects),
+                    "left_mean": left_mean,
+                    "low_light": low_light,
                 },
             )
         if args.save_every and frames % args.save_every == 0:
@@ -257,6 +273,7 @@ def main(argv: Optional[list[str]] = None) -> int:
         "workers": workers,
         "opencv_threads": opencv_threads,
         "timings_ms": summarize(timings),
+        "low_light_frames": low_light_frames,
         "calib": calib.summary(),
         "detector": pipelines[0].detector.name,
         "learned": pipelines[0].learned.name if pipelines[0].learned is not None else None,

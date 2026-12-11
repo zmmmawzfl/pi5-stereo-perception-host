@@ -86,6 +86,7 @@ class PreviewServerTest(unittest.TestCase):
         self.assertNotIn("<title>", page)
         self.assertIn("object-fit:contain", page)
         self.assertIn("height:100%", page)
+        self.assertIn("照度低", page)
 
         with urllib.request.urlopen(self.base + "/snapshot.jpg", timeout=5) as r:
             jpg = r.read()

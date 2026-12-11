@@ -73,7 +73,7 @@ python -m pc.receive.live --endpoint tcp://<EDGE_IP>:5555
 
 一次 live 会在 `--out` 下写：
 
-- `objects.jsonl`：每对的物体、覆盖率、耗时、时域统计；
+- `objects.jsonl`：每对的物体、覆盖率、耗时、时域统计和低照度标记；
 - `summary.json`：帧率、耗时分布、标定、资源；
 - `overlay_*.png` / `source_*.png`：可视化；
 - `cloud_*.ply`：按 `pointcloud` 配置降采样的彩色点云。

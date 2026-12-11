@@ -299,6 +299,8 @@ def composite(result: Any, calib: Any, scale: float = 1.0, *,
     info = f"pair {pair_id} | objects {len(result.objects)} | coverage {cov:.1f}% | {total:.0f} ms"
     if age is not None:
         info += f" | age {float(age):.0f} ms"
+    if (getattr(result, "meta", None) or {}).get("low_light"):
+        info += " | LOW LIGHT"
     if fixed is None:
         text = f"{info} | Z 2-98%: {lo:.2f}-{hi:.2f} m"
     else:
@@ -381,6 +383,7 @@ setInterval(async () => {
       '覆盖率 ' + j.coverage_pct.toFixed(1) + '% | ' + j.total_ms.toFixed(0) + ' ms';
     if (j.objects !== undefined) text += ' | 目标 ' + j.objects;
     if (j.age_ms !== null && j.age_ms !== undefined) text += ' | 延迟 ' + j.age_ms.toFixed(0) + ' ms';
+    if (j.low_light) text += ' | 照度低';
     if (j.preview_ms !== undefined) text += ' | 预览 ' + j.preview_ms.toFixed(0) + ' ms';
     document.getElementById('s').textContent = text;
   } catch (e) {}

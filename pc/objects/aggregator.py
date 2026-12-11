@@ -136,6 +136,10 @@ class ObjectEstimate:
     depth_source: str
     valid_ratio: float
     n_pixels: int
+    depth_mad_m: float = 0.0
+    depth_iqr_m: float = 0.0
+    reliable: bool = True
+    reliability: str = "ok"
     height_m: Optional[float] = None
     ground_applied: bool = False
     contact_3d: Optional[Tuple[float, float, float]] = None
@@ -152,6 +156,10 @@ class ObjectEstimate:
             "depth_source": self.depth_source,
             "valid_ratio": round(float(self.valid_ratio), 4),
             "n_pixels": int(self.n_pixels),
+            "depth_mad_m": round(float(self.depth_mad_m), 4),
+            "depth_iqr_m": round(float(self.depth_iqr_m), 4),
+            "reliable": bool(self.reliable),
+            "reliability": self.reliability,
             "height_m": None if self.height_m is None else round(float(self.height_m), 4),
             "ground_applied": bool(self.ground_applied),
             "contact_3d": None
@@ -253,6 +261,27 @@ class ObjectAggregator:
                 skipped.append({"class": d.class_name, "reason": "bad_disparity"})
                 continue
             Z = f * self.calib.baseline_m / d_med
+            roi_depth = f * self.calib.baseline_m / np.maximum(roi_disp, 1e-6)
+            z_med = float(np.median(roi_depth))
+            depth_mad = float(np.median(np.abs(roi_depth - z_med)))
+            depth_iqr = float(np.percentile(roi_depth, 75) - np.percentile(roi_depth, 25))
+            reliable = (
+                depth_mad <= self.cfg.max_depth_mad_m
+                and depth_iqr <= self.cfg.max_depth_iqr_m
+            )
+            reliability = "ok"
+            if not reliable:
+                reliability = "depth_spread"
+            if self.cfg.drop_unreliable and not reliable:
+                skipped.append(
+                    {
+                        "class": d.class_name,
+                        "reason": "unreliable_depth",
+                        "depth_mad_m": round(depth_mad, 4),
+                        "depth_iqr_m": round(depth_iqr, 4),
+                    }
+                )
+                continue
             u_c, v_c = d.center
             X = (u_c - cx) * Z / f
             Y = (v_c - cy) * Z / f
@@ -292,6 +321,10 @@ class ObjectAggregator:
                     depth_source=source,
                     valid_ratio=float(ratio),
                     n_pixels=n_valid,
+                    depth_mad_m=depth_mad,
+                    depth_iqr_m=depth_iqr,
+                    reliable=reliable,
+                    reliability=reliability,
                     height_m=height_m,
                     ground_applied=applied,
                     contact_3d=contact,

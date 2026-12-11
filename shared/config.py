@@ -198,6 +198,10 @@ class ObjectConfig:
     bbox_shrink: float = 0.15
     min_valid_ratio: float = 0.20
     min_pixels: int = 200
+    # 物体级 3D 可靠性：框内深度的中位绝对偏差/IQR 超过阈值就标记为不可靠。
+    max_depth_mad_m: float = 0.08
+    max_depth_iqr_m: float = 0.15
+    drop_unreliable: bool = False
     # 需要地面约束的类别；"*" 表示全部
     ground_classes: str = "object,box,cup,bottle,chair"
     ground_band: float = 0.45       # 取图像底部多少比例拟合地面（越大越能覆盖远处地面）

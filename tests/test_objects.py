@@ -73,9 +73,27 @@ class TestAggregator(unittest.TestCase):
 
     def test_object_json_contract(self):
         d = self.result.objects[0].to_dict()
-        for key in ("class", "center_3d", "bbox_2d", "confidence", "depth_source"):
+        for key in ("class", "center_3d", "bbox_2d", "confidence", "depth_source",
+                    "depth_mad_m", "depth_iqr_m", "reliable", "reliability"):
             self.assertIn(key, d)
         self.assertEqual(len(d["center_3d"]), 3)
+
+    def test_depth_spread_marks_object_unreliable(self):
+        x1, y1, x2, y2 = self.render.objects[0]["bbox_xyxy"]
+        fused = FusedDisparity(
+            disp=self.render.disp.copy(),
+            valid=self.render.valid.copy(),
+            source=np.full(self.render.disp.shape, SOURCE_SGBM, np.uint8),
+            stats={},
+        )
+        roi = fused.disp[y1 : y2 + 1, x1 : x2 + 1]
+        roi[:, ::2] = 8.0
+        roi[:, 1::2] = 40.0
+        fused.valid[y1 : y2 + 1, x1 : x2 + 1] = True
+        res = ObjectAggregator(self.calib, ObjectConfig()).aggregate(self.dets[:1], fused)
+        self.assertEqual(len(res.objects), 1)
+        self.assertFalse(res.objects[0].reliable)
+        self.assertEqual(res.objects[0].reliability, "depth_spread")
 
     def test_skips_object_without_valid_pixels(self):
         fused = FusedDisparity(

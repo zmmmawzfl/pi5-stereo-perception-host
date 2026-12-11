@@ -4,6 +4,7 @@
 
 发布：
   /stereo/points          sensor_msgs/PointCloud2  彩色点云（已体素降采样）
+  /stereo/obstacle_points sensor_msgs/PointCloud2  可选；去掉不可靠物体框内的点，给 Nav2
   /stereo/left/image_rect sensor_msgs/Image        bgr8 校正左图
   /stereo/depth           sensor_msgs/Image        16UC1，单位 mm，0=无效
   /stereo/motion_mask     sensor_msgs/Image        mono8，0/255；仅 motion.enabled=1 时发布
@@ -35,7 +36,7 @@ from typing import Optional
 import numpy as np
 
 from pc.calib.calibrate import CalibrationResult
-from pc.depth.pointcloud import cloud_from_result
+from pc.depth.pointcloud import cloud_from_result, exclude_points_in_boxes
 from pc.pipeline import build_pipeline
 from pc.receive import preview as web_preview
 from pc.receive.sources import PairFeed
@@ -221,6 +222,11 @@ def run(args: argparse.Namespace) -> int:
     node = Node("stereo_perception")
     qos = qos_profile_sensor_data
     cloud_pub = node.create_publisher(PointCloud2, cfg.pointcloud.cloud_topic, qos)
+    obstacle_pub = None
+    if cfg.pointcloud.publish_obstacle_cloud:
+        obstacle_pub = node.create_publisher(
+            PointCloud2, cfg.pointcloud.obstacle_cloud_topic, qos
+        )
     image_pub = node.create_publisher(Image, cfg.pointcloud.left_image_topic, qos)
     depth_pub = node.create_publisher(Image, cfg.pointcloud.depth_topic, qos)
     info_pub = node.create_publisher(CameraInfo, cfg.pointcloud.camera_info_topic, qos)
@@ -230,6 +236,8 @@ def run(args: argparse.Namespace) -> int:
         motion_pub = node.create_publisher(Image, cfg.pointcloud.motion_mask_topic, qos)
     if rclpy.ok():
         extra = f" motion={cfg.pointcloud.motion_mask_topic}" if motion_pub is not None else ""
+        if obstacle_pub is not None:
+            extra += f" obstacle={cfg.pointcloud.obstacle_cloud_topic}"
         node.get_logger().info(
             f"publishing cloud={cfg.pointcloud.cloud_topic} depth={cfg.pointcloud.depth_topic} "
             f"objects={cfg.pointcloud.objects_topic} voxel={voxel}m rate={rate_hz}Hz{extra}"
@@ -260,6 +268,15 @@ def run(args: argparse.Namespace) -> int:
         cloud_pub.publish(_pack_pointcloud2(
             PointCloud2, PointField, points, colors, frame_id, stamp, cloud_colors=cloud_colors,
         ))
+        if obstacle_pub is not None:
+            bad_boxes = [o.bbox_2d for o in result.objects if not o.reliable]
+            obstacle_points, obstacle_colors = exclude_points_in_boxes(
+                points, colors, calib, bad_boxes, cfg.pointcloud.obstacle_box_margin_px,
+            )
+            obstacle_pub.publish(_pack_pointcloud2(
+                PointCloud2, PointField, obstacle_points, obstacle_colors, frame_id, stamp,
+                cloud_colors=cloud_colors,
+            ))
         if not args.no_images:
             image_pub.publish(_pack_image(Image, result.rectified_left, "bgr8", frame_id, stamp))
             depth_pub.publish(_pack_image(Image, result.depth, "16UC1", frame_id, stamp))

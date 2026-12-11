@@ -2,6 +2,7 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 
@@ -10,7 +11,7 @@ from pc.depth.filters import (
     radius_outlier_mask,
     statistical_outlier_mask,
 )
-from pc.depth.pointcloud import read_ply, write_ply
+from pc.depth.pointcloud import exclude_points_in_boxes, read_ply, write_ply
 
 
 class PointCloudFilterTest(unittest.TestCase):
@@ -52,6 +53,29 @@ class PointCloudFilterTest(unittest.TestCase):
         out_pts, out_cols = filter_points(pts, cols, np.array([True, False]))
         np.testing.assert_array_equal(out_pts, [[0.0, 0.0, 0.0]])
         np.testing.assert_array_equal(out_cols, [[10, 20, 30]])
+
+    def test_exclude_points_in_boxes_projects_and_keeps_colors_aligned(self):
+        calib = SimpleNamespace(focal_px=100.0, cx=50.0, cy=40.0)
+        pts = np.array([
+            [0.0, 0.0, 1.0],     # u=50, v=40 -> inside
+            [0.2, 0.0, 1.0],     # u=70 -> outside
+            [-0.2, 0.0, 1.0],    # u=30 -> outside
+            [0.0, 0.0, -1.0],    # behind camera -> keep
+        ], np.float32)
+        cols = np.array([[1, 2, 3], [4, 5, 6], [7, 8, 9], [10, 11, 12]], np.uint8)
+        out_pts, out_cols = exclude_points_in_boxes(pts, cols, calib, [(45, 35, 55, 45)])
+        np.testing.assert_array_equal(out_pts, [pts[1], pts[2], pts[3]])
+        np.testing.assert_array_equal(out_cols, [cols[1], cols[2], cols[3]])
+
+    def test_exclude_points_in_boxes_margin_and_empty(self):
+        calib = SimpleNamespace(focal_px=100.0, cx=50.0, cy=40.0)
+        pts = np.array([[0.2, 0.0, 1.0]], np.float32)
+        cols = np.array([[4, 5, 6]], np.uint8)
+        inside, _ = exclude_points_in_boxes(pts, cols, calib, [(45, 35, 55, 45)], margin_px=25)
+        self.assertEqual(len(inside), 0)
+        same_pts, same_cols = exclude_points_in_boxes(pts, cols, calib, [])
+        np.testing.assert_array_equal(same_pts, pts)
+        np.testing.assert_array_equal(same_cols, cols)
 
     def test_ply_roundtrip_is_bgr(self):
         pts = np.array([[1.0, 2.0, 3.0], [-4.0, 5.0, -6.0]], np.float32)

@@ -165,6 +165,7 @@ FusedDisparity(disp, valid, source: uint8 HxW, stats: dict)
 | `/stereo/left/image_rect` | `sensor_msgs/Image` | `encoding=bgr8`，校正后左图 |
 | `/stereo/left/camera_info` | `sensor_msgs/CameraInfo` | 校正内参；`D=0`，`K=P1[:3,:3]`，`P=P1` |
 | `/stereo/objects` | `std_msgs/String` | JSON：`pair_id/objects/coverage/timings_ms/skew_ms`；每个 object 带 `depth_mad_m/depth_iqr_m/reliable/reliability`；`motion.enabled=true` 时多一个 `motion` |
+| `/stereo/obstacle_points` | `sensor_msgs/msg/PointCloud2` | 可选；仅 `pointcloud.publish_obstacle_cloud=true` 时发布；从全景点云中剔除 `reliable=false` 的 2D 框内的点，给 Nav2 避障；`/stereo/points` 不变 |
 
 点云与 PLY 均为左相机光学坐标（米；X 右、Y 下、Z 前），不发布 normals。两种 ROS 格式**在同一个话题上二选一**：小端（`is_bigendian=false`），`height=1`，`row_step=16 × width`；`x/y/z:FLOAT32` 位于偏移 0/4/8，所有字段 `count=1`。
 
@@ -191,6 +192,7 @@ FusedDisparity(disp, valid, source: uint8 HxW, stats: dict)
 算力相关的三项：
 
 - `sgbm.num_disparities`：dataclass 默认 96（必须是 16 的倍数）；`pc640*.yaml` 同时设了 `min_depth_m: 0.5`，实际自动取 N=80，自动值优先。
+- `sgbm.block_size` / `sgbm.p1` / `sgbm.p2`：`p1=0`/`p2=0` 时按 `8*bs²`/`32*bs²` 自动跟块大小；改 `block_size` 不需要再手改 200/800。
 - `sgbm.min_depth_m` / `sgbm.max_disparities`：>0 时按 `f*B/Z` 自动算视差范围（向上取 16 的倍数，
   上限 max_disparities，默认 256），解决"96 只够测到 ~1 m"的近距盲区；0 = 关闭自动。
 - `sgbm.postprocess`：`none | median | wls`，默认 none。median 用 3/5 中值去孤立尖刺并补 1 px 洞
@@ -206,6 +208,10 @@ FusedDisparity(disp, valid, source: uint8 HxW, stats: dict)
 - `detect.model_path`：Linux/NVIDIA 指向 `.engine`，macOS 指向 `.mlpackage`；
   `detect.device: auto` 会按平台解析（`.mlpackage` 固定为 cpu 输入侧，模型由 CoreML 执行）。
 - `pointcloud.voxel_size_m`：默认 0.03；`0` 关闭体素降采样。
+- `pointcloud.publish_obstacle_cloud`：默认 `false`；打开后额外发布 `/stereo/obstacle_points`，
+  把不可靠物体框（`reliable=false`）内的点剔掉。点云仍按左相机光学坐标输出；全景点云
+  `/stereo/points` 不受影响，避免 Nav2 的地面/墙体被一起删掉。
+- `pointcloud.obstacle_box_margin_px`：剔除框的外扩像素，默认 0；用于覆盖 2D 框的定位误差。
 - `stream.width` / `stream.height`：推流尺寸（0 = 原样）。Pi 默认由 ISP 直接把 1640×1232 全视场
   缩到 640×480，Python 不再 `INTER_AREA`；旧路径可把 `camera.isp_output` 设为 `false`。带宽从
   1640 的 174 KB/帧降到 640 的 49 KB/帧；PC 的 `camera.width/height` 必须改成同一尺寸，否则

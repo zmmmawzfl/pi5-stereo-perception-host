@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import TYPE_CHECKING, Tuple
+from typing import TYPE_CHECKING, Sequence, Tuple
 
 import cv2
 import numpy as np
@@ -148,7 +148,41 @@ def cloud_from_result(
         voxel_size_m=voxel_size_m,
     )
 
-    return points, colors
+
+def exclude_points_in_boxes(
+    points: np.ndarray,
+    colors: np.ndarray,
+    calib: CalibrationResult,
+    boxes_xyxy: Sequence[Tuple[float, float, float, float]],
+    margin_px: float = 0.0,
+) -> Tuple[np.ndarray, np.ndarray]:
+    """从已生成的点云里剔除落在 2D 框内的点。
+
+    框坐标是校正后左图坐标，点云是相机坐标系。只用于生成避障用的局部
+    点云；全景点云仍保留，避免把机器人的地面/墙体一起删掉。
+    """
+    pts = np.asarray(points, dtype=np.float32).reshape(-1, 3)
+    cols = np.asarray(colors, dtype=np.uint8).reshape(-1, 3)
+    if len(pts) != len(cols):
+        raise ValueError(f"点数与颜色数不一致: {len(pts)} vs {len(cols)}")
+    if not boxes_xyxy or len(pts) == 0:
+        return pts.copy(), cols.copy()
+    z = pts[:, 2].astype(np.float64, copy=False)
+    front = z > 1e-6
+    u = np.full(len(pts), -1.0, dtype=np.float64)
+    v = np.full(len(pts), -1.0, dtype=np.float64)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        u[front] = calib.focal_px * pts[front, 0] / z[front] + calib.cx
+        v[front] = calib.focal_px * pts[front, 1] / z[front] + calib.cy
+    keep = np.ones(len(pts), dtype=bool)
+    m = float(margin_px)
+    for box in boxes_xyxy:
+        x1, y1, x2, y2 = (float(val) for val in box)
+        x1, x2 = min(x1, x2), max(x1, x2)
+        y1, y2 = min(y1, y2), max(y1, y2)
+        inside = front & (u >= x1 - m) & (u <= x2 + m) & (v >= y1 - m) & (v <= y2 + m)
+        keep &= ~inside
+    return pts[keep].copy(), cols[keep].copy()
 
 
 def write_ply(path: str | Path, points: np.ndarray, colors: np.ndarray) -> Path:

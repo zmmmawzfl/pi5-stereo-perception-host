@@ -34,6 +34,15 @@ class SgbmEquivalenceTest(unittest.TestCase):
         self.assertTrue(actual.flags.c_contiguous)
         np.testing.assert_array_equal(actual.view(np.uint8), expected.view(np.uint8))
 
+    def test_penalties_auto_follow_block_size(self):
+        for block_size in (3, 5, 7):
+            with self.subTest(block_size=block_size):
+                m = SGBMMatcher(SgbmConfig(num_disparities=16, block_size=block_size))
+                self.assertEqual(m.cfg.p1, 0)
+                self.assertEqual(m.cfg.p2, 0)
+                self.assertEqual(m.matcher.getP1(), 8 * block_size * block_size)
+                self.assertEqual(m.matcher.getP2(), 32 * block_size * block_size)
+
     def test_restore_matches_reference_without_mutating_work_images(self):
         rng = np.random.default_rng(47)
         image = np.zeros((29, 59), np.uint8)

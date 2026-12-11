@@ -91,8 +91,9 @@ class SgbmConfig:
     # 64/96 是实时主线的推荐档位；128 留给近距离/高精度离线场景
     num_disparities: int = 96
     block_size: int = 5
-    p1: int = 8 * 5 * 5
-    p2: int = 32 * 5 * 5
+    # 0 = 按 block_size 自动取 8*bs^2 / 32*bs^2；改块大小时不会留下旧惩罚
+    p1: int = 0
+    p2: int = 0
     uniqueness_ratio: int = 10
     speckle_window_size: int = 150
     speckle_range: int = 2
@@ -167,6 +168,10 @@ class PointCloudConfig:
     stride: int = 2                     # 像素采样步长，先稀疏再体素
     frame_id: str = "camera_left"
     cloud_topic: str = "/stereo/points"
+    # 可选：给 Nav2 的避障点云，去掉不可靠物体框内的点；全景点云保持不变。
+    publish_obstacle_cloud: bool = False
+    obstacle_cloud_topic: str = "/stereo/obstacle_points"
+    obstacle_box_margin_px: float = 0.0
     objects_topic: str = "/stereo/objects"
     left_image_topic: str = "/stereo/left/image_rect"
     depth_topic: str = "/stereo/depth"
@@ -181,6 +186,10 @@ class PointCloudConfig:
             raise ValueError(f"pointcloud.stride 必须 >=1，当前 {self.stride}")
         if float(self.publish_rate_hz) <= 0:
             raise ValueError(f"pointcloud.publish_rate_hz 必须 >0，当前 {self.publish_rate_hz}")
+        if float(self.obstacle_box_margin_px) < 0:
+            raise ValueError(f"pointcloud.obstacle_box_margin_px 不能为负，当前 {self.obstacle_box_margin_px}")
+        if self.publish_obstacle_cloud and not str(self.obstacle_cloud_topic).strip():
+            raise ValueError("pointcloud.publish_obstacle_cloud=true 时 obstacle_cloud_topic 不能为空")
 
 
 @dataclass

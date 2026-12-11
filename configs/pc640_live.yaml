@@ -35,3 +35,6 @@ pointcloud:
   voxel_size_m: 0.005
   stride: 1
   max_depth_m: 6.0
+  # 给 Nav2 的避障点云：去掉不可靠物体框内的点；/stereo/points 仍是全景点云。
+  publish_obstacle_cloud: true
+  obstacle_cloud_topic: /stereo/obstacle_points

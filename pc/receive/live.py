@@ -167,6 +167,7 @@ def main(argv: Optional[list[str]] = None) -> int:
             "coverage": float(result.fused.coverage),
             "cloud_points": cloud_points,
             "age_ms": result.meta.get("age_ms"),
+            "detections_cached": bool(result.meta.get("detections_cached", False)),
         }
         if result.motion is not None:
             record["motion"] = result.motion.to_dict()

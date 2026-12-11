@@ -23,6 +23,7 @@ def summarize(values: Iterable[float]) -> Dict[str, Any]:
             "p25": None,
             "p75": None,
             "p90": None,
+            "p95": None,
             "min": None,
             "max": None,
         }
@@ -34,6 +35,7 @@ def summarize(values: Iterable[float]) -> Dict[str, Any]:
         "p25": float(np.percentile(arr, 25)),
         "p75": float(np.percentile(arr, 75)),
         "p90": float(np.percentile(arr, 90)),
+        "p95": float(np.percentile(arr, 95)),
         "min": float(arr.min()),
         "max": float(arr.max()),
     }

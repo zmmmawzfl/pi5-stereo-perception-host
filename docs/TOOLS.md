@@ -2,6 +2,17 @@
 
 这些工具不接实时主线，用来做 A/B、参数扫描和边界测量。默认管线不会因为跑过它们而改变。
 
+## JPEG 质量 A/B
+
+`tools.jpeg_quality_ab` 把同一批录制帧按 q90/q80/q75 重编码，再跑同一条 pipeline，报告覆盖率、深度中位、相邻帧抖动、编码耗时和每对大小。没有真实距离真值，只能看相对变化。
+
+```bash
+python -m tools.jpeg_quality_ab --replay-root runs/weekend/real_desk_20261204 \
+  --qualities 90 80 75 --max-pairs 30
+```
+
+2026-12-11 实测 q90/q80/q75 覆盖率 26.86/25.80/26.03%，编码 p50 2.66/2.43/2.18 ms，每对 96.5/71.2/53.0 KB；q90 覆盖最好，保留默认 q90。
+
 ## 点云 ROR / SOR
 
 `tools.pointcloud_filter_ab` 读本项目的二进制 PLY，先按体素降采样，再分别跑半径离群（ROR）和统计离群（SOR），输出四份 PLY 和 `report.json`。

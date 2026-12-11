@@ -57,6 +57,7 @@ class FrameResult:
             "disparity": self.fused.stats,
             "ground": self.aggregate.diagnostics.get("ground_plane"),
             "skipped": self.aggregate.diagnostics.get("skipped", []),
+            "detections_cached": bool(self.meta.get("detections_cached", False)),
             "learned": None
             if self.learned is None
             else {"source": self.learned.source, "latency_ms": round(self.learned.latency_ms, 3)},
@@ -135,6 +136,8 @@ class StereoPipeline:
             else None
         )
         self._frame_id = 0
+        self._detect_tick = 0
+        self._last_detections: List[Detection] = []
 
     # ------------------------------------------------------------------ #
     def process(
@@ -195,9 +198,17 @@ class StereoPipeline:
             fused.stats["temporal"] = temporal.to_dict()
             timings["temporal"] = (time.perf_counter() - t) * 1000.0
 
-        t = time.perf_counter()
-        detections = self.detector.detect(rect_l)
-        timings["detect"] = (time.perf_counter() - t) * 1000.0
+        every = max(1, int(self.cfg.detect.every))
+        cached = bool(self._last_detections) and self._detect_tick % every != 0
+        if cached:
+            detections = self._last_detections
+            timings["detect"] = 0.0
+        else:
+            t = time.perf_counter()
+            detections = self.detector.detect(rect_l)
+            timings["detect"] = (time.perf_counter() - t) * 1000.0
+            self._last_detections = detections
+        self._detect_tick += 1
 
         t = time.perf_counter()
         aggregate = self.aggregator.aggregate(detections, fused, rect_l)
@@ -221,7 +232,7 @@ class StereoPipeline:
             learned=learned,
             motion=motion,
             temporal=temporal,
-            meta={"detector": self.detector.name},
+            meta={"detector": self.detector.name, "detections_cached": cached},
         )
         self._frame_id += 1
         return result

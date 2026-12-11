@@ -104,6 +104,18 @@ class TestPipeline(unittest.TestCase):
         self.assertEqual(p.sgbm.cfg.num_disparities, expected)
         self.assertEqual(p.sgbm.cfg.num_disparities % 16, 0)
 
+    def test_detect_can_reuse_boxes_between_frames(self):
+        cfg = load_config(None, {"detect.every": 2})
+        p = StereoPipeline(cfg, self.calib)
+        first = p.process(self.render.left, self.render.right, pair_id=0)
+        second = p.process(self.render.left, self.render.right, pair_id=1)
+        third = p.process(self.render.left, self.render.right, pair_id=2)
+        self.assertFalse(first.meta["detections_cached"])
+        self.assertTrue(second.meta["detections_cached"])
+        self.assertFalse(third.meta["detections_cached"])
+        self.assertEqual(second.timings_ms["detect"], 0.0)
+        self.assertEqual(len(second.objects), len(first.objects))
+
     def test_depth_accuracy(self):
         rows = object_error_rows(self.result.objects, self.render.objects)
         self.assertEqual(len(rows), 3)

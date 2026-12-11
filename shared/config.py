@@ -191,6 +191,11 @@ class DetectConfig:
     imgsz: int = 640
     classes: Optional[str] = None  # 逗号分隔
     device: str = "auto"  # auto | 0(CUDA) | mps | cpu；.mlpackage 固定走 CoreML
+    every: int = 1  # >1 时复用上一帧检测框，降低检测阶段延迟
+
+    def __post_init__(self) -> None:
+        if int(self.every) < 1:
+            raise ValueError(f"detect.every 必须 >=1，当前 {self.every}")
 
 
 @dataclass

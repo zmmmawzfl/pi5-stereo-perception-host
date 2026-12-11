@@ -38,3 +38,5 @@ pointcloud:
   # 给 Nav2 的避障点云：去掉不可靠物体框内的点；/stereo/points 仍是全景点云。
   publish_obstacle_cloud: true
   obstacle_cloud_topic: /stereo/obstacle_points
+  # 动态档 ROS 发布上限；不是保证值，打包/消费端慢时只发最新一帧。
+  publish_rate_hz: 30.0

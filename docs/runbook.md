@@ -60,7 +60,7 @@ ssh -N -L 127.0.0.1:8080:127.0.0.1:8080 <USER>@<HOST_IP>
 micromamba activate ros
 python -m pc.ros2.pointcloud_node \
   --config configs/pc640.yaml --calib data/calib/stereo_calib_640.npz \
-  --endpoint tcp://<EDGE_IP>:5555 --cloud-colors packed-rgb --publish-hz 10 \
+  --endpoint tcp://<EDGE_IP>:5555 --cloud-colors packed-rgb --publish-hz 30 \
   --preview-port 8080
 
 # 另一个终端

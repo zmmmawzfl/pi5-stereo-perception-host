@@ -17,12 +17,12 @@ cd pi5-stereo-perception-host
 
 ```bash
 python -m pc.ros2.pointcloud_node \
-  --config configs/pc640.yaml --calib data/calib/stereo_calib_640.npz \
-  --endpoint tcp://<EDGE_IP>:5555 --cloud-colors packed-rgb --publish-hz 10 \
+  --config configs/pc640_live.yaml --calib data/calib/stereo_calib_640.npz \
+  --endpoint tcp://<EDGE_IP>:5555 --cloud-colors packed-rgb --publish-hz 30 \
   --preview-port 8080
 ```
 
-节点只订阅一次 Pi 流，每对图只算一次；预览每对都更新，ROS 按 10 Hz 取最新结果，慢时替换待发帧，不补发。10 Hz 是上限，不是保证值。
+节点只订阅一次 Pi 流，每对图只算一次；预览每对都更新，ROS 按配置频率取最新结果，慢时替换待发帧，不补发。动态档用 30 Hz 上限；30 Hz 是上限，不是保证值，实际会被点云打包和订阅端消费速度限制。
 
 终端 B：bridge 只绑回环。
 
@@ -37,7 +37,7 @@ ros2 run foxglove_bridge foxglove_bridge --ros-args \
 
 | 话题 | 类型 | 说明 |
 |---|---|---|
-| `/stereo/points` | `sensor_msgs/PointCloud2` | 默认独立 r/g/b；`packed-rgb` 是 `rgb:UINT32`，point_step 16 |
+| `/stereo/points` | `sensor_msgs/PointCloud2` | 全景点云；默认独立 r/g/b；`packed-rgb` 是 `rgb:UINT32`，point_step 16 |
 | `/stereo/depth` | `sensor_msgs/Image` (16UC1) | 毫米，0 无效 |
 | `/stereo/left/image_rect` | `sensor_msgs/Image` (bgr8) | 校正左图 |
 | `/stereo/left/camera_info` | `sensor_msgs/CameraInfo` | 校正后内参，D=0 |
@@ -46,6 +46,17 @@ ros2 run foxglove_bridge foxglove_bridge --ros-args \
 | `/stereo/obstacle_points` | `sensor_msgs/PointCloud2` | 可选；`pointcloud.publish_obstacle_cloud=true` 时发布，去掉不可靠物体框内的点，给 Nav2 用；`/stereo/points` 仍是全景点云 |
 
 QoS 是 sensor data（best effort）。点云 `frame_id=camera_left`，X 向右、Y 向下、Z 向前，单位米。固定相机不需要 `/tf`；换成 `base_link` 才需要和安装位置一致的外参。
+
+`ros2/launch/stereo_perception.launch.py` 默认仍用 `world -> camera_left` 的零外参，只适合固定相机显示。接 Nav2 时要显式给真实安装位置和姿态，例如：
+
+```bash
+ros2 launch ros2/launch/stereo_perception.launch.py \
+  parent_frame:=base_link \
+  camera_x:=0.10 camera_y:=0.00 camera_z:=0.45 \
+  camera_yaw:=0.0 camera_pitch:=0.0 camera_roll:=0.0
+```
+
+这些数值必须按实际安装测量，不能沿用示例；TF 不对时 Nav2 的高度过滤和代价地图都会错。
 
 ## Foxglove
 
@@ -76,6 +87,6 @@ python3 -m tools.foxglove_readonly_relay --listen-port 18766 --upstream-port 187
 `ros2/config/rtabmap.yaml` 和 `nav2_obstacle.yaml` 只是参数片段，尚未做运行期验收。两个已知问题：
 
 - TF 目前是光学系的单位变换，直接拿 `camera_left` 当 `base_link` 会把高度过滤弄错；
-- 点云是 10 Hz 上限、单帧局部观测，不是全局地图；RTAB-Map 的闭环/定位没有验收。
+- 点云发布频率由 `pointcloud.publish_rate_hz` 控制，动态档是 30 Hz 上限；它仍是单帧局部观测，不是全局地图；RTAB-Map 的闭环/定位没有验收。
 
 在补上真实外参和运行期测试之前，不要把这两份配置当成可用的导航链路。

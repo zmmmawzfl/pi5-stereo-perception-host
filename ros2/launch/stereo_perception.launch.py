@@ -14,26 +14,46 @@ from launch_ros.actions import Node
 
 
 def generate_launch_description():
+    config = LaunchConfiguration("config")
     calib = LaunchConfiguration("calib")
     endpoint = LaunchConfiguration("endpoint")
+    publish_hz = LaunchConfiguration("publish_hz")
     parent = LaunchConfiguration("parent_frame")
     child = LaunchConfiguration("child_frame")
+    camera_x = LaunchConfiguration("camera_x")
+    camera_y = LaunchConfiguration("camera_y")
+    camera_z = LaunchConfiguration("camera_z")
+    camera_yaw = LaunchConfiguration("camera_yaw")
+    camera_pitch = LaunchConfiguration("camera_pitch")
+    camera_roll = LaunchConfiguration("camera_roll")
     return LaunchDescription(
         [
-            DeclareLaunchArgument("calib", default_value="data/calib/stereo_calib.npz"),
+            DeclareLaunchArgument("config", default_value="configs/pc640_live.yaml"),
+            DeclareLaunchArgument("calib", default_value="data/calib/stereo_calib_640.npz"),
             DeclareLaunchArgument("endpoint", default_value="tcp://127.0.0.1:5555"),
+            DeclareLaunchArgument("publish_hz", default_value="30"),
             DeclareLaunchArgument("parent_frame", default_value="world"),
             DeclareLaunchArgument("child_frame", default_value="camera_left"),
+            # 固定相机显示用零外参；Nav2 必须改成真实安装位置和姿态。
+            DeclareLaunchArgument("camera_x", default_value="0.0"),
+            DeclareLaunchArgument("camera_y", default_value="0.0"),
+            DeclareLaunchArgument("camera_z", default_value="0.0"),
+            DeclareLaunchArgument("camera_yaw", default_value="0.0"),
+            DeclareLaunchArgument("camera_pitch", default_value="0.0"),
+            DeclareLaunchArgument("camera_roll", default_value="0.0"),
             Node(
                 package="tf2_ros",
                 executable="static_transform_publisher",
-                arguments=["0", "0", "0", "0", "0", "0", parent, child],
+                # static_transform_publisher 的位置参数顺序：x y z yaw pitch roll。
+                arguments=[camera_x, camera_y, camera_z,
+                           camera_yaw, camera_pitch, camera_roll, parent, child],
                 output="screen",
             ),
             ExecuteProcess(
                 cmd=[
                     "python3", "-m", "pc.ros2.pointcloud_node",
-                    "--calib", calib, "--endpoint", endpoint,
+                    "--config", config, "--calib", calib, "--endpoint", endpoint,
+                    "--publish-hz", publish_hz,
                 ],
                 output="screen",
             ),

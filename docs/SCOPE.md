@@ -35,7 +35,7 @@
 
 | 能力 | 状态 |
 |---|---|
-| 640 动态档（30 fps） | Pi 采集/推流 30.0 fps；Host 3 路在线 30.0 fps、0 drop、p50 61 ms、age p95 103 ms；端到端已验收 |
+| 640 动态档（30 fps） | Pi 采集/推流 30.0 fps；Host 3 路在线 30.0 fps、0 drop、p50 61 ms、Host 解码后→结果 age p95 103 ms；端到端已验收 |
 | 30/40 fps 采集 | 30 fps 是默认；40 fps 实验可用，Mac 单管线约 19 fps |
 | 双目标定 | fpc_down，1640 RMS 0.542 px / 640 0.204 px |
 | 点云 | 5 mm 约 10k–13k 点/帧；默认 0.03 m |

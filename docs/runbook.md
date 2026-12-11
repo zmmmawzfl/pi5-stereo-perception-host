@@ -37,7 +37,7 @@ python3 -m tools.check_calib --root /path/to/pi5-stereo-perception-edge/data/rec
 先 Host、后 Edge。Edge 的 PUB 不保留历史，顺序反了会丢首帧。
 
 ```bash
-# Host（默认 30 fps、4 路、逐帧预览）
+# Host（默认 30 fps、3 路、逐帧预览）
 python -m pc.receive.live
 
 # Edge（默认 30 fps）

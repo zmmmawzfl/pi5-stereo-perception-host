@@ -34,7 +34,7 @@ def pair(i: int) -> PairFrame:
 class PipelinePoolTest(unittest.TestCase):
     def test_auto_workers(self):
         self.assertEqual(auto_workers(15), 1)
-        self.assertEqual(auto_workers(30), 4)
+        self.assertEqual(auto_workers(30), 3)
         self.assertEqual(auto_workers(40), 4)
 
     def test_parallel_runs_all_pairs(self):

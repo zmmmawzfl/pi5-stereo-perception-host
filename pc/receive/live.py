@@ -42,6 +42,8 @@ def main(argv: Optional[list[str]] = None) -> int:
     ap.add_argument("--save-every", type=int, default=30, help="每 N 对存一次可视化，0 关闭")
     ap.add_argument("--save-cloud-every", type=int, default=0,
                     help="每 N 对存一次体素降采样点云 PLY，0 关闭")
+    ap.add_argument("--cloud-every", type=int, default=3,
+                    help="每 N 对生成一次预览点云；默认 3，给 30 fps 留出余量")
     ap.add_argument("--preview-port", type=int, default=None,
                     help="浏览器预览端口；默认在线 8080，回放 0（关闭）")
     ap.add_argument("--preview-host", default="0.0.0.0")
@@ -122,9 +124,10 @@ def main(argv: Optional[list[str]] = None) -> int:
 
     frames = 0
     timings = []
+    frame_times: list[float] = []
     recent = collections.deque(maxlen=120)
     monitor = ResourceMonitor()
-    t_start = time.time()
+    t_start: Optional[float] = None
 
     def handle(outcome) -> None:
         nonlocal frames
@@ -133,11 +136,16 @@ def main(argv: Optional[list[str]] = None) -> int:
         result.meta["pair_id"] = item.pair_id
         if getattr(item, "recv_ns", 0):
             result.meta["age_ms"] = (time.time_ns() - int(item.recv_ns)) / 1e6
-        if cloud_worker is not None:
+        cloud_submitted = False
+        if cloud_worker is not None and frames % max(args.cloud_every, 1) == 0:
             cloud_worker.submit(item.pair_id, result)
+            cloud_submitted = True
         cloud_points = None
         if args.save_cloud_every and (frames + 1) % args.save_cloud_every == 0:
-            cloud = cloud_worker.get(item.pair_id, timeout_s=2.0) if cloud_worker else None
+            cloud = (
+                cloud_worker.get(item.pair_id, timeout_s=2.0)
+                if cloud_worker is not None and cloud_submitted else None
+            )
             if cloud is None:
                 cloud = cloud_from_result(
                     result, calib,
@@ -168,7 +176,9 @@ def main(argv: Optional[list[str]] = None) -> int:
 
         timings.append(result.timings_ms["total"])
         frames += 1
-        recent.append(time.time())
+        now = time.time()
+        frame_times.append(now)
+        recent.append(now)
         if preview_worker is not None and (frames % max(args.preview_every, 1) == 0):
             now = recent[-1]
             span = now - recent[0] if len(recent) > 1 else 0.0
@@ -211,6 +221,8 @@ def main(argv: Optional[list[str]] = None) -> int:
     pending = 0
     try:
         for item in feed:
+            if t_start is None:
+                t_start = time.time()
             pool.submit(item)
             pending += 1
             while pending >= max(2, workers):
@@ -233,11 +245,14 @@ def main(argv: Optional[list[str]] = None) -> int:
         if feed.stats is not None:
             print(json.dumps({"pairing": feed.stats.as_dict()}, ensure_ascii=False))
 
-    elapsed = max(time.time() - t_start, 1e-6)
+    elapsed = max(time.time() - (t_start or time.time()), 1e-6)
+    active_span = max(frame_times[-1] - frame_times[0], 1e-6) if len(frame_times) > 1 else 0.0
+    steady_fps = (frames - 1) / active_span if active_span > 0 else 0.0
     summary = {
         "pairs": frames,
         "elapsed_s": elapsed,
-        "fps": frames / elapsed,
+        "fps": steady_fps,
+        "fps_wall": frames / elapsed,
         "workers": workers,
         "opencv_threads": opencv_threads,
         "timings_ms": summarize(timings),

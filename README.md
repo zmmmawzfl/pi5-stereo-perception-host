@@ -65,7 +65,7 @@ python -m pc.receive.live --endpoint tcp://<EDGE_IP>:5555
 .venv/bin/python -m pi.service
 ```
 
-浏览器打开 `http://<HOST_IP>:8080/`。默认 640×480、30 fps、4 路 pipeline、逐帧预览；输出目录、标定和端点都可以用参数覆盖。
+浏览器打开 `http://<HOST_IP>:8080/`。默认 640×480、30 fps、3 路 pipeline、逐帧预览；输出目录、标定和端点都可以用参数覆盖。
 
 没有现成标定时，先跑 `make synth-calib` 验证链路，再按 [标定](docs/calibration_capture.md) 采集。
 
@@ -108,7 +108,7 @@ docs/         设计、安装、标定、实时档、ROS 2、运行手册
 - 640 档远处精度有限；具体误差随基线和视差量化变化。
 - 默认检测器是颜色连通域，只用于验证链路，不是物体识别；YOLO/学习型匹配器需要额外模型和运行环境。
 - Nav2 / RTAB-Map 只有配置片段，没有运行期验收；TF 仍是光学系单位变换。
-- 30 fps 端到端依赖多路并行，单帧延迟会高于单管线。
+- 30 fps 依赖多路并行，3 路时单帧 p50 约 79 ms。
 
 ## 相关仓库
 

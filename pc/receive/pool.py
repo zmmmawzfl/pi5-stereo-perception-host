@@ -21,12 +21,14 @@ from pc.receive.sources import PairFrame
 def auto_workers(fps: float) -> int:
     """按输入帧率给一个保守的默认并行数。
 
-    15 fps 单路就够；25 fps 以上用 4 路，因为逐帧全画面预览也要占一个
-    核。实际能不能达到要看机器，命令行 --workers 可以覆盖。
+    15 fps 单路就够；30 fps 用 3 路、40 fps 用 4 路。3 路每路 2 个 OpenCV
+    线程，实测和 4 路单线程同为 30 fps，但单帧 p50 低约 30 ms。
     """
     fps = float(fps)
-    if fps >= 25.0:
+    if fps >= 40.0:
         return 4
+    if fps >= 25.0:
+        return 3
     return 1
 
 

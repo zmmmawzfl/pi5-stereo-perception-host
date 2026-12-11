@@ -198,8 +198,9 @@ FusedDisparity(disp, valid, source: uint8 HxW, stats: dict)
 - `sgbm.postprocess`：`none | median | wls`，默认 none。median 用 3/5 中值去孤立尖刺并补 1 px 洞
   （`median_ksize`）；wls 是边缘感知滤波（`wls_lambda` / `wls_sigma_color`，需 opencv-contrib）。
   两者都会改变"有效像素"的定义，默认关；实测数据见 runbook §3.2。
-- `sgbm.fuse_texture_gate`：默认 `false`。融合阶段是否再按 5×5 局部纹理卡一道门；SGBM 已经按
-  `texture_threshold` 过滤过，重复卡会把通过左右一致性的点也丢掉（640×480 实测 32% → 16%）。
+ - `sgbm.fuse_texture_gate`：默认 `false`。只有为 `true` 时才按 5×5 局部纹理和
+   `sgbm.texture_threshold` 再卡一道门；SGBM 本身不使用这个阈值。实测开启会把通过左右
+   一致性、但纹理偏低的点也丢掉（640×480 覆盖 32% → 16%），所以默认关。
 - `sgbm.scale`：`(0,1]`，0.5 = 半分辨率匹配后视差上采样；要求 `min_disparity=0`。
 - `sgbm.roi_xywh`：归一化 `"x,y,w,h"`，只算关注区域；ROI 外像素一律无效。
 - `sgbm.learned_provider`：`auto | coreml | cuda | tensorrt | cpu`。macOS 原生用

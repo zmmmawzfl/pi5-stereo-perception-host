@@ -101,9 +101,9 @@ class SgbmConfig:
     mode: str = "sgbm_3way"
     lr_max_diff: float = 1.0
     texture_threshold: float = 6.0
-    # 融合阶段是否再按「局部纹理」卡一道门。SGBM 自己已经按 texture_threshold
-    # 过滤过；这里再卡一次会把通过左右一致性、只是纹理偏低的点也丢掉
-    # （640×480 实测覆盖率 32% -> 16%）。默认关。
+    # 融合阶段是否再按「局部纹理」卡一道门。SGBM 本身不用 texture_threshold；
+    # 只有这里为 True 时才按该阈值过滤。默认关，避免把通过左右一致性、纹理偏低
+    # 的点也丢掉（640×480 实测覆盖率 32% -> 16%）。
     fuse_texture_gate: bool = False
     min_valid_ratio: float = 0.05
     subpixel: bool = True

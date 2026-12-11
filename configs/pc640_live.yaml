@@ -13,7 +13,7 @@ calib:
 
 sgbm:
   min_depth_m: 0.5        # f*B/Z 自动取 N=80（近距 0.5 m）
-  texture_threshold: 4.0
+  texture_threshold: 4.0  # 仅 fuse_texture_gate=true 时生效；当前档关闭
   fuse_texture_gate: false
   postprocess: none       # median 单独无收益；WLS 会明显降覆盖，暂不默认
 

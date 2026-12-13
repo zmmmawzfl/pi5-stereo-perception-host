@@ -173,9 +173,10 @@ class SGBMMatcher:
                 small_valid.astype(np.uint8, copy=False), size, interpolation=cv2.INTER_NEAREST
             ).astype(bool)
         else:
-            # 下方原地屏蔽无效值，不与传入的工作图共享内存。
-            disp = small.astype(np.float32, order="C")
-            valid = small_valid.astype(bool, order="C")
+            # 已是目标 dtype/布局时复用数组，避免每帧再拷两份全图；下方会
+            # 原地屏蔽无效值，调用方之后不再使用 small/small_valid。
+            disp = small if small.dtype == np.float32 and small.flags.c_contiguous else small.astype(np.float32, order="C")
+            valid = small_valid if small_valid.dtype == bool and small_valid.flags.c_contiguous else small_valid.astype(bool, order="C")
         valid &= np.isfinite(disp) & (disp > 0.0)
         disp[~valid] = 0.0
 

@@ -81,27 +81,41 @@ def fit_ground_plane(
         idx = rng.choice(len(pts), max_points, replace=False)
         pts = pts[idx]
 
-    # 每个假设只抽取设计矩阵的三行；预测仍分次乘加，避免改变阈值边界上的舍入。
+    # 抽样顺序与逐假设求解必须保持不变；只把“预测 + 内点计数”按块向量化，
+    # 避免 250 次整幅 Python/NumPy 往返。最佳假设的内点仍用一维公式重算，
+    # 保证阈值边界上的舍入与旧实现一致。
     x, y, z = pts[:, :3].T
     design = np.column_stack([x, z, np.ones(len(pts))])
-    best_inliers: Optional[np.ndarray] = None
-    best_count = 0
-    for _ in range(int(iters)):
-        i = rng.choice(len(pts), 3, replace=False)
-        A = design[i]
-        if abs(np.linalg.det(A)) < 1e-9:
-            continue
-        try:
-            coef = np.linalg.solve(A, y[i])
-        except np.linalg.LinAlgError:
-            continue
-        pred = coef[0] * x + coef[1] * z + coef[2]
-        inliers = np.abs(y - pred) <= thresh_m
-        count = np.count_nonzero(inliers)
-        if count > best_count:
-            best_count = count
-            best_inliers = inliers
-    if best_inliers is None or best_count < 50:
+    n_hyp = int(iters)
+    if n_hyp <= 0:
+        return None
+    idxs = np.empty((n_hyp, 3), dtype=np.int64)
+    for k in range(n_hyp):
+        idxs[k] = rng.choice(len(pts), 3, replace=False)
+    A_all = design[idxs]
+    dets = np.linalg.det(A_all)
+    ok = np.abs(dets) >= 1e-9
+    coefs = np.full((n_hyp, 3), np.nan, dtype=np.float64)
+    if ok.any():
+        coefs[ok] = np.linalg.solve(
+            A_all[ok], y[idxs[ok]][..., None]
+        )[..., 0]
+    counts = np.full(n_hyp, -1, dtype=np.int64)
+    chunk = 32
+    for start in range(0, n_hyp, chunk):
+        c = coefs[start : start + chunk]
+        pred = c[:, 0, None] * x[None, :] + c[:, 1, None] * z[None, :] + c[:, 2, None]
+        counts[start : start + chunk] = np.count_nonzero(
+            np.abs(y[None, :] - pred) <= thresh_m, axis=1
+        )
+    counts[~ok] = -1
+    best = int(np.argmax(counts))
+    if counts[best] < 50:
+        return None
+    pred_best = coefs[best, 0] * x + coefs[best, 1] * z + coefs[best, 2]
+    best_inliers = np.abs(y - pred_best) <= thresh_m
+    best_count = int(np.count_nonzero(best_inliers))
+    if best_count < 50:
         return None
 
     # 最小二乘精修

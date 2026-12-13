@@ -162,8 +162,18 @@ class StereoPipeline:
             motion = self.motion.update(rect_l, pair_id)
             timings["motion"] = (time.perf_counter() - t) * 1000.0
 
+        # SGBM 和亚像素细化都需要灰度图；只转一次，避免每帧对左右图各转两遍。
+        # 灰度转换计入 sgbm 阶段，保证 timings 的 total 仍覆盖这段工作。
         t = time.perf_counter()
-        sgbm = self.sgbm.compute(rect_l, rect_r)
+        gray_l = gray_r = None
+        if self.cfg.sgbm.subpixel:
+            gray_l = rect_l if rect_l.ndim == 2 else _gray(rect_l)
+            gray_r = rect_r if rect_r.ndim == 2 else _gray(rect_r)
+
+        sgbm = self.sgbm.compute(
+            rect_l if gray_l is None else gray_l,
+            rect_r if gray_r is None else gray_r,
+        )
         timings["sgbm"] = (time.perf_counter() - t) * 1000.0
 
         learned: Optional[DisparityResult] = None
@@ -178,10 +188,9 @@ class StereoPipeline:
 
         if self.cfg.sgbm.subpixel and np.any(fused.valid):
             t = time.perf_counter()
-            gray_l = rect_l if rect_l.ndim == 2 else _gray(rect_l)
-            gray_r = rect_r if rect_r.ndim == 2 else _gray(rect_r)
             sub = refine_disparity_subpixel(gray_l, gray_r, fused.disp, fused.valid)
-            fused.disp = np.where(fused.valid, sub, 0.0).astype(np.float32)
+            # refine 已把无效像素置 0，无需再走一遍全图 where。
+            fused.disp = sub
             timings["subpixel"] = (time.perf_counter() - t) * 1000.0
 
         temporal: Optional[TemporalResult] = None

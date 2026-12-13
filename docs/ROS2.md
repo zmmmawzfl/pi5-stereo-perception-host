@@ -7,11 +7,13 @@
 2026-12-13 在 Mac 上用 RoboStack Humble 实测：
 
 ```bash
+mkdir -p $HOME/micromamba && cd $HOME/micromamba
 curl -Ls https://micro.mamba.pm/api/micromamba/osx-arm64/latest | tar -xj bin/micromamba
 export MAMBA_ROOT_PREFIX=$HOME/micromamba
 ~/micromamba/bin/micromamba create -n ros -c conda-forge -c robostack-staging \
   ros-humble-desktop ros-humble-navigation2 ros-humble-nav2-bringup \
   ros-humble-xacro ros-humble-robot-state-publisher ros-humble-tf2-tools pyzmq
+eval "$(~/micromamba/bin/micromamba shell hook -s bash)"
 ~/micromamba/bin/micromamba activate ros
 ```
 

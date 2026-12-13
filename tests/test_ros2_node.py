@@ -6,6 +6,8 @@ import numpy as np
 class _FakePointField:
     FLOAT32 = 7
     UINT8 = 2
+    UINT16 = 4
+    UINT32 = 6
 
     def __init__(self, **kwargs):
         self.__dict__.update(kwargs)
@@ -55,6 +57,48 @@ class Ros2NodeTest(unittest.TestCase):
         # 第一点：x,y,z 后是 BGR->RGB
         rec = np.frombuffer(msg.data[:16], dtype=np.uint8)
         self.assertEqual((rec[12], rec[13], rec[14]), (30, 20, 10))
+
+    def test_pack_object_cloud2_layout(self):
+        import pc.ros2.pointcloud_node as node
+        pts = np.array([[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]], np.float32)
+        cols = np.array([[10, 20, 30], [40, 50, 60]], np.uint8)  # BGR
+        ids = np.array([0, 3], np.uint16)
+        msg = node._pack_object_cloud2(
+            _FakePointCloud2, _FakePointField, pts, cols, ids, "camera_left", None
+        )
+        self.assertEqual((msg.width, msg.height, msg.point_step, msg.row_step), (2, 1, 20, 40))
+        self.assertEqual(len(msg.data), 40)
+        self.assertEqual([f.name for f in msg.fields],
+                         ["x", "y", "z", "r", "g", "b", "object_id"])
+        self.assertEqual([f.offset for f in msg.fields], [0, 4, 8, 12, 13, 14, 16])
+        rec = np.frombuffer(msg.data[:20], dtype=np.uint8)
+        self.assertEqual((rec[12], rec[13], rec[14]), (30, 20, 10))
+        self.assertEqual(int(np.frombuffer(msg.data[16:18], dtype="<u2")[0]), 0)
+        self.assertEqual(int(np.frombuffer(msg.data[36:38], dtype="<u2")[0]), 3)
+
+    def test_pack_object_cloud2_packed_rgb(self):
+        import pc.ros2.pointcloud_node as node
+        pts = np.array([[0.0, 0.0, 1.0]], np.float32)
+        cols = np.array([[10, 20, 30]], np.uint8)  # BGR
+        ids = np.array([7], np.uint16)
+        msg = node._pack_object_cloud2(
+            _FakePointCloud2, _FakePointField, pts, cols, ids, "camera_left", None,
+            cloud_colors="packed-rgb",
+        )
+        self.assertEqual(msg.point_step, 20)
+        self.assertEqual([f.name for f in msg.fields],
+                         ["x", "y", "z", "rgb", "object_id"])
+        self.assertEqual(int(np.frombuffer(msg.data[12:16], dtype="<u4")[0]), 0x001E140A)
+        self.assertEqual(int(np.frombuffer(msg.data[16:18], dtype="<u2")[0]), 7)
+
+    def test_object_cloud_config_validation(self):
+        from shared.config import PointCloudConfig
+        with self.assertRaises(ValueError):
+            PointCloudConfig(object_cloud_stride=0)
+        with self.assertRaises(ValueError):
+            PointCloudConfig(publish_object_clouds=True, object_cloud_topic=" ")
+        cfg = PointCloudConfig(publish_object_clouds=True)
+        self.assertEqual(cfg.object_cloud_topic, "/stereo/object_clouds")
 
     def test_pack_depth_image(self):
         import pc.ros2.pointcloud_node as node

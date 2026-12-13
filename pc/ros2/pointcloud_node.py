@@ -5,6 +5,7 @@
 发布：
   /stereo/points          sensor_msgs/PointCloud2  彩色点云（已体素降采样）
   /stereo/obstacle_points sensor_msgs/PointCloud2  可选；去掉不可靠物体框内的点，给 Nav2
+  /stereo/object_clouds   sensor_msgs/PointCloud2  可选；可靠框内局部点云，带 object_id
   /stereo/left/image_rect sensor_msgs/Image        bgr8 校正左图
   /stereo/depth           sensor_msgs/Image        16UC1，单位 mm，0=无效
   /stereo/motion_mask     sensor_msgs/Image        mono8，0/255；仅 motion.enabled=1 时发布
@@ -36,7 +37,7 @@ from typing import Optional
 import numpy as np
 
 from pc.calib.calibrate import CalibrationResult
-from pc.depth.pointcloud import cloud_from_result, exclude_points_in_boxes
+from pc.depth.pointcloud import cloud_from_result, exclude_points_in_boxes, points_in_bbox
 from pc.pipeline import build_pipeline
 from pc.receive import preview as web_preview
 from pc.receive.sources import PairFeed
@@ -91,6 +92,70 @@ def _pack_pointcloud2(PointCloud2, PointField, points: np.ndarray, colors: np.nd
         data["x"], data["y"], data["z"] = pts[:, 0], pts[:, 1], pts[:, 2]
         # 输入始终是 BGR；写入同名颜色，只由记录布局决定字节顺序。
         data["r"], data["g"], data["b"] = cols[:, 2], cols[:, 1], cols[:, 0]
+        msg.data = _ros_byte_array(data)
+    else:
+        msg.data = array("B")
+    return msg
+
+
+def _pack_object_cloud2(PointCloud2, PointField, points: np.ndarray, colors: np.ndarray,
+                        object_ids: np.ndarray, frame_id: str, stamp,
+                        cloud_colors: str = "separate") -> object:
+    """把多个框的局部点云拼成一条 PointCloud2，额外带 uint16 object_id。"""
+    pts = np.asarray(points, dtype=np.float32).reshape(-1, 3)
+    cols = np.asarray(colors, dtype=np.uint8).reshape(-1, 3)
+    ids = np.asarray(object_ids, dtype=np.uint16).reshape(-1)
+    n = len(pts)
+    if len(cols) != n or len(ids) != n:
+        raise ValueError(f"点数/颜色/object_id 不一致: {n}/{len(cols)}/{len(ids)}")
+    msg = PointCloud2()
+    msg.header.stamp = stamp
+    msg.header.frame_id = frame_id
+    msg.height = 1
+    msg.width = n
+    fields = [
+        PointField(name="x", offset=0, datatype=PointField.FLOAT32, count=1),
+        PointField(name="y", offset=4, datatype=PointField.FLOAT32, count=1),
+        PointField(name="z", offset=8, datatype=PointField.FLOAT32, count=1),
+    ]
+    if cloud_colors == "separate":
+        fields.extend([
+            PointField(name="r", offset=12, datatype=PointField.UINT8, count=1),
+            PointField(name="g", offset=13, datatype=PointField.UINT8, count=1),
+            PointField(name="b", offset=14, datatype=PointField.UINT8, count=1),
+        ])
+        dtype = np.dtype({
+            "names": ["x", "y", "z", "r", "g", "b", "object_id", "pad"],
+            "formats": ["<f4", "<f4", "<f4", "u1", "u1", "u1", "<u2", "u2"],
+            "offsets": [0, 4, 8, 12, 13, 14, 16, 18],
+            "itemsize": 20,
+        })
+    elif cloud_colors == "packed-rgb":
+        fields.append(PointField(name="rgb", offset=12, datatype=PointField.UINT32, count=1))
+        dtype = np.dtype({
+            "names": ["x", "y", "z", "rgb", "object_id", "pad"],
+            "formats": ["<f4", "<f4", "<f4", "<u4", "<u2", "u2"],
+            "offsets": [0, 4, 8, 12, 16, 18],
+            "itemsize": 20,
+        })
+    else:
+        raise ValueError(f"不支持的点云颜色格式 {cloud_colors!r}")
+    fields.append(PointField(name="object_id", offset=16,
+                             datatype=PointField.UINT16, count=1))
+    msg.fields = fields
+    msg.is_bigendian = False
+    msg.point_step = 20
+    msg.row_step = msg.point_step * n
+    msg.is_dense = True
+    if n:
+        data = np.zeros(n, dtype=dtype)
+        data["x"], data["y"], data["z"] = pts[:, 0], pts[:, 1], pts[:, 2]
+        if cloud_colors == "separate":
+            data["r"], data["g"], data["b"] = cols[:, 2], cols[:, 1], cols[:, 0]
+        else:
+            data["rgb"] = (cols[:, 2].astype(np.uint32) << 16) | \
+                          (cols[:, 1].astype(np.uint32) << 8) | cols[:, 0].astype(np.uint32)
+        data["object_id"] = ids
         msg.data = _ros_byte_array(data)
     else:
         msg.data = array("B")
@@ -227,6 +292,11 @@ def run(args: argparse.Namespace) -> int:
         obstacle_pub = node.create_publisher(
             PointCloud2, cfg.pointcloud.obstacle_cloud_topic, qos
         )
+    object_cloud_pub = None
+    if cfg.pointcloud.publish_object_clouds:
+        object_cloud_pub = node.create_publisher(
+            PointCloud2, cfg.pointcloud.object_cloud_topic, qos
+        )
     image_pub = node.create_publisher(Image, cfg.pointcloud.left_image_topic, qos)
     depth_pub = node.create_publisher(Image, cfg.pointcloud.depth_topic, qos)
     info_pub = node.create_publisher(CameraInfo, cfg.pointcloud.camera_info_topic, qos)
@@ -238,6 +308,8 @@ def run(args: argparse.Namespace) -> int:
         extra = f" motion={cfg.pointcloud.motion_mask_topic}" if motion_pub is not None else ""
         if obstacle_pub is not None:
             extra += f" obstacle={cfg.pointcloud.obstacle_cloud_topic}"
+        if object_cloud_pub is not None:
+            extra += f" object_clouds={cfg.pointcloud.object_cloud_topic}"
         node.get_logger().info(
             f"publishing cloud={cfg.pointcloud.cloud_topic} depth={cfg.pointcloud.depth_topic} "
             f"objects={cfg.pointcloud.objects_topic} voxel={voxel}m rate={rate_hz}Hz{extra}"
@@ -276,6 +348,32 @@ def run(args: argparse.Namespace) -> int:
             obstacle_pub.publish(_pack_pointcloud2(
                 PointCloud2, PointField, obstacle_points, obstacle_colors, frame_id, stamp,
                 cloud_colors=cloud_colors,
+            ))
+        if object_cloud_pub is not None:
+            parts, part_colors, part_ids = [], [], []
+            for oid, obj in enumerate(result.objects):
+                if not obj.reliable:
+                    continue
+                obj_points, obj_colors = points_in_bbox(
+                    result.rectified_left, result.fused, calib, obj.bbox_2d,
+                    stride=max(1, int(cfg.pointcloud.object_cloud_stride)),
+                    max_depth_m=cfg.pointcloud.max_depth_m,
+                )
+                if len(obj_points):
+                    parts.append(obj_points)
+                    part_colors.append(obj_colors)
+                    part_ids.append(np.full(len(obj_points), oid, dtype=np.uint16))
+            if parts:
+                all_points = np.concatenate(parts, axis=0)
+                all_colors = np.concatenate(part_colors, axis=0)
+                all_ids = np.concatenate(part_ids, axis=0)
+            else:
+                all_points = np.zeros((0, 3), np.float32)
+                all_colors = np.zeros((0, 3), np.uint8)
+                all_ids = np.zeros((0,), np.uint16)
+            object_cloud_pub.publish(_pack_object_cloud2(
+                PointCloud2, PointField, all_points, all_colors, all_ids,
+                frame_id, stamp, cloud_colors=cloud_colors,
             ))
         if not args.no_images:
             image_pub.publish(_pack_image(Image, result.rectified_left, "bgr8", frame_id, stamp))

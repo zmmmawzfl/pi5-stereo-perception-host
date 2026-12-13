@@ -108,6 +108,7 @@ ros2 run foxglove_bridge foxglove_bridge --ros-args \
 | `/stereo/objects` | `std_msgs/String` | JSON：框、3D 中心、深度源、覆盖率、耗时；每个 object 带 `reliable/reliability` 与深度离散度 |
 | `/stereo/motion_mask` | `sensor_msgs/Image` (mono8) | 仅 `motion.enabled=true` 时发布 |
 | `/stereo/obstacle_points` | `sensor_msgs/PointCloud2` | 可选；`pointcloud.publish_obstacle_cloud=true` 时发布，去掉不可靠物体框内的点，给 Nav2 用；`/stereo/points` 仍是全景点云 |
+| `/stereo/object_clouds` | `sensor_msgs/PointCloud2` | 可选；`pointcloud.publish_object_clouds=true` 时发布，每个可靠框内局部点云拼接；point_step 20，`object_id:UINT16@16` 对应 `/stereo/objects` 下标 |
 
 QoS 是 sensor data（best effort）。点云、图像和 `CameraInfo` 的 `frame_id=camera_left_optical`，这是光学系：X 向右、Y 向下、Z 向前，单位米。`camera_left` 是机体系：X 向前、Y 向左、Z 向上；两者不能混用。
 

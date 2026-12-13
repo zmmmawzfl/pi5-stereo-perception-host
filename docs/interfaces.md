@@ -166,6 +166,7 @@ FusedDisparity(disp, valid, source: uint8 HxW, stats: dict)
 | `/stereo/left/camera_info` | `sensor_msgs/CameraInfo` | 校正内参；`D=0`，`K=P1[:3,:3]`，`P=P1` |
 | `/stereo/objects` | `std_msgs/String` | JSON：`pair_id/objects/coverage/timings_ms/skew_ms`；每个 object 带 `depth_mad_m/depth_iqr_m/reliable/reliability`；`motion.enabled=true` 时多一个 `motion` |
 | `/stereo/obstacle_points` | `sensor_msgs/msg/PointCloud2` | 可选；仅 `pointcloud.publish_obstacle_cloud=true` 时发布；从全景点云中剔除 `reliable=false` 的 2D 框内的点，给 Nav2 避障；`/stereo/points` 不变 |
+| `/stereo/object_clouds` | `sensor_msgs/msg/PointCloud2` | 可选；仅 `pointcloud.publish_object_clouds=true` 时发布；每个 `reliable=true` 框内局部点云拼接，`point_step=20`，额外字段 `object_id@16:UINT16`，颜色规则同 `/stereo/points` |
 
 点云与 PLY 均为左相机光学坐标（米；X 右、Y 下、Z 前），不发布 normals。两种 ROS 格式**在同一个话题上二选一**：小端（`is_bigendian=false`），`height=1`，`row_step=16 × width`；`x/y/z:FLOAT32` 位于偏移 0/4/8，所有字段 `count=1`。
 
@@ -213,6 +214,10 @@ FusedDisparity(disp, valid, source: uint8 HxW, stats: dict)
   把不可靠物体框（`reliable=false`）内的点剔掉。点云仍按左相机光学坐标输出；全景点云
   `/stereo/points` 不受影响，避免 Nav2 的地面/墙体被一起删掉。
 - `pointcloud.obstacle_box_margin_px`：剔除框的外扩像素，默认 0；用于覆盖 2D 框的定位误差。
+- `pointcloud.publish_object_clouds`：默认 `false`；打开后额外发布 `/stereo/object_clouds`，
+  每个可靠框用 `points_in_bbox` 取局部点云并拼成一条，`object_id` 对应
+  `/stereo/objects` JSON 里的 `objects` 下标。默认关闭，输出与延迟不变。
+- `pointcloud.object_cloud_stride`：局部点云像素步长，默认 2；只影响新话题。
 - `stream.width` / `stream.height`：推流尺寸（0 = 原样）。Pi 默认由 ISP 直接把 1640×1232 全视场
   缩到 640×480，Python 不再 `INTER_AREA`；旧路径可把 `camera.isp_output` 设为 `false`。带宽从
   1640 的 174 KB/帧降到 640 的 49 KB/帧；PC 的 `camera.width/height` 必须改成同一尺寸，否则

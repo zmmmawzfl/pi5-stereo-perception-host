@@ -172,6 +172,10 @@ class PointCloudConfig:
     publish_obstacle_cloud: bool = False
     obstacle_cloud_topic: str = "/stereo/obstacle_points"
     obstacle_box_margin_px: float = 0.0
+    # 可选：把每个可靠框内的局部点云拼成一条带 object_id 的点云；默认关闭。
+    publish_object_clouds: bool = False
+    object_cloud_topic: str = "/stereo/object_clouds"
+    object_cloud_stride: int = 2
     objects_topic: str = "/stereo/objects"
     left_image_topic: str = "/stereo/left/image_rect"
     depth_topic: str = "/stereo/depth"
@@ -190,6 +194,10 @@ class PointCloudConfig:
             raise ValueError(f"pointcloud.obstacle_box_margin_px 不能为负，当前 {self.obstacle_box_margin_px}")
         if self.publish_obstacle_cloud and not str(self.obstacle_cloud_topic).strip():
             raise ValueError("pointcloud.publish_obstacle_cloud=true 时 obstacle_cloud_topic 不能为空")
+        if int(self.object_cloud_stride) < 1:
+            raise ValueError(f"pointcloud.object_cloud_stride 必须 >=1，当前 {self.object_cloud_stride}")
+        if self.publish_object_clouds and not str(self.object_cloud_topic).strip():
+            raise ValueError("pointcloud.publish_object_clouds=true 时 object_cloud_topic 不能为空")
 
 
 @dataclass

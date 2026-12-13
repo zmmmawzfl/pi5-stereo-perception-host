@@ -1,6 +1,68 @@
 # ROS 2 与 Foxglove
 
-把 Host 的点云、深度、校正左图和物体 JSON 接到 ROS 2，并用 Foxglove 看 3D。这里写 macOS + robostack Humble 的参考路径；Nav2/RTAB-Map 只有配置，没有运行期验收。
+把 Host 的点云、深度、校正左图和物体 JSON 接到 ROS 2，并用 Foxglove 看 3D。这里写 macOS + robostack Humble 的参考路径；Nav2 已在 bench（假底盘）上跑通闭环，真实底盘、定位和安装外参仍未验收。
+
+## ROS 2 环境（macOS arm64）
+
+2026-12-13 在 Mac 上用 RoboStack Humble 实测：
+
+```bash
+curl -Ls https://micro.mamba.pm/api/micromamba/osx-arm64/latest | tar -xj bin/micromamba
+export MAMBA_ROOT_PREFIX=$HOME/micromamba
+~/micromamba/bin/micromamba create -n ros -c conda-forge -c robostack-staging \
+  ros-humble-desktop ros-humble-navigation2 ros-humble-nav2-bringup \
+  ros-humble-xacro ros-humble-robot-state-publisher ros-humble-tf2-tools pyzmq
+~/micromamba/bin/micromamba activate ros
+```
+
+这台 Mac 上 `ros2` CLI 的 daemon 有时发现不到节点，bench 全程加 `ROS_LOCALHOST_ONLY=1`，并用 `ros2 node list --no-daemon` 检查：
+
+```bash
+export ROS_LOCALHOST_ONLY=1
+ros2 node list --no-daemon
+```
+
+跨机接 Pi 时不要设 `ROS_LOCALHOST_ONLY=1`，或者只在 Host 本机 ROS 侧使用、另走 ZMQ。
+
+## bench 闭环（无底盘）
+
+Nav2 要闭环，至少需要两段：
+
+- **odom**：底盘/定位告诉 Nav2 `odom -> base_link` 的位姿和速度；没有它，代价地图和控制器不知道机器人在哪。
+- **Host→Pi 控制回传**：Nav2 算出 `/cmd_vel`，Host 把它送回 Pi，Pi 再驱动电机；没有它，Nav2 只是在自言自语。
+
+没有底盘时，`pc.ros2.fake_base` 用积分模拟 `/odom` 和 `odom -> base_link`，让 planner/controller/BT 真正跑起来；`pc.ros2.cmd_vel_bridge` 把同一份 `/cmd_vel` 通过 ZMQ 发给 Pi 的 `pi.tools.cmd_vel_sink`。两者可以同时开：一个负责 bench 运动，一个验证回传链路。
+
+终端 A：
+
+```bash
+micromamba activate ros
+cd /Users/chenai/stereo/macos-pc
+ros2 launch ros2/launch/nav2_bench.launch.py
+```
+
+终端 B：
+
+```bash
+python -m tools.nav2_goal 1.0 0.0
+python -m tools.nav2_goal 3.0 2.0
+```
+
+带 Pi 回传：
+
+```bash
+# Mac
+ros2 launch ros2/launch/nav2_bench.launch.py start_bridge:=true \
+  bridge_endpoint:=tcp://<PI_IP>:5560
+
+# Pi
+cd pi5-stereo-perception-edge
+.venv/bin/python -m pi.tools.cmd_vel_sink --bind tcp://0.0.0.0:5560
+```
+
+已验收（2026-12-13，Mac `10.42.0.190` / Pi `10.42.0.1`）：`tools.nav2_goal 1.0 0.0` 和 `3.0 2.0` 都返回 status 4；`/cmd_vel` 峰值 0.26 m/s、1.0 rad/s；Pi sink 收到 223 条非零/零指令，看门狗在停发后打印 stop。
+
+限制：地图是静态 `ros2/maps/bench_map.yaml`；`map -> odom` 是固定 TF；没有 AMCL/VIO；`fake_base` 不是电机；`cmd_vel_sink` 只校验和记录，不驱动硬件。真实底盘接入时替换 fake_base 和 sink，保留 `/cmd_vel`、`/odom`、`odom -> base_link` 和超时停车契约。
 
 ## 启动节点
 
@@ -88,7 +150,7 @@ python3 -m tools.foxglove_readonly_relay --listen-port 18766 --upstream-port 187
 
 ## RTAB-Map / Nav2
 
-`ros2/config/rtabmap.yaml` 和 `nav2_obstacle.yaml` 只是参数片段，尚未做运行期验收。两个已知问题：
+`ros2/config/rtabmap.yaml` 和 `nav2_obstacle.yaml` 仍是参数片段；Nav2 只在 bench 上验收过，真实底盘/定位未验收。两个已知问题：
 
 - 安装外参还没有实测，launch 的 `camera_x/y/z/yaw/pitch/roll` 默认仍是零；TF 链本身已经区分 `camera_left` 和 `camera_left_optical`，不要再把光学系点云直接当机体系；
 - 点云发布频率由 `pointcloud.publish_rate_hz` 控制，动态档是 30 Hz 上限；它仍是单帧局部观测，不是全局地图；RTAB-Map 的闭环/定位没有验收。

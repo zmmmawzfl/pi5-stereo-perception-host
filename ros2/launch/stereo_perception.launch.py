@@ -74,7 +74,7 @@ def generate_launch_description():
                 cmd=[
                     "python3", "-m", "pc.ros2.pointcloud_node",
                     "--config", config, "--calib", calib, "--endpoint", endpoint,
-                    "--publish-hz", publish_hz,
+                    "--publish-hz", publish_hz, "--frame-id", optical,
                 ],
                 output="screen",
             ),

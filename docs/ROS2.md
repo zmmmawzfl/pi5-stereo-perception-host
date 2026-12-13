@@ -47,7 +47,7 @@ ros2 run foxglove_bridge foxglove_bridge --ros-args \
 
 QoS 是 sensor data（best effort）。点云、图像和 `CameraInfo` 的 `frame_id=camera_left_optical`，这是光学系：X 向右、Y 向下、Z 向前，单位米。`camera_left` 是机体系：X 向前、Y 向左、Z 向上；两者不能混用。
 
-launch 发布两段静态 TF：`base_link -> camera_left`（安装位置/姿态）和 `camera_left -> camera_left_optical`（固定旋转）。它不发布 `odom/world -> base_link`，那一段由机器人底盘或定位节点负责。接 Nav2 时要显式给真实安装外参，例如：
+launch 发布两段静态 TF：`base_link -> camera_left`（安装位置/姿态）和 `camera_left -> camera_left_optical`（固定旋转）。`optical_frame` 同时会传给节点作为点云/图像的 `frame_id`，不要只改 TF 不改话题。它不发布 `odom/world -> base_link`，那一段由机器人底盘或定位节点负责。接 Nav2 时要显式给真实安装外参，例如：
 
 ```bash
 ros2 launch ros2/launch/stereo_perception.launch.py \

@@ -56,7 +56,11 @@ ros2 launch ros2/launch/stereo_perception.launch.py \
   camera_yaw:=0.0 camera_pitch:=0.0 camera_roll:=0.0
 ```
 
-这些数值必须按实际安装测量，不能沿用示例；默认全零只适合临时看点云。TF 不对时 Nav2 的高度过滤和代价地图都会错。
+这些数值必须按实际安装测量，不能沿用示例；默认全零只适合临时看点云。TF 不对时 Nav2 的高度过滤和代价地图都会错。改完后先验证：
+
+```bash
+ros2 run tf2_ros tf2_echo base_link camera_left_optical
+```
 
 ## Foxglove
 

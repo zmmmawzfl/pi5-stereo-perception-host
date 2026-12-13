@@ -7,10 +7,18 @@
 注意：这是"仓库内脚本"式 launch，不依赖 ament 安装；python 必须能找到
 stereo-depth 包（在仓库根目录执行，或设置 PYTHONPATH）。
 """
+import sys
+from pathlib import Path
+
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument, ExecuteProcess
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
+
+# ros2 launch 不会自动把仓库根目录放进 sys.path；这里让脚本式 launch 也能导入 pc。
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+
+from pc.ros2.frames import OPTICAL_TO_BODY_QUATERNION
 
 
 def generate_launch_description():
@@ -20,6 +28,7 @@ def generate_launch_description():
     publish_hz = LaunchConfiguration("publish_hz")
     parent = LaunchConfiguration("parent_frame")
     child = LaunchConfiguration("child_frame")
+    optical = LaunchConfiguration("optical_frame")
     camera_x = LaunchConfiguration("camera_x")
     camera_y = LaunchConfiguration("camera_y")
     camera_z = LaunchConfiguration("camera_z")
@@ -32,8 +41,11 @@ def generate_launch_description():
             DeclareLaunchArgument("calib", default_value="data/calib/stereo_calib_640.npz"),
             DeclareLaunchArgument("endpoint", default_value="tcp://127.0.0.1:5555"),
             DeclareLaunchArgument("publish_hz", default_value="30"),
-            DeclareLaunchArgument("parent_frame", default_value="world"),
+            # Nav2/robot 侧应提供 odom -> base_link；这里只发 base_link -> camera。
+            # 固定相机演示可改成 parent_frame:=world，或直接把 base_link 当根。
+            DeclareLaunchArgument("parent_frame", default_value="base_link"),
             DeclareLaunchArgument("child_frame", default_value="camera_left"),
+            DeclareLaunchArgument("optical_frame", default_value="camera_left_optical"),
             # 固定相机显示用零外参；Nav2 必须改成真实安装位置和姿态。
             DeclareLaunchArgument("camera_x", default_value="0.0"),
             DeclareLaunchArgument("camera_y", default_value="0.0"),
@@ -47,6 +59,15 @@ def generate_launch_description():
                 # static_transform_publisher 的位置参数顺序：x y z yaw pitch roll。
                 arguments=[camera_x, camera_y, camera_z,
                            camera_yaw, camera_pitch, camera_roll, parent, child],
+                output="screen",
+            ),
+            Node(
+                package="tf2_ros",
+                executable="static_transform_publisher",
+                # 机体系 -> 光学系：固定旋转，不能省。
+                arguments=["0", "0", "0",
+                           *[str(v) for v in OPTICAL_TO_BODY_QUATERNION],
+                           child, optical],
                 output="screen",
             ),
             ExecuteProcess(

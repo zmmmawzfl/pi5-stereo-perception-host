@@ -166,7 +166,7 @@ class PointCloudConfig:
     voxel_size_m: float = 0.03          # 0 = 不降采样；0.03 是机器人避障的起点
     max_depth_m: float = 6.0
     stride: int = 2                     # 像素采样步长，先稀疏再体素
-    frame_id: str = "camera_left"
+    frame_id: str = "camera_left_optical"  # 光学系：x 右、y 下、z 前
     cloud_topic: str = "/stereo/points"
     # 可选：给 Nav2 的避障点云，去掉不可靠物体框内的点；全景点云保持不变。
     publish_obstacle_cloud: bool = False

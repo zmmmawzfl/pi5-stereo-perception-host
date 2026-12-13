@@ -45,9 +45,9 @@ ros2 run foxglove_bridge foxglove_bridge --ros-args \
 | `/stereo/motion_mask` | `sensor_msgs/Image` (mono8) | 仅 `motion.enabled=true` 时发布 |
 | `/stereo/obstacle_points` | `sensor_msgs/PointCloud2` | 可选；`pointcloud.publish_obstacle_cloud=true` 时发布，去掉不可靠物体框内的点，给 Nav2 用；`/stereo/points` 仍是全景点云 |
 
-QoS 是 sensor data（best effort）。点云 `frame_id=camera_left`，X 向右、Y 向下、Z 向前，单位米。固定相机不需要 `/tf`；换成 `base_link` 才需要和安装位置一致的外参。
+QoS 是 sensor data（best effort）。点云、图像和 `CameraInfo` 的 `frame_id=camera_left_optical`，这是光学系：X 向右、Y 向下、Z 向前，单位米。`camera_left` 是机体系：X 向前、Y 向左、Z 向上；两者不能混用。
 
-`ros2/launch/stereo_perception.launch.py` 默认仍用 `world -> camera_left` 的零外参，只适合固定相机显示。接 Nav2 时要显式给真实安装位置和姿态，例如：
+launch 发布两段静态 TF：`base_link -> camera_left`（安装位置/姿态）和 `camera_left -> camera_left_optical`（固定旋转）。它不发布 `odom/world -> base_link`，那一段由机器人底盘或定位节点负责。接 Nav2 时要显式给真实安装外参，例如：
 
 ```bash
 ros2 launch ros2/launch/stereo_perception.launch.py \
@@ -56,7 +56,7 @@ ros2 launch ros2/launch/stereo_perception.launch.py \
   camera_yaw:=0.0 camera_pitch:=0.0 camera_roll:=0.0
 ```
 
-这些数值必须按实际安装测量，不能沿用示例；TF 不对时 Nav2 的高度过滤和代价地图都会错。
+这些数值必须按实际安装测量，不能沿用示例；默认全零只适合临时看点云。TF 不对时 Nav2 的高度过滤和代价地图都会错。
 
 ## Foxglove
 
@@ -86,7 +86,7 @@ python3 -m tools.foxglove_readonly_relay --listen-port 18766 --upstream-port 187
 
 `ros2/config/rtabmap.yaml` 和 `nav2_obstacle.yaml` 只是参数片段，尚未做运行期验收。两个已知问题：
 
-- TF 目前是光学系的单位变换，直接拿 `camera_left` 当 `base_link` 会把高度过滤弄错；
+- 安装外参还没有实测，launch 的 `camera_x/y/z/yaw/pitch/roll` 默认仍是零；TF 链本身已经区分 `camera_left` 和 `camera_left_optical`，不要再把光学系点云直接当机体系；
 - 点云发布频率由 `pointcloud.publish_rate_hz` 控制，动态档是 30 Hz 上限；它仍是单帧局部观测，不是全局地图；RTAB-Map 的闭环/定位没有验收。
 
 在补上真实外参和运行期测试之前，不要把这两份配置当成可用的导航链路。

@@ -4,7 +4,7 @@
 # DetectionRate=1.0 Hz，避免把 CPU 花在每帧建图上；TSDF/网格留给离线扩展。
 rtabmap:
   ros__parameters:
-    frame_id: camera_left
+    frame_id: camera_left_optical
     subscribe_depth: true
     subscribe_rgb: true
     subscribe_scan: false

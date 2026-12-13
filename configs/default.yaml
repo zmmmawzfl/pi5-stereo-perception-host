@@ -65,7 +65,7 @@ pointcloud:
   voxel_size_m: 0.03      # 体素降采样；0 = 不降采样
   max_depth_m: 6.0
   stride: 2               # 像素先稀疏采样，再体素降采样
-  frame_id: camera_left
+  frame_id: camera_left_optical   # 光学系：x 右、y 下、z 前；机体系是 camera_left
   cloud_topic: /stereo/points
   objects_topic: /stereo/objects
   left_image_topic: /stereo/left/image_rect

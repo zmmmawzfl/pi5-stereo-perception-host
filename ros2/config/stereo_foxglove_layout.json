@@ -2,7 +2,7 @@
   "layout": "3D!stereo",
   "configById": {
     "3D!stereo": {
-      "followTf": "camera_left",
+      "followTf": "camera_left_optical",
       "followMode": "follow-pose",
       "cameraState": {
         "perspective": true,
@@ -15,7 +15,7 @@
         "far": 30
       },
       "scene": { "backgroundColor": "#101418" },
-      "transforms": { "frame:camera_left": { "visible": false } },
+      "transforms": { "frame:camera_left_optical": { "visible": false } },
       "topics": {
         "/stereo/points": {
           "visible": true,

@@ -66,6 +66,34 @@ cd pi5-stereo-perception-edge
 
 限制：地图是静态 `ros2/maps/bench_map.yaml`；`map -> odom` 是固定 TF；没有 AMCL/VIO；`fake_base` 不是电机；`cmd_vel_sink` 只校验和记录，不驱动硬件。真实底盘接入时替换 fake_base 和 sink，保留 `/cmd_vel`、`/odom`、`odom -> base_link` 和超时停车契约。
 
+### 真实感知接入 local_costmap（2026-12-17 bench）
+
+用 Pi 在线流验证 `/stereo/obstacle_points` 真的进入 `nav2_bench` 的局部代价地图：
+
+```bash
+# Mac，已 source ROS；Pi 端先起 pi.service（30 fps）
+cd /Users/chenai/stereo/macos-pc
+export ROS_LOCALHOST_ONLY=1
+ros2 launch ros2/launch/nav2_bench.launch.py
+ros2 run tf2_ros static_transform_publisher 0 0 0 0 0 0 base_link camera_left
+ros2 run tf2_ros static_transform_publisher 0 0 0 -0.5 0.5 -0.5 0.5 camera_left camera_left_optical
+python3 -m pc.ros2.pointcloud_node --config configs/pc640_live.yaml \
+  --calib data/calib/stereo_calib_640.npz --endpoint tcp://10.42.0.1:5555 \
+  --publish-hz 30 --frame-id camera_left_optical --no-images
+python3 -m tools.check_nav2_costmap --expect-occupied
+```
+
+`tools.check_nav2_costmap` 只订阅 `/stereo/obstacle_points` 与 `/local_costmap/costmap`，打印点数、范围、free/unknown/lethal/inscribed/inflated 计数；`--expect-occupied` 在无点云或无 `occ>=50` 格时返回 5。
+
+2026-12-17 实测（Mac `10.42.0.190`，Pi 在线 30 fps）：
+
+- 有感知：`/stereo/obstacle_points` 约 85.7k 点；局部代价地图 60×60、0.05 m，`lethal=53 / inscribed=416 / inflated=632 / occ>=50=917`，占用范围 x 0.03–1.53 m。
+- 去掉 pointcloud 节点、重启同一套 Nav2：`free=3600`，`lethal/inscribed/inflated/occ=0`。
+- goal (1.0, 0.0)：有感知 status 4，终点 (0.752, 0.0005)，132 条 `/cmd_vel`，最大线速度 0.137 m/s；无感知 status 4，终点 (0.766, 0.0)，70 条，最大线速度 0.26 m/s。点云让控制器因近处真实障碍减速，goal 仍在容差内成功。
+- `tf2_echo map camera_left_optical` 确认 `camera_left_optical` 到 `base_link` 的映射：`x_b=z_o, y_b=-x_o, z_b=-y_o`。
+
+限制：仍是 `fake_base` + 静态地图；安装外参全零未实测；实时场景含移动人手/杂物，不是固定数据集；局部代价地图只有 3×3 m，1.73 m 墙在窗口边缘之外，主要看到近处物体。真实底盘、AMCL/VIO 仍未验收。
+
 ## 启动节点
 
 前提：Edge 已在 `tcp://<EDGE_IP>:5555` 推 640×480 双目流，`data/calib/stereo_calib_640.npz` 是当前支架的标定。

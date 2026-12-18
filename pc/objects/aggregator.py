@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from functools import lru_cache
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import cv2
@@ -64,6 +65,36 @@ class GroundPlane:
         }
 
 
+# RANSAC 假设索引缓存：只缓存常见规模，避免异常大的调用占用内存。
+_HYP_CACHE_MAXSIZE = 32
+_HYP_CACHE_MAX_POINTS = 8192
+_HYP_CACHE_MAX_ITERS = 1024
+
+
+def _draw_hypotheses(
+    n: int, iters: int, max_points: int, seed: Any
+) -> Tuple[Optional[np.ndarray], np.ndarray]:
+    """按旧实现的 RNG 调用顺序抽取初始子样本与每个假设的三元组索引。"""
+    rng = np.random.default_rng(seed)
+    idx: Optional[np.ndarray] = None
+    m = n
+    if n > max_points:
+        idx = rng.choice(n, max_points, replace=False)
+        m = max_points
+    idxs = np.empty((max(iters, 0), 3), dtype=np.int64)
+    for k in range(iters):
+        idxs[k] = rng.choice(m, 3, replace=False)
+    return idx, idxs
+
+
+@lru_cache(maxsize=_HYP_CACHE_MAXSIZE)
+def _cached_hypotheses(
+    n: int, iters: int, max_points: int, seed: int
+) -> Tuple[Optional[np.ndarray], np.ndarray]:
+    """缓存抽样索引。seed 固定时索引只依赖 (n, iters, max_points)。"""
+    return _draw_hypotheses(n, iters, max_points, seed)
+
+
 def fit_ground_plane(
     points: np.ndarray,
     iters: int = 250,
@@ -71,27 +102,47 @@ def fit_ground_plane(
     seed: int = 0,
     max_points: int = 4000,
 ) -> Optional[GroundPlane]:
-    """RANSAC 拟合 Y = pX + qZ + r；点数不足或平面不可信返回 None。"""
+    """RANSAC 拟合 Y = pX + qZ + r；点数不足或平面不可信返回 None。
+
+    加速不改变数学与 RNG 抽样顺序：抽样索引仍按旧顺序由 ``default_rng(seed)``
+    生成，在 ``(n, iters, max_points, seed)`` 相同时复用；预测与内点计数仍按
+    逐元素 ``(c0*x + c1*z) + c2``、``|y - pred| <= thresh`` 的 float64 舍入
+    顺序计算，只改为逐假设、连续内存并复用缓冲区；全有限时跳过行过滤复制。
+    最佳假设的选择（argmax 取首个最大值）与最小二乘精修保持不变。
+    """
     pts = np.asarray(points, np.float64)
-    pts = pts[np.isfinite(pts).all(axis=1)]
+    if pts.ndim == 2:
+        finite = np.isfinite(pts)
+        if not finite.all():
+            pts = pts[finite.all(axis=1)]
+    else:
+        # 保持旧实现在一维输入上的行为（all(axis=1) 抛出相同异常）。
+        pts = pts[np.isfinite(pts).all(axis=1)]
     if len(pts) < 50:
         return None
-    rng = np.random.default_rng(seed)
-    if len(pts) > max_points:
-        idx = rng.choice(len(pts), max_points, replace=False)
-        pts = pts[idx]
-
-    # 抽样顺序与逐假设求解必须保持不变；只把“预测 + 内点计数”按块向量化，
-    # 避免 250 次整幅 Python/NumPy 往返。最佳假设的内点仍用一维公式重算，
-    # 保证阈值边界上的舍入与旧实现一致。
-    x, y, z = pts[:, :3].T
-    design = np.column_stack([x, z, np.ones(len(pts))])
     n_hyp = int(iters)
+    n = len(pts)
+    cacheable = (
+        n_hyp > 0
+        and n_hyp <= _HYP_CACHE_MAX_ITERS
+        and type(seed) is int
+        and type(max_points) is int
+        and max_points <= _HYP_CACHE_MAX_POINTS
+    )
+    if cacheable:
+        idx, idxs = _cached_hypotheses(n, n_hyp, max_points, seed)
+    else:
+        idx, idxs = _draw_hypotheses(n, n_hyp, max_points, seed)
+    if idx is not None:
+        pts = pts[idx]
+    x, y, z = pts[:, :3].T
+    # 转成连续一维数组让逐假设的 ufunc 走连续向量化路径；数值与视图完全一致。
+    x = np.ascontiguousarray(x)
+    y = np.ascontiguousarray(y)
+    z = np.ascontiguousarray(z)
+    design = np.column_stack([x, z, np.ones(len(pts))])
     if n_hyp <= 0:
         return None
-    idxs = np.empty((n_hyp, 3), dtype=np.int64)
-    for k in range(n_hyp):
-        idxs[k] = rng.choice(len(pts), 3, replace=False)
     A_all = design[idxs]
     dets = np.linalg.det(A_all)
     ok = np.abs(dets) >= 1e-9
@@ -101,14 +152,23 @@ def fit_ground_plane(
             A_all[ok], y[idxs[ok]][..., None]
         )[..., 0]
     counts = np.full(n_hyp, -1, dtype=np.int64)
-    chunk = 32
-    for start in range(0, n_hyp, chunk):
-        c = coefs[start : start + chunk]
-        pred = c[:, 0, None] * x[None, :] + c[:, 1, None] * z[None, :] + c[:, 2, None]
-        counts[start : start + chunk] = np.count_nonzero(
-            np.abs(y[None, :] - pred) <= thresh_m, axis=1
-        )
-    counts[~ok] = -1
+    m = len(x)
+    pred = np.empty(m, dtype=np.float64)
+    tmp = np.empty(m, dtype=np.float64)
+    hit = np.empty(m, dtype=bool)
+    for k in range(n_hyp):
+        if not ok[k]:
+            continue
+        c0, c1, c2 = coefs[k]
+        # 与旧的二维广播表达式逐元素、同顺序的 float64 运算。
+        np.multiply(c0, x, out=pred)
+        np.multiply(c1, z, out=tmp)
+        np.add(pred, tmp, out=pred)
+        np.add(pred, c2, out=pred)
+        np.subtract(y, pred, out=pred)
+        np.abs(pred, out=pred)
+        np.less_equal(pred, thresh_m, out=hit)
+        counts[k] = int(np.count_nonzero(hit))
     best = int(np.argmax(counts))
     if counts[best] < 50:
         return None

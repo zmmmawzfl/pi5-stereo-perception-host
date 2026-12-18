@@ -2,6 +2,21 @@
 
 这些工具不接实时主线，用来做 A/B、参数扫描和边界测量。默认管线不会因为跑过它们而改变。
 
+## 固定回放基准
+
+`tools/benchmark_pipeline.py` 用固定录制目录逐帧回放，分别记录 `process` 墙钟和各阶段耗时，
+并输出非耗时字段的等价指纹；加 `--reference` 可检查两份报告的输出是否逐位一致。
+
+```bash
+python -m tools.benchmark_pipeline --replay-root data/recordings/real_desk \
+  --config configs/pc640_live.yaml --calib data/calib/stereo_calib_640.npz \
+  --max-pairs 30 --warmup 2 --repeats 3 --opencv-threads 2 --out runs/bench.json
+```
+
+`--opencv-threads` 只设置本进程的 OpenCV 线程数并记入报告的 `environment.opencv_threads` /
+`run.opencv_threads`；不传时沿用环境默认。`--reference <baseline.json>` 比较的是 `check` 字段
+（配置/标定/逐帧输出），不比较耗时；配置新增字段也会让指纹变化。
+
 ## JPEG 质量 A/B
 
 `tools.jpeg_quality_ab` 把同一批录制帧按 q90/q80/q75 重编码，再跑同一条 pipeline，报告覆盖率、深度中位、相邻帧抖动、编码耗时和每对大小。没有真实距离真值，只能看相对变化。

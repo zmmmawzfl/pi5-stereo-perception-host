@@ -10,6 +10,12 @@
 降分辨率的尺度关系：缩到 scale 倍后，视差也变成 d*scale；上采样时除以
 scale 才回到原图视差。若 min_disparity != 0，SGBM 内部的 minDisparity 不会
 自动缩放，因此配置层禁止 scale<1 与 min_disparity!=0 同时出现。
+
+可选右目 LR 降采样（lr_scale<1）：左目仍在 work 图匹配；右目把 work_l/work_r
+再按 lr_scale 用 INTER_AREA 缩一次后匹配。右目 matcher 使用按实际缩放换算的
+numDisparities（16 倍数、最小 16、不超过左目 N），让搜索范围仍对应左目的 work
+像素量程；右目视差先乘 work_w/lr_w 换回 work 像素单位，再按同一 N 判有效并走
+同一 _restore（上采样 + /scale）。极小尺寸时目标至少 16 且不超过 work（见 _lr_size）。
 """
 from __future__ import annotations
 
@@ -103,31 +109,23 @@ class SGBMMatcher:
         # 老参数 use_wls 仍然认；config 里 postprocess="wls" 也等价开启
         self.use_wls = bool((use_wls or self.postprocess == "wls") and _HAS_XIMGPROC)
         self.scale = float(cfg.scale)
+        self.lr_scale = float(cfg.lr_scale)
         self.roi = self._parse_roi(cfg.roi_xywh)
-        bs = cfg.block_size
-        p1 = cfg.p1 if cfg.p1 > 0 else 8 * bs * bs
-        p2 = cfg.p2 if cfg.p2 > 0 else 32 * bs * bs
-        mode = {
-            "sgbm": cv2.STEREO_SGBM_MODE_SGBM,
-            "hh": cv2.STEREO_SGBM_MODE_HH,
-            "sgbm_3way": cv2.STEREO_SGBM_MODE_SGBM_3WAY,
-        }.get(cfg.mode, cv2.STEREO_SGBM_MODE_SGBM_3WAY)
-        self.matcher = cv2.StereoSGBM_create(
-            minDisparity=cfg.min_disparity,
-            numDisparities=cfg.num_disparities,
-            blockSize=bs,
-            P1=p1,
-            P2=p2,
-            disp12MaxDiff=cfg.disp12_max_diff,
-            uniquenessRatio=cfg.uniqueness_ratio,
-            speckleWindowSize=cfg.speckle_window_size,
-            speckleRange=cfg.speckle_range,
-            preFilterCap=63,
-            mode=mode,
-        )
+        self.matcher = self._build_sgbm_matcher(int(cfg.num_disparities))
         self.right_matcher = None
+        self._lr_right_base = None
+        self._lr_right_matcher = None
+        self._lr_right_num_disparities: Optional[int] = None
         if compute_right and _HAS_XIMGPROC:
-            self.right_matcher = cv2.ximgproc.createRightMatcher(self.matcher)
+            if self.lr_scale == 1.0:
+                self.right_matcher = cv2.ximgproc.createRightMatcher(self.matcher)
+            else:
+                # 初始按 cfg*lr_scale 预估；首帧 compute 会按实际 work/LR 尺寸校正
+                n0 = self._round_lr_num_disparities(
+                    float(cfg.num_disparities) * self.lr_scale,
+                    int(cfg.num_disparities),
+                )
+                self._build_lr_right_matcher(n0)
 
     @staticmethod
     def _parse_roi(spec: str) -> Optional[Tuple[float, float, float, float]]:
@@ -135,6 +133,62 @@ class SGBMMatcher:
             return None
         x, y, w, h = (float(v) for v in str(spec).split(","))
         return (x, y, w, h)
+
+    def _build_sgbm_matcher(self, num_disparities: int):
+        """按当前配置构造 StereoSGBM；右目 LR 用不同 numDisparities 时复用。"""
+        bs = self.cfg.block_size
+        p1 = self.cfg.p1 if self.cfg.p1 > 0 else 8 * bs * bs
+        p2 = self.cfg.p2 if self.cfg.p2 > 0 else 32 * bs * bs
+        mode = {
+            "sgbm": cv2.STEREO_SGBM_MODE_SGBM,
+            "hh": cv2.STEREO_SGBM_MODE_HH,
+            "sgbm_3way": cv2.STEREO_SGBM_MODE_SGBM_3WAY,
+        }.get(self.cfg.mode, cv2.STEREO_SGBM_MODE_SGBM_3WAY)
+        return cv2.StereoSGBM_create(
+            minDisparity=self.cfg.min_disparity,
+            numDisparities=int(num_disparities),
+            blockSize=bs,
+            P1=p1,
+            P2=p2,
+            disp12MaxDiff=self.cfg.disp12_max_diff,
+            uniquenessRatio=self.cfg.uniqueness_ratio,
+            speckleWindowSize=self.cfg.speckle_window_size,
+            speckleRange=self.cfg.speckle_range,
+            preFilterCap=63,
+            mode=mode,
+        )
+
+    @staticmethod
+    def _round_lr_num_disparities(need: float, n_left: int) -> int:
+        """把 LR 右目需要的像素量程向上取 16 的倍数，最小 16、不超过左目 N。"""
+        n = int(np.ceil(float(need) / 16.0)) * 16
+        return int(max(16, min(int(n_left), n)))
+
+    def _build_lr_right_matcher(self, num_disparities: int) -> None:
+        base = self._build_sgbm_matcher(int(num_disparities))
+        right = cv2.ximgproc.createRightMatcher(base)
+        self._lr_right_base = base
+        self._lr_right_matcher = right
+        self._lr_right_num_disparities = int(num_disparities)
+        self.right_matcher = right
+
+    def _ensure_lr_right_matcher(self, work_w: int, lr_w: int):
+        """按实际 work_w/lr_w 选右目量程；外部替换 right_matcher 时尊重替换。"""
+        if work_w <= 0 or lr_w <= 0:
+            n_lr = 16
+        else:
+            n_lr = self._round_lr_num_disparities(
+                float(self.cfg.num_disparities) * float(lr_w) / float(work_w),
+                int(self.cfg.num_disparities),
+            )
+        current = self.right_matcher
+        if current is not None and current is not self._lr_right_matcher:
+            return current, n_lr
+        if current is None and not (self.compute_right and _HAS_XIMGPROC):
+            return None, n_lr
+        if current is None or self._lr_right_num_disparities != n_lr:
+            self._build_lr_right_matcher(n_lr)
+        return self.right_matcher, int(n_lr)
 
     # ------------------------------------------------------------------ #
     def _geometry(self, h: int, w: int) -> _Geometry:
@@ -160,6 +214,50 @@ class SGBMMatcher:
             wl = cv2.resize(wl, (ww, wh), interpolation=cv2.INTER_AREA)
             wr = cv2.resize(wr, (ww, wh), interpolation=cv2.INTER_AREA)
         return wl, wr
+
+    def _lr_size(self, work_w: int, work_h: int) -> Tuple[int, int]:
+        """右目 LR 匹配目标尺寸：相对 work 再缩 lr_scale，最小 16 且不超过 work。
+
+        work 尺寸通常已 >=16（scale<1 时 _prepare 已做 max(16, ...)）；极小 ROI
+        （scale=1 且宽/高 <16）时不放大，直接沿用 work 尺寸；实际生效的缩放
+        系数记录在 meta["lr_effective_scale"]。
+        """
+        lw = min(work_w, max(16, int(round(work_w * self.lr_scale))))
+        lh = min(work_h, max(16, int(round(work_h * self.lr_scale))))
+        return int(lw), int(lh)
+
+    def _prepare_lr(
+        self, work_l: np.ndarray, work_r: np.ndarray
+    ) -> Tuple[np.ndarray, np.ndarray, int, int]:
+        """把已过 ROI/scale 的 work 图再按 lr_scale 用 INTER_AREA 缩小。"""
+        work_h, work_w = work_l.shape[:2]
+        lw, lh = self._lr_size(work_w, work_h)
+        if (lw, lh) == (work_w, work_h):
+            return work_l, work_r, lw, lh
+        lr_l = cv2.resize(work_l, (lw, lh), interpolation=cv2.INTER_AREA)
+        lr_r = cv2.resize(work_r, (lw, lh), interpolation=cv2.INTER_AREA)
+        return lr_l, lr_r, lw, lh
+
+    def _right_raw_for_wls(
+        self, raw_r: np.ndarray, work_w: int, work_h: int, lr_w: int
+    ) -> np.ndarray:
+        """把 LR 右目 raw 视差最近邻上采样并换算回 work 单位，供 WLS 使用。
+
+        WLS 的 right 引导图要求与 left/disparity 同分辨率且同视差单位（1/16 px），
+        因此先 INTER_NEAREST 上采样到 work 尺寸，再乘 work_w/lr_w 并四舍五入回 int16。
+        """
+        if raw_r.shape[1] == work_w and raw_r.shape[0] == work_h:
+            up = raw_r
+        else:
+            up = cv2.resize(
+                raw_r.astype(np.float32, copy=False),
+                (work_w, work_h),
+                interpolation=cv2.INTER_NEAREST,
+            )
+        factor = float(work_w) / float(lr_w)
+        if factor == 1.0 and up.dtype == raw_r.dtype:
+            return up
+        return np.rint(up.astype(np.float32, copy=False) * factor).astype(np.int16)
 
     def _restore(
         self, small: np.ndarray, small_valid: np.ndarray, geo: _Geometry
@@ -198,25 +296,59 @@ class SGBMMatcher:
             raise ValueError(f"左右图尺寸不一致: {gl.shape} vs {gr.shape}")
         if self.scale != 1.0 and self.cfg.min_disparity != 0:
             raise ValueError("scale<1 时 min_disparity 必须为 0")
+        if self.lr_scale != 1.0 and self.cfg.min_disparity != 0:
+            raise ValueError("lr_scale<1 时 min_disparity 必须为 0")
 
         geo = self._geometry(*gl.shape)
         work_l, work_r = self._prepare(gl, gr, geo)
+        work_w, work_h = int(work_l.shape[1]), int(work_l.shape[0])
         raw_l = self.matcher.compute(work_l, work_r)
         disp_small = np.divide(raw_l, 16.0, dtype=np.float32)
         valid_small = np.isfinite(disp_small) & (disp_small > 0.0)
         meta = {"raw_scale": 16.0, "used_wls": False, "scale": self.scale,
-                "roi": self.cfg.roi_xywh, "work_size": [int(work_l.shape[1]), int(work_l.shape[0])]}
+                "roi": self.cfg.roi_xywh, "work_size": [work_w, work_h],
+                "lr_scale": self.lr_scale}
 
         raw_r = None
+        lr_info: Optional[Tuple[int, int]] = None
+        lr_l = lr_r = None
+        if self.lr_scale != 1.0:
+            lr_w, lr_h = self._lr_size(work_w, work_h)
+            lr_info = (lr_w, lr_h)
+            meta["lr_work_size"] = [int(lr_w), int(lr_h)]
+            meta["lr_effective_scale"] = [
+                float(lr_w) / float(work_w), float(lr_h) / float(work_h)]
+            meta["lr_size_rule"] = "max(16,round(work*lr_scale)) capped at work"
+            meta["lr_restore"] = (
+                "rd_lr*(work_w/lr_w) -> _restore(INTER_LINEAR disp/scale, INTER_NEAREST mask)"
+            )
+            if self.right_matcher is not None:
+                lr_l, lr_r, lr_w, lr_h = self._prepare_lr(work_l, work_r)
+
         if self.right_matcher is not None:
-            raw_r = self.right_matcher.compute(work_r, work_l)
+            if lr_info is not None:
+                right_matcher, n_lr = self._ensure_lr_right_matcher(work_w, lr_info[0])
+                meta["lr_num_disparities"] = int(n_lr)
+                if right_matcher is not None:
+                    raw_r = right_matcher.compute(lr_r, lr_l)
+            else:
+                raw_r = self.right_matcher.compute(work_r, work_l)
 
         if self.use_wls and raw_r is not None:
             try:
                 wls = cv2.ximgproc.createDisparityWLSFilter(self.matcher)
                 wls.setLambda(float(self.cfg.wls_lambda))
                 wls.setSigmaColor(float(self.cfg.wls_sigma_color))
-                filtered = wls.filter(raw_l, work_l, None, raw_r)
+                raw_r_wls = raw_r
+                if lr_info is not None:
+                    # WLS 需要与左目/视差同分辨率、同单位的 right 引导图
+                    raw_r_wls = self._right_raw_for_wls(
+                        raw_r, work_w, work_h, lr_info[0]
+                    )
+                    meta["lr_wls_right"] = (
+                        "INTER_NEAREST upsample to work then * (work_w/lr_w) -> int16"
+                    )
+                filtered = wls.filter(raw_l, work_l, None, raw_r_wls)
                 if filtered is not None:
                     f = filtered.astype(np.float32)
                     # WLS 输出与输入可能同为 1/16 单位，也可能已是像素；按量级归一
@@ -244,6 +376,11 @@ class SGBMMatcher:
             # 右目参考视差为负值（匹配点在右侧），取绝对值方便比较
             rd = np.negative(raw_r, dtype=np.float32)
             rd /= 16.0
+            if lr_info is not None:
+                # raw_r 是 LR 图像素单位（1/16 px）；先乘 work_w/lr_w 换回 work
+                # 像素单位，再按与左目一致的 work 像素量程 num_disparities 判有效，
+                # 随后 _restore 走与左目完全相同的上采样/除 scale 路径还原到原图。
+                rd *= float(work_w) / float(lr_info[0])
             rv = (raw_r < 0) & (rd > 0) & (rd < self.cfg.num_disparities)
             right_disp, right_valid = self._restore(rd, rv, geo)
 

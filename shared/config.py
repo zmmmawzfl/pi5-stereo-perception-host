@@ -120,6 +120,10 @@ class SgbmConfig:
     # 算力旋钮：scale<1 先降分辨率匹配，再上采样视差；roi_xywh 只算关注区域。
     # 归一化坐标 "x,y,w,h"（0~1），空串 = 全图。降分辨率时要求 min_disparity=0。
     scale: float = 1.0
+    # 右目 LR 一致性匹配的额外降采样（相对当前 work 分辨率）：1.0 = 现有行为；
+    # 0<lr_scale<1 时右目在更小图上匹配，视差按实际缩放换算回 work/原图。
+    # 与 scale 同理，lr_scale<1 时要求 min_disparity=0，避免视差尺度换算歧义。
+    lr_scale: float = 1.0
     roi_xywh: str = ""
     # 学习型匹配器（阶段三）
     learned_backend: str = "none"  # none | onnx | tensorrt
@@ -147,6 +151,10 @@ class SgbmConfig:
             raise ValueError(f"sgbm.num_disparities 必须是 16 的倍数，当前 {self.num_disparities}")
         if self.scale != 1.0 and int(self.min_disparity) != 0:
             raise ValueError("sgbm.scale<1 时要求 min_disparity=0，避免视差尺度换算歧义")
+        if not (0.0 < float(self.lr_scale) <= 1.0):
+            raise ValueError(f"sgbm.lr_scale 必须在 (0,1] 内，当前 {self.lr_scale}")
+        if float(self.lr_scale) != 1.0 and int(self.min_disparity) != 0:
+            raise ValueError("sgbm.lr_scale<1 时要求 min_disparity=0，避免视差尺度换算歧义")
         if self.roi_xywh:
             parts = [float(v) for v in str(self.roi_xywh).split(",")]
             if len(parts) != 4 or not (0 <= parts[0] < 1 and 0 <= parts[1] < 1

@@ -203,6 +203,10 @@ FusedDisparity(disp, valid, source: uint8 HxW, stats: dict)
    `sgbm.texture_threshold` 再卡一道门；SGBM 本身不使用这个阈值。实测开启会把通过左右
    一致性、但纹理偏低的点也丢掉（640×480 覆盖 32% → 16%），所以默认关。
 - `sgbm.scale`：`(0,1]`，0.5 = 半分辨率匹配后视差上采样；要求 `min_disparity=0`。
+- `sgbm.lr_scale`：`(0,1]`，默认 1.0（现有行为，逐位不变）。小于 1 时右目 LR 一致性匹配
+  在 work 图基础上再按该比例降采样（INTER_AREA），右目 `numDisparities` 按实际比例缩小并
+  保持 16 倍数，视差/mask 再恢复到全分辨率供 LR 检查；要求 `min_disparity=0`。默认关闭，
+  实测会降低融合覆盖与点云点数，仅作为可选算力旋钮。
 - `sgbm.roi_xywh`：归一化 `"x,y,w,h"`，只算关注区域；ROI 外像素一律无效。
 - `sgbm.learned_provider`：`auto | coreml | cuda | tensorrt | cpu`。macOS 原生用
   `coreml`（ONNX Runtime CoreML EP），Linux/NVIDIA 用 `cuda`/`tensorrt`，Docker 只能 `cpu`；

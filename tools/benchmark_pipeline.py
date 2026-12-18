@@ -126,11 +126,15 @@ def main(argv=None) -> int:
     ap.add_argument("--max-pairs", type=int, default=8, help="最多预加载的帧对数（不补帧）")
     ap.add_argument("--warmup", type=int, default=2, help="不计时的预热帧对数，按顺序循环")
     ap.add_argument("--repeats", type=int, default=3, help="完整帧序列的计时次数")
+    ap.add_argument("--opencv-threads", type=int, default=None,
+                    help="仅此进程设置 OpenCV 线程数；省略则沿用环境默认")
     ap.add_argument("--out", type=Path, required=True, help="写入 JSON 报告（耗时和等价指纹）")
     ap.add_argument("--reference", type=Path, help="本工具生成的基线 JSON；非耗时输出或配置/标定不同时返回 1")
     args = ap.parse_args(argv)
     if args.max_pairs < 1 or args.warmup < 0 or args.repeats < 1:
         ap.error("--max-pairs 和 --repeats 必须 >=1，--warmup 必须 >=0")
+    if args.opencv_threads is not None and args.opencv_threads < 1:
+        ap.error("--opencv-threads 必须 >=1")
     if args.out.resolve() in {p.resolve() for p in (args.calib, args.config, args.reference) if p}:
         ap.error("--out 不能覆盖配置、标定或基线")
     reference = json.loads(args.reference.read_text(encoding="utf-8")) if args.reference else None
@@ -142,17 +146,26 @@ def main(argv=None) -> int:
     pairs = list(islice(PairReplay(args.replay_root), args.max_pairs))  # 解码在计时之前
     if not pairs:
         ap.error("回放没有帧对")
-    timing = _measure(cfg, calib, pairs, args.warmup, args.repeats)
-    check = {"schema": 1, "calib_sha256": hashlib.sha256(args.calib.read_bytes()).hexdigest(),
-             "config": _snapshot(config_to_dict(cfg)), "frames": _frames(cfg, calib, pairs)}
+    previous_threads = cv2.getNumThreads()
+    if args.opencv_threads is not None:
+        cv2.setNumThreads(args.opencv_threads)
+    try:
+        timing = _measure(cfg, calib, pairs, args.warmup, args.repeats)
+        check = {"schema": 1, "calib_sha256": hashlib.sha256(args.calib.read_bytes()).hexdigest(),
+                 "config": _snapshot(config_to_dict(cfg)), "frames": _frames(cfg, calib, pairs)}
+    finally:
+        if args.opencv_threads is not None:
+            cv2.setNumThreads(previous_threads)
+    effective_threads = args.opencv_threads if args.opencv_threads is not None else cv2.getNumThreads()
     report = {
         "environment": {"platform": platform.platform(), "python": platform.python_version(),
                         "machine": platform.machine(), "numpy": np.__version__, "opencv": cv2.__version__,
-                        "opencv_threads": cv2.getNumThreads(), "opencl": cv2.ocl.useOpenCL(),
+                        "opencv_threads": effective_threads, "opencl": cv2.ocl.useOpenCL(),
                         "opencl_runtime": os.environ.get("OPENCV_OPENCL_RUNTIME"),
                         "ximgproc": hasattr(cv2, "ximgproc")},
         "run": {"replay_root": str(args.replay_root), "calib": str(args.calib), "config": str(args.config),
-                "max_pairs": args.max_pairs, "pairs": len(pairs), "warmup": args.warmup, "repeats": args.repeats},
+                "max_pairs": args.max_pairs, "pairs": len(pairs), "warmup": args.warmup, "repeats": args.repeats,
+                "opencv_threads": effective_threads},
         "timing": timing, "check": check,
     }
     diff = None

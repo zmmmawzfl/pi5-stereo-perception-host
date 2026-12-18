@@ -60,6 +60,34 @@ class TestBenchmarkPipeline(unittest.TestCase):
             self.assertIn("check.frames[1].result.depth.sha256", err.getvalue())
             self.assertFalse(json.loads(out.read_text(encoding="utf-8"))["comparison"]["match"])
 
+    def test_opencv_threads_option_is_recorded_and_preserves_check(self):
+        with tempfile.TemporaryDirectory() as td, redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+            root = Path(td)
+            w, h = 96, 32
+            calib = make_fake_calib(w, h, fx=80)
+            calib.meta["rotation_deg"] = 90
+            calib.save(root / "calib.npz")
+            cfg = {"camera": {"width": h, "height": w}, "detect": {"backend": "none"},
+                   "sgbm": {"num_disparities": 16, "subpixel": False, "mode": "sgbm"}}
+            (root / "config.json").write_text(json.dumps(cfg), encoding="utf-8")
+            rng = np.random.default_rng(3)
+            with PairRecorder(root) as rec:
+                left = rng.integers(0, 256, (h, w, 3), dtype=np.uint8)
+                rec.add(np.rot90(left), np.rot90(np.roll(left, -4, axis=1)), 100, 101, 0)
+            args = ["--replay-root", td, "--config", str(root / "config.json"),
+                    "--calib", str(root / "calib.npz"), "--max-pairs", "1",
+                    "--warmup", "0", "--repeats", "1"]
+            base, one = root / "base.json", root / "one.json"
+            self.assertEqual(main(args + ["--out", str(base)]), 0)
+            self.assertEqual(main(args + ["--opencv-threads", "1", "--out", str(one),
+                                          "--reference", str(base)]), 0)
+            report = json.loads(one.read_text(encoding="utf-8"))
+            self.assertEqual(report["environment"]["opencv_threads"], 1)
+            self.assertEqual(report["run"]["opencv_threads"], 1)
+            self.assertTrue(report["comparison"]["match"])
+            with self.assertRaises(SystemExit):
+                main(args + ["--opencv-threads", "0", "--out", str(root / "bad.json")])
+
 
 if __name__ == "__main__":
     unittest.main()

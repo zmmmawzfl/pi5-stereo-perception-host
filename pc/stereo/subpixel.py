@@ -6,17 +6,27 @@ OpenCV SGBM 的原始 int16 以 1/16 像素为单位；上游已换算成像素�
 """
 from __future__ import annotations
 
+from functools import lru_cache
+
 import cv2
 import numpy as np
+
+
+@lru_cache(maxsize=8)
+def _row_mapy(h: int, w: int) -> np.ndarray:
+    """按 (h, w) 缓存 remap 的行坐标网格（只读，不随帧变化）。"""
+    ys = np.arange(h, dtype=np.float32)[:, None]
+    mapy = np.broadcast_to(ys, (h, w)).copy(order="C")
+    mapy.flags.writeable = False
+    return mapy
 
 
 def _right_shifts(right_gray: np.ndarray, disp: np.ndarray, deltas: tuple[float, ...]):
     h, w = right_gray.shape
     xs = np.arange(w, dtype=np.float32)[None, :]
-    ys = np.arange(h, dtype=np.float32)[:, None]
     base_x = np.broadcast_to(xs - disp, (h, w))
-    mapy = np.broadcast_to(ys, (h, w)).copy(order="C")
-    shifted_x = np.empty_like(mapy)
+    mapy = _row_mapy(h, w)
+    shifted_x = np.empty((h, w), dtype=np.float32)
     for delta in deltas:
         # 各偏移都从同一 base_x 独立计算，保持原 (x - d) - delta 的舍入。
         mapx = base_x if delta == 0 and base_x.dtype == np.float32 else np.subtract(
@@ -45,7 +55,16 @@ def refine_disparity_subpixel(
 
     left_f = left_gray.astype(np.float32, copy=False)
     right_f = np.ascontiguousarray(right_gray, dtype=np.float32)
-    d = np.where(valid, disp, 0.0).astype(np.float32, copy=False)
+    all_valid = isinstance(valid, np.ndarray) and bool(valid.all())
+    if (
+        disp.dtype == np.float32
+        and all_valid
+        and (valid.ndim == 0 or valid.shape == disp.shape)
+    ):
+        # valid 全真时 np.where 只是拷贝；d 后续不会被写入，可直接复用输入视图。
+        d = disp
+    else:
+        d = np.where(valid, disp, 0.0).astype(np.float32, copy=False)
 
     costs = []
     for warped in _right_shifts(right_f, d, (-1.0, 0.0, 1.0)):
@@ -63,11 +82,28 @@ def refine_disparity_subpixel(
         offset -= c_p
         offset *= 0.5
         offset /= denom
-    offset[~np.isfinite(offset)] = 0.0
-    offset = np.clip(offset, -max_offset, max_offset)
+    if type(max_offset) in (float, int) and max_offset > 0:
+        # max_offset 为正（含 +inf）的 Python 标量时 clip 保持 float32 且 clip(0, ...) == 0，
+        # 因而可以先合并零化掩码再统一清零，避免两次布尔写。
+        bad = ~np.isfinite(offset)
+        bad |= denom <= 1e-6
+        np.clip(offset, -max_offset, max_offset, out=offset)
+        offset[bad] = 0.0
+    else:
+        # 其余情况（0/负/NaN 或 np.float64 等强类型标量会提升 dtype）保持原顺序与提升语义。
+        offset[~np.isfinite(offset)] = 0.0
+        offset = np.clip(offset, -max_offset, max_offset)
+        offset[denom <= 1e-6] = 0.0
     # 代价曲线不呈凸形时保持输入视差（它本身可以是亚像素）。
-    offset[denom <= 1e-6] = 0.0
-
-    out = d + offset
-    out[~valid] = 0.0
+    # out = d + offset，无效像素置 0.0；常见形状下复用 offset 缓冲区并一步 np.where。
+    if d.shape == offset.shape or np.broadcast_shapes(d.shape, offset.shape) == offset.shape:
+        np.add(d, offset, out=offset)
+        out = offset
+    else:
+        out = d + offset
+    if isinstance(valid, np.ndarray) and (valid.ndim == 0 or valid.shape == out.shape):
+        if not all_valid:
+            out = np.where(valid, out, 0.0)
+    else:
+        out[~valid] = 0.0
     return out.astype(np.float32, copy=False)

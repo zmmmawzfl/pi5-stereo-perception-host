@@ -8,6 +8,14 @@ camera:
   height: 480
   fps: 30
 
+# 与采集端 raspberry-pi/configs/pi_stream640_live.yaml 的 P 环窗口一致：
+# 30 fps 标称周期 33_333 us，留 31.667–34.667 ms 调节范围。Host 侧该段只用于
+# tools.run_demo 的离线同步仿真；30 fps 下不要把窗口放到 15 fps 的 120 ms。
+sync:
+  kp: 0.05
+  min_frame_us: 31667
+  max_frame_us: 34667
+
 calib:
   calib_path: data/calib/stereo_calib_640.npz
 

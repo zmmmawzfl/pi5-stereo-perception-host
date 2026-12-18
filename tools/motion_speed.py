@@ -755,40 +755,67 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         ap.error("分两步跑：先 --static-root 写 static.json，再 --replay-root + --static-json")
     if args.replay_root and not args.static_json:
         ap.error("运动段需要 --static-json（先跑静止段）")
-
-    pattern = parse_pattern(args.pattern)
-    cfg = load_config(args.config)
-    calib = CalibrationResult.load(args.calib)
-    pipeline = build_pipeline(cfg, calib)
+    if not str(args.out).strip():
+        ap.error("--out 不能为空")
+    if args.static_frames < 1:
+        ap.error("--static-frames 必须 >= 1")
+    if args.max_frames < 1:
+        ap.error("--max-frames 必须 >= 1")
+    if args.min_points < 2:
+        ap.error("--min-points 必须 >= 2")
+    if not math.isfinite(args.bin_width) or args.bin_width <= 0.0:
+        ap.error(f"--bin-width 必须是有限正数，收到 {args.bin_width!r}")
+    try:
+        thresholds = [float(t) for t in args.thresholds.split(",") if t.strip()]
+    except ValueError as exc:
+        ap.error(f"--thresholds 解析失败: {exc}")
+    if not thresholds or any(not math.isfinite(t) or t < 0 for t in thresholds):
+        ap.error("--thresholds 需为逗号分隔的非负有限数，例如 0.05,0.10")
+    args.thresholds = ",".join(f"{t:g}" for t in thresholds)
+    try:
+        pattern = parse_pattern(args.pattern)
+        if args.box is not None:
+            parse_box(args.box, (2, 2))
+    except ValueError as exc:
+        ap.error(str(exc))
 
     out = Path(args.out)
-    out.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        cfg = load_config(args.config)
+        calib = CalibrationResult.load(args.calib)
+        pipeline = build_pipeline(cfg, calib)
+        out.parent.mkdir(parents=True, exist_ok=True)
 
-    if args.static_root:
-        payload = run_static(args, pipeline, calib, pattern)
+        if args.static_root:
+            payload = run_static(args, pipeline, calib, pattern)
+            out.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+            print(json.dumps({
+                k: payload[k]
+                for k in ("z0_m", "d0_px", "box_xyxy", "box_source", "frames", "depth_std_mm", "skew_ms", "warnings")
+            }, ensure_ascii=False, indent=2))
+            print(f"已写入 {out}")
+            return 0 if payload.get("frames") else 2
+
+        baseline = json.loads(Path(args.static_json).read_text(encoding="utf-8"))
+        if not isinstance(baseline, dict):
+            raise ValueError(f"--static-json 顶层必须是对象: {args.static_json}")
+        payload = run_moving(args, pipeline, calib, pattern, baseline)
         out.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
-        print(json.dumps({
-            k: payload[k]
-            for k in ("z0_m", "d0_px", "box_xyxy", "box_source", "frames", "depth_std_mm", "skew_ms", "warnings")
-        }, ensure_ascii=False, indent=2))
-        print(f"已写入 {out}")
-        return 0 if payload.get("frames") else 2
-
-    baseline = json.loads(Path(args.static_json).read_text(encoding="utf-8"))
-    payload = run_moving(args, pipeline, calib, pattern, baseline)
-    out.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
-    print(
-        json.dumps(
-            {
-                k: payload.get(k)
-                for k in ("frames_used", "speed_mps", "abs_error", "fit", "fit_robust_slope", "boundaries", "warnings")
-            },
-            ensure_ascii=False,
-            indent=2,
+        print(
+            json.dumps(
+                {
+                    k: payload.get(k)
+                    for k in ("frames_used", "speed_mps", "abs_error", "fit", "fit_robust_slope", "boundaries", "warnings")
+                },
+                ensure_ascii=False,
+                indent=2,
+            )
         )
-    )
-    print(f"已写入 {out}")
-    return 0 if payload.get("frames_used") else 2
+        print(f"已写入 {out}")
+        return 0 if payload.get("frames_used") else 2
+    except (OSError, ValueError, KeyError, TypeError, RuntimeError) as exc:
+        print(f"[motion] 失败: {exc}", file=sys.stderr)
+        return 2
 
 
 if __name__ == "__main__":

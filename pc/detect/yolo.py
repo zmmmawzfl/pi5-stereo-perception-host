@@ -63,25 +63,57 @@ class YoloDetector:
         classes: Optional[List[int]] = None,
         device: str = "auto",
     ) -> None:
+        try:
+            conf_f = float(conf)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"conf 需为 [0,1] 内的有限数，收到 {conf!r}") from exc
+        if not np.isfinite(conf_f) or not 0.0 <= conf_f <= 1.0:
+            raise ValueError(f"conf 需为 [0,1] 内的有限数，收到 {conf!r}")
+        if isinstance(imgsz, bool) or not isinstance(imgsz, (int, np.integer)) or int(imgsz) <= 0:
+            raise ValueError(f"imgsz 需为正整数，收到 {imgsz!r}")
+        classes_clean: Optional[List[int]] = None
+        if classes is not None:
+            try:
+                seq = list(classes)
+            except TypeError as exc:
+                raise ValueError(f"classes 需为非负整数序列或 None，收到 {classes!r}") from exc
+            classes_clean = []
+            for value in seq:
+                if isinstance(value, bool) or not isinstance(value, (int, np.integer)) or int(value) < 0:
+                    raise ValueError(f"classes 需为非负整数序列或 None，收到 {classes!r}")
+                classes_clean.append(int(value))
         if not model_path:
             raise DetectorUnavailable("未配置 detect.model_path（YOLO 权重/引擎路径）")
-        if not Path(model_path).exists():
-            raise DetectorUnavailable(f"YOLO 模型不存在: {model_path}")
+        model_file = Path(model_path)
+        if not model_file.is_file():
+            raise DetectorUnavailable(f"YOLO 模型不存在或不是文件: {model_path}")
         try:
             from ultralytics import YOLO
         except ImportError as exc:
             raise DetectorUnavailable(
                 "缺少 ultralytics：pip install ultralytics；或用 --detect-backend color 先跑通链路"
             ) from exc
-        self.model = YOLO(model_path)
-        self.conf = conf
-        self.imgsz = imgsz
-        self.classes = classes
+        try:
+            self.model = YOLO(str(model_file))
+        except Exception as exc:  # noqa: BLE001 - 权重损坏/格式错误统一成 DetectorUnavailable
+            raise DetectorUnavailable(f"加载 YOLO 模型失败: {model_path}: {exc}") from exc
+        self.conf = conf_f
+        self.imgsz = int(imgsz)
+        self.classes = classes_clean
         self.is_coreml = Path(model_path).suffix.lower() in _COREML_SUFFIXES
         self.device = resolve_device(device, model_path)
-        self.names = self.model.names
+        self.names = getattr(self.model, "names", None)
 
     def detect(self, bgr: np.ndarray) -> List[Detection]:
+        if not isinstance(bgr, np.ndarray):
+            raise TypeError("bgr 必须是 numpy.ndarray")
+        if bgr.ndim != 3 or bgr.shape[2] != 3:
+            raise ValueError(f"bgr 需为 HxWx3 BGR 图像，收到 shape={bgr.shape}")
+        if bgr.dtype != np.uint8:
+            raise ValueError(f"bgr dtype 需为 uint8，收到 {bgr.dtype}")
+        h, w = bgr.shape[:2]
+        if h == 0 or w == 0:
+            return []
         results = self.model.predict(
             bgr,
             conf=self.conf,
@@ -93,13 +125,26 @@ class YoloDetector:
         out: List[Detection] = []
         if not results:
             return out
-        boxes = results[0].boxes
+        result = results[0]
+        boxes = getattr(result, "boxes", None)
         if boxes is None:
             return out
+        names = getattr(result, "names", None)
+        if names is None:
+            names = self.names
+        if names is None:
+            raise DetectorUnavailable("YOLO 模型缺少 names 类别表，无法映射类别名")
         xyxy = boxes.xyxy.cpu().numpy()
         confs = boxes.conf.cpu().numpy()
         clss = boxes.cls.cpu().numpy().astype(int)
         for (x1, y1, x2, y2), c, k in zip(xyxy, confs, clss):
-            name = self.names.get(int(k), str(k)) if isinstance(self.names, dict) else str(self.names[int(k)])
-            out.append(Detection(name, (float(x1), float(y1), float(x2), float(y2)), float(c)))
+            k = int(k)
+            if isinstance(names, dict):
+                name = names.get(k, names.get(str(k), str(k)))
+            elif isinstance(names, (list, tuple)):
+                name = str(names[k]) if 0 <= k < len(names) else str(k)
+            else:
+                name = str(k)
+            det = Detection(str(name), (float(x1), float(y1), float(x2), float(y2)), float(c))
+            out.append(det.clipped(w, h))
         return out

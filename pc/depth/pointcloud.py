@@ -1,6 +1,7 @@
 """深度图 / 点云输出（不依赖 Open3D）。"""
 from __future__ import annotations
 
+import math
 from pathlib import Path
 from typing import TYPE_CHECKING, Sequence, Tuple
 
@@ -28,11 +29,19 @@ def colored_pointcloud(
     stride: int = 2,
     max_depth_m: float = 6.0,
     voxel_size_m: float = 0.0,
+    *,
+    x_offset: int = 0,
+    y_offset: int = 0,
 ) -> Tuple[np.ndarray, np.ndarray]:
     """返回 (N,3) 相机坐标系点与 (N,3) BGR 颜色。
 
     voxel_size_m > 0 时在反投影后做体素降采样：同一 3D 体素内的点/颜色取均值。
     0.03 m 是机器人避障的常用起点，能把 640×480 的点数压到万级。
+
+    x_offset/y_offset 用于从整幅图中的 ROI 子图提取点云：投影时把 ROI 局部像素
+    坐标加回整幅坐标（int 相加在 float64 投影前完成），因此 stride=1 时同一点的
+    X/Y/Z 与整幅 colored_pointcloud 逐位一致（旧实现用 float32 补偏移，最多差
+    1–2 ulp）。颜色仍从传入的 left_bgr（ROI 子图）提取。
     """
     h, w = fused.disp.shape
     f = calib.focal_px
@@ -76,12 +85,18 @@ def colored_pointcloud(
             colors = left_bgr.reshape(-1, 3).take(
                 ys_s * (stride * w) + xs, axis=0
             )
+        xo, yo = int(x_offset), int(y_offset)
+        if xo:
+            xs = xs + xo
+        if yo:
+            ys = ys + yo
         X = (xs - cx) * Z / f
         Y = (ys - cy) * Z / f
     else:
         ys, xs = np.broadcast_arrays(*np.ogrid[0:h:stride, 0:w:stride])
-        X = (xs[keep] - cx) * Z / f
-        Y = (ys[keep] - cy) * Z / f
+        xo, yo = int(x_offset), int(y_offset)
+        X = (xs[keep] + xo - cx) * Z / f
+        Y = (ys[keep] + yo - cy) * Z / f
         colors = left_bgr[::stride, ::stride][keep].reshape(-1, 3)
     points = np.stack((X, Y, Z), axis=1, dtype=np.float32)
     if voxel_size_m and voxel_size_m > 0:
@@ -208,14 +223,13 @@ def points_in_bbox(
         else np.zeros((y2 - y1, x2 - x1), dtype=np.uint8),
         stats={},
     )
+    # 先让 ROI 子图连续（小框一次小拷贝），命中 colored_pointcloud 的颜色快路径；
+    # 投影偏移由 colored_pointcloud 在 float64 阶段加回，和整幅点云同点逐位一致。
+    roi_left = np.ascontiguousarray(left_bgr[y1:y2, x1:x2])
     pts, cols = colored_pointcloud(
-        left_bgr[y1:y2, x1:x2], sub, calib, stride=stride, max_depth_m=max_depth_m
+        roi_left, sub, calib, stride=stride, max_depth_m=max_depth_m,
+        x_offset=x1, y_offset=y1,
     )
-    # colored_pointcloud 以子图左上角为光心，需要补回主点偏移
-    if len(pts):
-        f = calib.focal_px
-        pts[:, 0] += x1 * pts[:, 2] / f
-        pts[:, 1] += y1 * pts[:, 2] / f
     return pts, cols
 
 
@@ -252,7 +266,7 @@ def exclude_points_in_boxes(
     cols = np.asarray(colors, dtype=np.uint8).reshape(-1, 3)
     if len(pts) != len(cols):
         raise ValueError(f"点数与颜色数不一致: {len(pts)} vs {len(cols)}")
-    if not boxes_xyxy or len(pts) == 0:
+    if boxes_xyxy is None or len(boxes_xyxy) == 0 or len(pts) == 0:
         return pts.copy(), cols.copy()
     z = pts[:, 2].astype(np.float64, copy=False)
     front = z > 1e-6
@@ -282,11 +296,31 @@ def exclude_points_in_boxes(
 
 
 def write_ply(path: str | Path, points: np.ndarray, colors: np.ndarray) -> Path:
-    """二进制小端 PLY，Open3D / MeshLab / CloudCompare 都能直接打开。"""
+    """二进制小端 PLY，Open3D / MeshLab / CloudCompare 都能直接打开。
+
+    写入前校验：points 形状 (N,3)、可安全转为 float32 的有限值；colors 形状
+    (N,3) 的整数且每通道 0..255（不再静默截断/回绕）。
+    """
+    pts = np.asarray(points)
+    cols = np.asarray(colors)
+    if pts.ndim != 2 or pts.shape[1] != 3:
+        raise ValueError(f"points 形状必须为 (N, 3)，实际 {pts.shape}")
+    n = len(pts)
+    if cols.shape != (n, 3):
+        raise ValueError(f"colors 形状必须为 ({n}, 3)，实际 {cols.shape}")
+    if not np.issubdtype(pts.dtype, np.number) or np.issubdtype(pts.dtype, np.complexfloating):
+        raise ValueError(f"points 必须为实数数值类型，实际 {pts.dtype}")
+    if not np.issubdtype(cols.dtype, np.integer):
+        raise ValueError(f"colors 必须为整数类型（0..255），实际 {cols.dtype}")
+    pts32 = np.asarray(pts, dtype=np.float32)  # 已是 float32 时零拷贝，仅做有限性校验
+    if not np.isfinite(pts32).all():
+        raise ValueError("points 含 NaN/Inf 或超出 float32 范围，无法写入 PLY")
+    if n:
+        cmin, cmax = int(cols.min()), int(cols.max())
+        if cmin < 0 or cmax > 255:
+            raise ValueError(f"colors 越界（需 0..255）: [{cmin}, {cmax}]")
     p = Path(path)
     p.parent.mkdir(parents=True, exist_ok=True)
-    n = len(points)
-    assert colors.shape == (n, 3)
     header = (
         "ply\n"
         "format binary_little_endian 1.0\n"
@@ -310,9 +344,9 @@ def write_ply(path: str | Path, points: np.ndarray, colors: np.ndarray) -> Path:
             ("blue", "u1"),
         ],
     )
-    data["x"], data["y"], data["z"] = points[:, 0], points[:, 1], points[:, 2]
+    data["x"], data["y"], data["z"] = pts32[:, 0], pts32[:, 1], pts32[:, 2]
     # OpenCV 是 BGR
-    data["red"], data["green"], data["blue"] = colors[:, 2], colors[:, 1], colors[:, 0]
+    data["red"], data["green"], data["blue"] = cols[:, 2], cols[:, 1], cols[:, 0]
     with open(p, "wb") as fh:
         fh.write(header.encode("ascii"))
         fh.write(data.tobytes())
@@ -322,41 +356,84 @@ def write_ply(path: str | Path, points: np.ndarray, colors: np.ndarray) -> Path:
 def read_ply(path: str | Path) -> Tuple[np.ndarray, np.ndarray]:
     """读取本项目 write_ply 生成的二进制 PLY，返回 (N,3) 点和 BGR 颜色。
 
-    只接受 ``binary_little_endian 1.0`` 且顶点字段为
-    ``x/y/z float + red/green/blue uchar``；其他 PLY 请用 Open3D/MeshLab 转换。
-    颜色按 BGR 返回，和 write_ply 的输入约定一致，便于直接做滤波/重写。
+    严格校验：仅接受 ``binary_little_endian 1.0``、第一个且唯一的 element 是
+    ``vertex``、字段恰为 ``x/y/z float + red/green/blue uchar``，顶点数据之后
+    不允许有多余字节；其他 PLY 请用 Open3D/MeshLab 转换。颜色按 BGR 返回，和
+    write_ply 的输入约定一致，便于直接做滤波/重写。
     """
     p = Path(path)
     with open(p, "rb") as fh:
         header = []
+        header_bytes = 0
         while True:
             line = fh.readline()
             if not line:
                 raise ValueError(f"PLY 头不完整（缺少 end_header）: {p}")
             header.append(line)
+            header_bytes += len(line)
+            if len(header) > 256 or header_bytes > 65536:
+                raise ValueError(f"PLY 头过长（>256 行或 >64 KiB）: {p}")
             if line.strip() == b"end_header":
                 break
 
-        text = b"".join(header).decode("ascii", errors="strict")
-        if "format binary_little_endian 1.0" not in text:
-            raise ValueError(f"只支持 binary_little_endian 1.0 的 PLY: {p}")
+        try:
+            text = b"".join(header).decode("ascii", errors="strict")
+        except UnicodeDecodeError as exc:
+            raise ValueError(f"PLY 头不是 ASCII: {p}") from exc
+
+        lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
+        if not lines or lines[0] != "ply":
+            raise ValueError(f"不是 PLY 文件（缺少首行 ply）: {p}")
 
         n = None
         props: list[tuple[str, str]] = []
         in_vertex = False
-        for line in text.splitlines():
+        seen_vertex = False
+        seen_other_element = False
+        fmt_ok = False
+        for line in lines[1:]:
             parts = line.split()
             if not parts:
                 continue
-            if parts[0] == "element" and len(parts) >= 3:
-                in_vertex = parts[1] == "vertex"
-                if in_vertex:
-                    n = int(parts[2])
-            elif parts[0] == "property" and in_vertex:
+            key = parts[0]
+            if key == "comment" or key == "obj_info" or key == "end_header":
+                continue
+            if key == "format":
+                if len(parts) != 3 or parts[1] != "binary_little_endian" or parts[2] != "1.0":
+                    raise ValueError(f"只支持 binary_little_endian 1.0 的 PLY: {p}（format 行: {line!r}）")
+                fmt_ok = True
+            elif key == "element":
+                if len(parts) != 3:
+                    raise ValueError(f"不支持的 PLY element 行: {line!r}")
+                name = parts[1]
+                if name == "vertex":
+                    if seen_vertex:
+                        raise ValueError(f"PLY 中 vertex element 重复: {p}")
+                    if seen_other_element:
+                        raise ValueError(f"PLY 中 vertex 必须是首个 element: {p}（实际被 {line!r} 截断）")
+                    seen_vertex = True
+                    in_vertex = True
+                    try:
+                        n = int(parts[2])
+                    except ValueError as exc:
+                        raise ValueError(f"PLY vertex 数量非法: {line!r}") from exc
+                    if n < 0:
+                        raise ValueError(f"PLY vertex 数量不能为负: {n}（{p}）")
+                else:
+                    if not seen_vertex:
+                        raise ValueError(f"PLY 中 element {name!r} 出现在 vertex 之前: {p}")
+                    raise ValueError(f"不支持的 PLY element {name!r}（仅支持 vertex）: {p}")
+            elif key == "property":
+                if not in_vertex:
+                    raise ValueError(f"PLY property 出现在 element 之外: {line!r}")
                 if len(parts) != 3:
                     raise ValueError(f"不支持的 PLY 属性行: {line!r}")
                 props.append((parts[1], parts[2]))
+            else:
+                raise ValueError(f"不支持的 PLY 头行: {line!r}")
 
+        if not fmt_ok:
+            raise ValueError(f"PLY 头缺少 format binary_little_endian 1.0: {p}")
         expected = [
             ("float", "x"), ("float", "y"), ("float", "z"),
             ("uchar", "red"), ("uchar", "green"), ("uchar", "blue"),
@@ -370,21 +447,31 @@ def read_ply(path: str | Path) -> Tuple[np.ndarray, np.ndarray]:
             ("x", "<f4"), ("y", "<f4"), ("z", "<f4"),
             ("red", "u1"), ("green", "u1"), ("blue", "u1"),
         ])
-        raw = fh.read(n * dtype.itemsize)
-        if len(raw) != n * dtype.itemsize:
+        expected_bytes = n * dtype.itemsize
+        raw = fh.read(expected_bytes)
+        if len(raw) != expected_bytes:
             raise ValueError(f"PLY 顶点数据不完整: {p}")
+        extra = fh.read(1)
+        if extra:
+            raise ValueError(f"PLY 顶点数据后存在多余字节: {p}")
 
     data = np.frombuffer(raw, dtype=dtype, count=n)
-    points = np.stack((data["x"], data["y"], data["z"]), axis=1).astype(np.float32)
-    colors = np.stack((data["blue"], data["green"], data["red"]), axis=1).astype(np.uint8)
+    points = np.stack((data["x"], data["y"], data["z"]), axis=1)
+    colors = np.stack((data["blue"], data["green"], data["red"]), axis=1)
     return points, colors
 
 
 def depth_visualization(depth: np.ndarray, max_depth_m: float = 3.0) -> np.ndarray:
-    """深度伪彩色图（近=暖色），无效点为黑色。"""
+    """深度伪彩色图（近=暖色），无效点为黑色；max_depth_m 必须为正的有限数。"""
+    try:
+        max_depth = float(max_depth_m)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"max_depth_m 必须为正的有限数: {max_depth_m!r}") from exc
+    if not math.isfinite(max_depth) or max_depth <= 0:
+        raise ValueError(f"max_depth_m 必须为正的有限数: {max_depth_m!r}")
     valid = np.isfinite(depth) & (depth > 0)
     norm = np.zeros_like(depth, dtype=np.uint8)
-    norm[valid] = np.clip(depth[valid] / max_depth_m * 255.0, 0, 255).astype(np.uint8)
+    norm[valid] = np.clip(depth[valid] / max_depth * 255.0, 0, 255).astype(np.uint8)
     color = cv2.applyColorMap(norm, cv2.COLORMAP_TURBO)
     color[~valid] = (0, 0, 0)
     return color

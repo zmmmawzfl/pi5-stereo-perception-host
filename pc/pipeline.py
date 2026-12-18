@@ -7,9 +7,10 @@
 """
 from __future__ import annotations
 
+import copy
 import time
 from dataclasses import dataclass, field, replace
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 import numpy as np
 
@@ -54,9 +55,9 @@ class FrameResult:
             "frame_id": self.frame_id,
             "timings_ms": {k: round(float(v), 3) for k, v in self.timings_ms.items()},
             "objects": [o.to_dict() for o in self.objects],
-            "disparity": self.fused.stats,
-            "ground": self.aggregate.diagnostics.get("ground_plane"),
-            "skipped": self.aggregate.diagnostics.get("skipped", []),
+            "disparity": copy.deepcopy(self.fused.stats),
+            "ground": copy.deepcopy(self.aggregate.diagnostics.get("ground_plane")),
+            "skipped": copy.deepcopy(self.aggregate.diagnostics.get("skipped", [])),
             "detections_cached": bool(self.meta.get("detections_cached", False)),
             "learned": None
             if self.learned is None
@@ -70,6 +71,13 @@ class FrameResult:
 
 
 class StereoPipeline:
+    """单帧双目处理管线。
+
+    非线程安全：``process()`` 会更新实例上的 ``_frame_id`` / ``_detect_tick`` /
+    ``_last_detections`` 等状态，且默认链路不加锁以避免性能损失。跨线程并发请
+    为每个 worker 创建独立的 ``StereoPipeline`` 实例。
+    """
+
     def __init__(self, cfg: AppConfig, calib: CalibrationResult) -> None:
         self.cfg = cfg
         self.calib = calib
@@ -137,20 +145,63 @@ class StereoPipeline:
         )
         self._frame_id = 0
         self._detect_tick = 0
-        self._last_detections: List[Detection] = []
+        self._last_detections: Optional[Tuple[Detection, ...]] = None
+        self._last_pair_id: Optional[int] = None
+
+    # ------------------------------------------------------------------ #
+    def _validate_pair(self, left_bgr: np.ndarray, right_bgr: np.ndarray) -> None:
+        if not isinstance(left_bgr, np.ndarray) or not isinstance(right_bgr, np.ndarray):
+            raise TypeError("left/right 必须是 numpy.ndarray")
+        if left_bgr.shape != right_bgr.shape:
+            raise ValueError(
+                f"左右图尺寸/通道不一致: left={left_bgr.shape}, right={right_bgr.shape}"
+            )
+        if not (
+            left_bgr.ndim == 2 or (left_bgr.ndim == 3 and left_bgr.shape[2] == 3)
+        ):
+            raise ValueError(
+                f"输入图像需为 (H,W) 灰度或 (H,W,3) BGR，当前 {left_bgr.shape}"
+            )
+        if left_bgr.dtype != np.uint8 or right_bgr.dtype != np.uint8:
+            raise ValueError(
+                f"输入图像 dtype 必须为 uint8，当前 left={left_bgr.dtype}, "
+                f"right={right_bgr.dtype}"
+            )
+        cal_w, cal_h = int(self.calib.image_size[0]), int(self.calib.image_size[1])
+        rot = int(self.calib.rotation_deg) % 360
+        expected = (cal_w, cal_h) if rot % 180 == 90 else (cal_h, cal_w)
+        if left_bgr.shape[:2] != expected:
+            raise ValueError(
+                f"输入图像尺寸与标定不匹配: 当前 {left_bgr.shape[:2]}，按标定 "
+                f"image_size={self.calib.image_size} / rotation_deg="
+                f"{self.calib.rotation_deg}° 期望 {expected}"
+            )
+
+    def _apply_rotation(
+        self, left_bgr: np.ndarray, right_bgr: np.ndarray
+    ) -> Tuple[np.ndarray, np.ndarray]:
+        rot = self.calib.rotation_deg
+        if rot:
+            return rotate_image(left_bgr, rot), rotate_image(right_bgr, rot)
+        return left_bgr, right_bgr
+
+    def _invalidate_detection_cache(self) -> None:
+        self._last_detections = None
+        self._detect_tick = 0
 
     # ------------------------------------------------------------------ #
     def process(
         self, left_bgr: np.ndarray, right_bgr: np.ndarray, pair_id: Optional[int] = None
     ) -> FrameResult:
         timings: Dict[str, float] = {}
+        self._validate_pair(left_bgr, right_bgr)
 
         # 标定时如果转过画面（支架侧躺 / 传感器相对基线转了 90°），运行时必须按
         # 同一角度转，否则 remap 的 K 与输入对不上，校正会整幅错位。
-        rot = self.calib.rotation_deg
-        if rot:
-            left_bgr = rotate_image(left_bgr, rot)
-            right_bgr = rotate_image(right_bgr, rot)
+        if self.calib.rotation_deg:
+            t = time.perf_counter()
+            left_bgr, right_bgr = self._apply_rotation(left_bgr, right_bgr)
+            timings["rotate"] = (time.perf_counter() - t) * 1000.0
 
         t = time.perf_counter()
         rect_l, rect_r = self.rectifier.rectify(left_bgr, right_bgr)
@@ -196,7 +247,7 @@ class StereoPipeline:
         temporal: Optional[TemporalResult] = None
         if self.temporal is not None:
             t = time.perf_counter()
-            coverage_before = float(fused.stats.get("coverage", np.mean(fused.valid)))
+            coverage_before = _coverage_before_temporal(fused.stats, fused.valid)
             temporal = self.temporal.update(fused.disp, fused.valid, fused.source, pair_id)
             fused.disp = temporal.disp
             fused.valid = temporal.valid
@@ -207,16 +258,26 @@ class StereoPipeline:
             fused.stats["temporal"] = temporal.to_dict()
             timings["temporal"] = (time.perf_counter() - t) * 1000.0
 
+        if (
+            pair_id is not None
+            and self._last_pair_id is not None
+            and pair_id != self._last_pair_id + 1
+        ):
+            self._invalidate_detection_cache()
+        self._last_pair_id = pair_id
+
         every = max(1, int(self.cfg.detect.every))
-        cached = bool(self._last_detections) and self._detect_tick % every != 0
+        cached = self._last_detections is not None and self._detect_tick % every != 0
         if cached:
-            detections = self._last_detections
+            detections = copy.deepcopy(list(self._last_detections))
             timings["detect"] = 0.0
         else:
             t = time.perf_counter()
-            detections = self.detector.detect(rect_l)
+            detections = list(self.detector.detect(rect_l))
             timings["detect"] = (time.perf_counter() - t) * 1000.0
-            self._last_detections = detections
+            # 缓存与返回值都做深拷贝，避免调用方修改 Detection.extra 等可变字段
+            # 反向污染缓存或其它帧的结果；检测框通常只有几个，开销可忽略。
+            self._last_detections = tuple(copy.deepcopy(detections))
         self._detect_tick += 1
 
         t = time.perf_counter()
@@ -247,8 +308,18 @@ class StereoPipeline:
         return result
 
     def epipolar_check(self, left_bgr: np.ndarray, right_bgr: np.ndarray) -> Dict[str, object]:
+        self._validate_pair(left_bgr, right_bgr)
+        left_bgr, right_bgr = self._apply_rotation(left_bgr, right_bgr)
         rect_l, rect_r = self.rectifier.rectify(left_bgr, right_bgr)
         return measure_epipolar_residual(rect_l, rect_r)
+
+
+def _coverage_before_temporal(stats: Dict[str, Any], valid: np.ndarray) -> float:
+    """覆盖率先用现存 stats；缺失或为 None 时才计算 np.mean(valid)。"""
+    raw = stats.get("coverage")
+    if raw is None:
+        return float(np.mean(valid))
+    return float(raw)
 
 
 def _gray(img: np.ndarray) -> np.ndarray:

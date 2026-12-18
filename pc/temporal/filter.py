@@ -118,6 +118,11 @@ class TemporalDisparityFilter:
             if gap < 0 or gap > self.max_gap:
                 self._clear_history()
                 reset = True
+        if self._prev_disp is not None and disp.shape != self._prev_disp.shape:
+            raise ValueError(
+                f"TemporalDisparityFilter 不支持帧形状变化: {self._prev_disp.shape} -> "
+                f"{disp.shape}；请先 reset()，或让 pair_id gap 触发历史重置"
+            )
         if pair_id is not None:
             self._last_pair_id = int(pair_id)
 
@@ -154,50 +159,9 @@ class TemporalDisparityFilter:
             prev_disp = self._prev_disp
             prev_valid = self._prev_valid
             prev_source = self._prev_source
-            hold = self._hold
-            if (
-                prev_disp.shape == cur_disp.shape
-                and prev_valid.shape == cur_valid.shape
-                and hold.shape == cur_disp.shape
-            ):
-                filled, smoothed, changed, out_disp, out_valid, out_source = (
-                    self._update_steady(cur_disp, cur_valid, source, prev_disp, prev_source)
-                )
-            else:
-                # 形状跨帧变化时保留原实现（含其广播/报错语义）。
-                both = cur_valid & prev_valid & (prev_disp > 0)
-                delta = np.abs(cur_disp - prev_disp)
-                jump = both & (delta > self.jump_reset_px)
-                smooth = both & ~jump
-
-                out_disp = cur_disp.copy()
-                out_valid = cur_valid.copy()
-                out_source = None if source is None else source.copy()
-                if smooth.any():
-                    out_disp[smooth] = (
-                        self.alpha * cur_disp[smooth]
-                        + (1.0 - self.alpha) * prev_disp[smooth]
-                    ).astype(np.float32)
-
-                can_hold = (
-                    (~cur_valid)
-                    & prev_valid
-                    & (prev_disp > 0)
-                    & (self._hold < self.hold_frames)
-                )
-                if can_hold.any():
-                    out_disp[can_hold] = prev_disp[can_hold]
-                    out_valid[can_hold] = True
-                    if out_source is not None and prev_source is not None:
-                        out_source[can_hold] = prev_source[can_hold]
-                    self._hold[can_hold] += 1
-                self._hold[cur_valid] = 0
-                exhausted = (~cur_valid) & (~can_hold)
-                self._hold[exhausted] = 0
-
-                filled = int(np.count_nonzero(can_hold))
-                smoothed = int(np.count_nonzero(smooth))
-                changed = int(np.count_nonzero(jump))
+            filled, smoothed, changed, out_disp, out_valid, out_source = (
+                self._update_steady(cur_disp, cur_valid, source, prev_disp, prev_source)
+            )
 
         self._prev_disp = out_disp.copy()
         self._prev_valid = out_valid.copy()
@@ -247,9 +211,9 @@ class TemporalDisparityFilter:
         np.logical_and(cur_valid, prev_ok, out=both)
 
         delta = self._buf("delta", shape, np.float32)
-        if shape and n:
-            # 有限/特殊值上 cv2.absdiff 与 abs(a-b) 逐位一致（含 NaN payload、±0）；
-            # 空数组 cv2 返回 None，0-d 保持 NumPy 路径。
+        if cur_disp.ndim == 2 and shape and n:
+            # 2D 下 cv2.absdiff 与 abs(a-b) 逐位一致（含 NaN payload、±0）；仅 2D 走
+            # OpenCV（N-D absdiff 行为依赖版本），0-d/空数组/其他 ndim 保持 NumPy 路径。
             cv2.absdiff(cur_disp, prev_disp, dst=delta)
         else:
             np.subtract(cur_disp, prev_disp, out=delta)

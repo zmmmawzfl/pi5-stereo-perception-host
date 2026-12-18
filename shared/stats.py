@@ -48,7 +48,7 @@ def iqr(values: Iterable[float]) -> float:
     return float(np.percentile(arr, 75) - np.percentile(arr, 25))
 
 
-def abs_error_stats(errors: Sequence[float]) -> Dict[str, Any]:
+def abs_error_stats(errors: Iterable[float]) -> Dict[str, Any]:
     """误差统计：中位数 / 均值 / P90 / RMSE / 偏置。"""
     arr = np.asarray(list(errors), dtype=np.float64)
     arr = arr[np.isfinite(arr)]
@@ -64,14 +64,15 @@ def abs_error_stats(errors: Sequence[float]) -> Dict[str, Any]:
     }
 
 
-def signed_error_stats(errors: Sequence[float]) -> Dict[str, Any]:
+def signed_error_stats(errors: Iterable[float]) -> Dict[str, Any]:
     """带符号误差：额外给出偏置（均值）与标准差。"""
-    out = abs_error_stats(np.abs(errors))
+    # 只消费一次输入：errors 可以是生成器/一次性迭代器。
     arr = np.asarray(list(errors), dtype=np.float64)
-    arr = arr[np.isfinite(arr)]
-    if arr.size:
-        out["bias"] = float(arr.mean())
-        out["std"] = float(arr.std(ddof=1)) if arr.size > 1 else 0.0
+    out = abs_error_stats(np.abs(arr))
+    finite = arr[np.isfinite(arr)]
+    if finite.size:
+        out["bias"] = float(finite.mean())
+        out["std"] = float(finite.std(ddof=1)) if finite.size > 1 else 0.0
     return out
 
 
@@ -79,6 +80,9 @@ def fmt(value: Any, digits: int = 3) -> str:
     """报告表格里的数字格式化。"""
     if value is None:
         return "—"
+    # bool 是 int 的子类：必须排在 int 分支前，避免 True/False 被格式化成 1/0。
+    if isinstance(value, (bool, np.bool_)):
+        return "True" if value else "False"
     if isinstance(value, (int, np.integer)):
         return str(int(value))
     if isinstance(value, (float, np.floating)):
@@ -97,6 +101,8 @@ def markdown_table(rows: List[Dict[str, Any]], columns: List[str]) -> str:
 
     def cell(value) -> str:
         # Markdown 表格里未转义的 "|" 会切断列，必须转义（例如 |ΔZ|）
+        if value is None:
+            return "—"
         return str(value).replace("|", "\\|")
 
     head = "| " + " | ".join(cell(c) for c in columns) + " |"

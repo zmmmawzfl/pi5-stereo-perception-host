@@ -383,14 +383,29 @@ def _fast_linear_quantiles(
     n = arr.shape[0]
     if n == 0 or n > limit or not np.isfinite(arr).all():
         return None
-    if n == 1:
-        value = dtype.type(arr[0])
-        return [value for _ in quantiles]
-    specs = []
+    qvals: List[Any] = []
     for q in quantiles:
+        try:
+            q_float = float(q)
+        except (TypeError, ValueError):
+            return None
+        if not (0.0 <= q_float <= 1.0):
+            return None
         qv = dtype.type(q)
         if not (0.0 <= qv <= 1.0):
             return None
+        try:
+            _, den = q_float.as_integer_ratio()
+        except (OverflowError, ValueError):
+            return None
+        if den > 1024:
+            return None
+        qvals.append(qv)
+    if n == 1:
+        value = dtype.type(arr[0])
+        return [value for _ in qvals]
+    specs = []
+    for qv in qvals:
         pos = dtype.type(n - 1) * qv
         lo = int(pos)
         specs.append((lo, min(lo + 1, n - 1), dtype.type(pos - dtype.type(lo))))
@@ -414,18 +429,31 @@ def _fast_linear_quantiles(
 
 def _percentile_iqr(values: np.ndarray) -> float:
     """与 ``float(np.percentile(values, 75) - np.percentile(values, 25))`` 逐位一致。"""
-    vals = _fast_linear_quantiles(values, (0.25, 0.75))
+    arr = np.asarray(values)
+    if arr.size == 0:
+        return float("nan")
+    vals = _fast_linear_quantiles(arr, (0.25, 0.75))
     if vals is not None:
         return float(vals[1] - vals[0])
-    return float(np.percentile(values, 75) - np.percentile(values, 25))
+    return float(np.percentile(arr, 75) - np.percentile(arr, 25))
 
 
 def _percentile_25(values: np.ndarray) -> Any:
     """与 ``np.percentile(values, 25)`` 逐位一致，用于 _ground_center 的 y_top。"""
-    vals = _fast_linear_quantiles(values, (0.25,))
+    arr = np.asarray(values)
+    if arr.size == 0:
+        return float("nan")
+    vals = _fast_linear_quantiles(arr, (0.25,))
     if vals is not None:
         return vals[0]
-    return np.percentile(values, 25)
+    return np.percentile(arr, 25)
+
+
+def _as_bool_mask(mask: np.ndarray) -> np.ndarray:
+    """把 valid 统一为 bool 语义；正常 bool 零拷贝，非 bool 按真值转换。"""
+    if mask.dtype == np.bool_:
+        return mask
+    return np.asarray(mask, dtype=bool)
 
 
 def _count_valid(mask: np.ndarray) -> int:
@@ -461,8 +489,10 @@ def _lazy_cloud_is_safe(
         return False
     h, w = shape
     coord_scale = max(1.0, float(w) + abs(cx), float(h) + abs(cy))
-    # 2e-6 给 float32 的 1e-6 下限留一倍余量；bound 同时覆盖 |Z|、|X|、|Y|。
-    bound = (abs(fb) / 2e-6) * coord_scale / abs(f)
+    # denom=np.maximum(d,1e-6) 在 float32 下略小于 1e-6，用 0.5e-6 留余量。
+    # 最坏量级：|Z|<=|f*b|/denom；|X|,|Y|<=coord_scale*|b|/denom；
+    # 中间量 |(x-cx)*Z|<=coord_scale*|f*b|/denom。取 max(|fb|,|b|)*coord_scale。
+    bound = max(abs(fb), abs(b)) * coord_scale / 0.5e-6
     return bool(np.isfinite(bound) and bound < 1e30)
 
 
@@ -568,6 +598,7 @@ class ObjectAggregator:
         h, w = fused.disp.shape
         f = self.calib.focal_px
         cx, cy = self.calib.cx, self.calib.cy
+        valid_mask = _as_bool_mask(fused.valid)
         plane = self.fit_ground(fused)
 
         objects: List[ObjectEstimate] = []
@@ -590,11 +621,11 @@ class ObjectAggregator:
                 skipped.append({"class": d.class_name, "reason": "empty_roi"})
                 continue
 
-            roi_valid = fused.valid[iy1 : iy2 + 1, ix1 : ix2 + 1]
+            roi_valid = valid_mask[iy1 : iy2 + 1, ix1 : ix2 + 1]
             n_valid = _count_valid(roi_valid)
             area = float((ix2 - ix1 + 1) * (iy2 - iy1 + 1))
             ratio = n_valid / area if area > 0 else 0.0
-            if n_valid < self.cfg.min_pixels or ratio < self.cfg.min_valid_ratio:
+            if n_valid == 0 or n_valid < self.cfg.min_pixels or ratio < self.cfg.min_valid_ratio:
                 skipped.append(
                     {
                         "class": d.class_name,
@@ -606,11 +637,29 @@ class ObjectAggregator:
                 continue
 
             roi_disp = fused.disp[iy1 : iy2 + 1, ix1 : ix2 + 1][roi_valid]
+            if roi_disp.size == 0:
+                skipped.append({"class": d.class_name, "reason": "bad_disparity"})
+                continue
+            finite_disp = np.isfinite(roi_disp)
+            if not finite_disp.all():
+                skipped.append(
+                    {
+                        "class": d.class_name,
+                        "reason": "bad_disparity",
+                        "nonfinite_pixels": int(
+                            roi_disp.size - np.count_nonzero(finite_disp)
+                        ),
+                    }
+                )
+                continue
             d_med = float(np.median(roi_disp))
-            if d_med <= 0:
+            if not np.isfinite(d_med) or d_med <= 0:
                 skipped.append({"class": d.class_name, "reason": "bad_disparity"})
                 continue
             Z = f * self.calib.baseline_m / d_med
+            if not np.isfinite(Z):
+                skipped.append({"class": d.class_name, "reason": "bad_disparity"})
+                continue
             # roi_disp 此后不再使用：原地 max/div 与旧表达式逐位一致，少两次分配。
             np.maximum(roi_disp, 1e-6, out=roi_disp)
             np.divide(f * self.calib.baseline_m, roi_disp, out=roi_disp)
@@ -620,6 +669,13 @@ class ObjectAggregator:
                 np.median(np.abs(roi_depth - z_med), overwrite_input=True)
             )
             depth_iqr = _percentile_iqr(roi_depth)
+            if not (
+                np.isfinite(z_med)
+                and np.isfinite(depth_mad)
+                and np.isfinite(depth_iqr)
+            ):
+                skipped.append({"class": d.class_name, "reason": "bad_disparity"})
+                continue
             reliable = (
                 depth_mad <= self.cfg.max_depth_mad_m
                 and depth_iqr <= self.cfg.max_depth_iqr_m
@@ -640,6 +696,9 @@ class ObjectAggregator:
             u_c, v_c = d.center
             X = (u_c - cx) * Z / f
             Y = (v_c - cy) * Z / f
+            if not (np.isfinite(X) and np.isfinite(Y)):
+                skipped.append({"class": d.class_name, "reason": "bad_disparity"})
+                continue
             unconstrained = (float(X), float(Y), float(Z))
 
             src_roi = fused.source[iy1 : iy2 + 1, ix1 : ix2 + 1][roi_valid]
@@ -723,7 +782,7 @@ class ObjectAggregator:
         if by2 <= by1 or bx2 <= bx1:
             return None
         bottom = fused.disp[by1 : by2 + 1, bx1 : bx2 + 1]
-        bvalid = fused.valid[by1 : by2 + 1, bx1 : bx2 + 1]
+        bvalid = _as_bool_mask(fused.valid[by1 : by2 + 1, bx1 : bx2 + 1])
         if _count_valid(bvalid) < 20:
             return None
         d_b = float(np.median(bottom[bvalid]))
@@ -741,7 +800,7 @@ class ObjectAggregator:
         tx1, tx2 = max(0, bx1), min(w - 1, bx2)
         ty1, ty2 = max(0, ty1), min(h - 1, ty2)
         top = fused.disp[ty1 : ty2 + 1, tx1 : tx2 + 1]
-        tvalid = fused.valid[ty1 : ty2 + 1, tx1 : tx2 + 1]
+        tvalid = _as_bool_mask(fused.valid[ty1 : ty2 + 1, tx1 : tx2 + 1])
         if _count_valid(tvalid) < 10:
             return None
         rows = np.arange(ty1, ty2 + 1, dtype=np.float32)[:, None]

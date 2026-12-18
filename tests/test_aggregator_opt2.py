@@ -547,5 +547,142 @@ class LazyFitGroundEquivalenceTests(unittest.TestCase):
         self.assertTrue(any(o.ground_applied for o in res_lazy.objects))
 
 
+class AuditFixRegressionTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.calib = make_fake_calib(640, 480)
+
+    def test_extreme_calibration_falls_back_and_matches_legacy_reference(self):
+        """F1: 极端标定下 lazy 上界必须拒绝并回退旧路径，输出与旧实现逐字段一致。"""
+        import warnings
+
+        calib = types.SimpleNamespace(
+            focal_px=1e12, baseline_m=1e21, cx=319.5, cy=239.5
+        )
+        h, w = 480, 640
+        v = np.arange(h, dtype=np.float32)[:, None]
+        disp = np.zeros((h, w), np.float32)
+        # 正常平面点（Z 有限）+ d=0 的坏点（float32 下 Z 溢出为 inf）
+        disp[300:304, 0:25] = (1e21 * (v - calib.cy) / 0.35).astype(np.float32)[300:304, :]
+        valid = np.zeros((h, w), bool)
+        valid[300:304, 0:25] = True
+        valid[310:326, 0:20] = True
+        fused = _fused(disp, valid)
+        cfg = ObjectConfig(ransac_iters=500, min_ground_points=50)
+
+        self.assertFalse(_lazy_cloud_is_safe(calib, disp.dtype, disp.shape))
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", RuntimeWarning)
+            got = ObjectAggregator(calib, cfg).fit_ground(fused)
+            expected = _reference_fit_ground(calib, cfg, fused)
+        self.assertIsNotNone(expected)
+        _assert_same_plane(self, got, expected)
+
+    def test_lazy_bound_normal_calibration_still_safe(self):
+        self.assertTrue(
+            _lazy_cloud_is_safe(self.calib, np.dtype(np.float32), (480, 640))
+        )
+
+    def test_percentile_empty_inputs_are_safe(self):
+        for dtype in (np.float32, np.float64):
+            empty = np.empty(0, dtype=dtype)
+            self.assertTrue(math.isnan(_percentile_iqr(empty)))
+            self.assertTrue(math.isnan(float(_percentile_25(empty))))
+            self.assertIsNone(_fast_linear_quantiles(empty, (0.25,)))
+
+    def test_quantile_boundaries_and_nonbinary_fallback(self):
+        arr32 = np.array([7.5], np.float32)
+        for bad_q in (-0.1, 1.1, float("nan"), 2.0):
+            with self.subTest(bad_q=bad_q):
+                self.assertIsNone(_fast_linear_quantiles(arr32, (bad_q,)))
+                with self.assertRaises(ValueError):
+                    np.percentile(arr32, bad_q * 100.0)
+        # 非二进制精确 q 回退 np.percentile，避免 1 ulp 偏差
+        rng = np.random.default_rng(5)
+        for dtype in (np.float32, np.float64):
+            arr = (rng.normal(size=17) * 10.0).astype(dtype)
+            for q in (0.1, 0.123, 0.3):
+                self.assertIsNone(_fast_linear_quantiles(arr, (q,)))
+            self.assertIsNotNone(_fast_linear_quantiles(arr, (0.25, 0.75)))
+
+    def _simple_agg(self, calib, cfg):
+        return ObjectAggregator(calib, cfg)
+
+    def test_aggregate_skips_nonfinite_disparity_objects(self):
+        """F7: valid=True 但 ROI 视差 NaN/Inf 时必须跳过，不输出 NaN 对象。"""
+        calib = make_fake_calib(100, 100)
+        cfg = ObjectConfig(ransac_iters=0, min_ground_points=0)
+        det = Detection("object", (10.0, 10.0, 50.0, 50.0), 0.9)
+        for bad in (np.nan, np.inf, -np.inf):
+            with self.subTest(bad=bad):
+                disp = np.full((100, 100), 10.0, np.float32)
+                disp[20:30, 20:30] = bad
+                fused = _fused(disp, np.ones((100, 100), bool))
+                res = self._simple_agg(calib, cfg).aggregate([det], fused)
+                self.assertEqual(res.objects, [])
+                self.assertEqual(res.diagnostics["skipped"][0]["reason"], "bad_disparity")
+                self.assertGreater(res.diagnostics["skipped"][0]["nonfinite_pixels"], 0)
+        # 对照：全部有效且有限时仍正常产出对象
+        fused_ok = _fused(np.full((100, 100), 10.0, np.float32), np.ones((100, 100), bool))
+        res_ok = self._simple_agg(calib, cfg).aggregate([det], fused_ok)
+        self.assertEqual(len(res_ok.objects), 1)
+        self.assertTrue(all(math.isfinite(v) for v in res_ok.objects[0].center_3d))
+
+    def test_aggregate_n_valid_zero_short_circuits_without_percentile_crash(self):
+        """F6: 万一配置边界被绕过（min_pixels=0），n_valid==0 也必须安全跳过。"""
+        calib = make_fake_calib(40, 40)
+        cfg = ObjectConfig(
+            ransac_iters=0, min_ground_points=0, min_valid_ratio=0.0, min_pixels=1
+        )
+        cfg.min_pixels = 0  # 直接模拟绕过校验后的极端配置
+        det = Detection("object", (5.0, 5.0, 30.0, 30.0), 0.9)
+        fused = _fused(np.zeros((40, 40), np.float32), np.zeros((40, 40), bool))
+        res = self._simple_agg(calib, cfg).aggregate([det], fused)
+        self.assertEqual(res.objects, [])
+        self.assertEqual(
+            res.diagnostics["skipped"][0]["reason"], "insufficient_valid_pixels"
+        )
+
+    def test_aggregate_nonbool_valid_uses_bool_semantics(self):
+        """F8: uint8/非 0-1 掩码必须按 bool 真值语义处理，结果与 bool 掩码逐字段一致。"""
+        calib = make_fake_calib(80, 80)
+        cfg = ObjectConfig(ransac_iters=0, min_ground_points=0)
+        rows, cols = np.mgrid[0:80, 0:80]
+        disp = (10.0 + rows * 0.2 + cols * 0.1).astype(np.float32)
+        valid = np.zeros((80, 80), bool)
+        valid[15:65, 15:65] = True
+        det = Detection("object", (15.0, 15.0, 65.0, 65.0), 0.9)
+        agg = self._simple_agg(calib, cfg)
+        res_bool = agg.aggregate([det], _fused(disp.copy(), valid.copy()))
+        for u8 in (valid.astype(np.uint8), (valid.astype(np.uint8) * 255)):
+            with self.subTest(dtype=u8.dtype, nonzero=int(u8.max())):
+                res_u8 = agg.aggregate([det], _fused(disp.copy(), u8.copy()))
+                self.assertEqual(len(res_u8.objects), len(res_bool.objects))
+                self.assertEqual(
+                    [o.to_dict() for o in res_u8.objects],
+                    [o.to_dict() for o in res_bool.objects],
+                )
+                self.assertEqual(res_u8.diagnostics, res_bool.diagnostics)
+
+    def test_aggregate_nonbool_valid_with_ground_constraint(self):
+        render = default_scene().render(seed=4)
+        cfg = ObjectConfig()
+        agg = ObjectAggregator(self.calib, cfg)
+        dets = [
+            Detection("object", tuple(o["bbox_xyxy"]), 0.9) for o in render.objects
+        ]
+        fused_bool = _fused(render.disp.copy(), render.valid.copy())
+        fused_u8 = _fused(render.disp.copy(), render.valid.astype(np.uint8))
+        res_bool = agg.aggregate(dets, fused_bool)
+        res_u8 = agg.aggregate(dets, fused_u8)
+        _assert_same_plane(self, res_u8.ground_plane, res_bool.ground_plane)
+        self.assertEqual(
+            [o.to_dict() for o in res_u8.objects],
+            [o.to_dict() for o in res_bool.objects],
+        )
+        self.assertEqual(res_u8.diagnostics, res_bool.diagnostics)
+        self.assertTrue(any(o.ground_applied for o in res_u8.objects))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -1,5 +1,6 @@
 # Nav2 局部代价地图的障碍层片段：吃 /stereo/obstacle_points（PointCloud2）。
-# 全景点云 /stereo/points 仍保留；没有开 obstacle_cloud 时再回退到全景点云。
+# 全景点云 /stereo/points 仍保留；本片段只订阅 obstacle_points，不会自动回退，
+# 若未开启 pointcloud.obstacle_cloud 需自行再加一个 observation source。
 # 合并到你的 nav2_params.yaml 的 local_costmap/local_costmap/ros__parameters 下。
 local_costmap:
   local_costmap:

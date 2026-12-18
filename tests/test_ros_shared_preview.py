@@ -64,7 +64,10 @@ class RosCadenceTest(unittest.TestCase):
         self.assertTrue(all(b[0] - a[0] >= .24 for a, b in zip(sends, sends[1:])))
         slow = self.simulate(source_hz=3, count=5)
         self.assertEqual([seq for _, seq in slow], list(range(5)))
-        self.assertEqual(self.simulate(source_hz=15, count=15, ros_hz=.001), [(0, 0)])
+        # publish_hz < 1 时 EOF 立即刷出 pending：首帧立即发、最后一帧在 EOF 时发出；
+        # 旧实现用写死的 delay > 1.0 判定，会静默丢掉最后一帧。
+        self.assertEqual(self.simulate(source_hz=15, count=15, ros_hz=.001),
+                         [(0.0, 0), (1.0, 14)])
 
 
 class SharedPreviewTest(unittest.TestCase):
@@ -145,12 +148,52 @@ class SharedPreviewTest(unittest.TestCase):
         self.assertIs(self.cloud.call_args_list[0].args[0], self.built[0])
         self.assertIs(self.cloud.call_args_list[-1].args[0], self.built[-1])
 
-    def test_default_still_publishes_every_processed_pair(self):
-        self.h.feed.__iter__.return_value = [self.frame(i) for i in range(4)]
+    def test_default_also_uses_latest_queue_and_rate_limit_without_preview(self):
+        # 无预览也走 latest + 独立发布线程：publish_rate_hz 是上限，不反压接收。
+        items = [self.frame(i) for i in range(4)]
+
+        def feed():
+            for i, item in enumerate(items):
+                if i:
+                    time.sleep(0.06)  # 慢于 30Hz 节拍：每帧都在下一个节拍发出
+                yield item
+
+        published = []
+        self.h.feed.__iter__.side_effect = feed
+        self.h.node.create_publisher.return_value.publish.side_effect = (
+            lambda msg: published.append(json.loads(msg.data)) if isinstance(msg.data, str) else None
+        )
         with patch.object(node.web_preview, 'PreviewServer') as server:
-            self.assertEqual(self.h.run_node('--max-pairs', '4'), 0)
+            self.assertEqual(self.h.run_node('--max-pairs', '4', '--publish-hz', '30'), 0)
         server.assert_not_called()
-        self.assertEqual((self.h.processing.call_count, self.cloud.call_count), (4, 4))
+        self.assertEqual(self.h.processing.call_count, 4)
+        self.assertEqual(self.cloud.call_count, 4)
+        self.assertEqual([m['pair_id'] for m in published], [511, 514, 517, 520])
+
+    def test_default_no_preview_drops_old_when_publish_slower_and_flushes_last(self):
+        # 发布上限 0.001Hz：首帧立即发；中间 pending 被最新帧覆盖；EOF 立即刷最后一帧。
+        items = [self.frame(i) for i in range(4)]
+        published = []
+        first_published = threading.Event()
+
+        def publish(msg):
+            if isinstance(msg.data, str):
+                published.append(json.loads(msg.data))
+                first_published.set()
+
+        def feed():
+            yield items[0]
+            self.assertTrue(first_published.wait(2.0), '首帧未及时发布')
+            yield from items[1:]
+
+        self.h.feed.__iter__.side_effect = feed
+        self.h.node.create_publisher.return_value.publish.side_effect = publish
+        with patch.object(node.web_preview, 'PreviewServer') as server:
+            self.assertEqual(self.h.run_node('--max-pairs', '4', '--publish-hz', '0.001'), 0)
+        server.assert_not_called()
+        self.assertEqual(self.h.processing.call_count, 4)
+        self.assertEqual([m['pair_id'] for m in published], [511, 520])
+        self.assertEqual(self.cloud.call_count, 2)
 
     def test_real_loopback_has_source_stats_and_jpeg_then_closes_at_eof(self):
         real = node.web_preview.PreviewServer

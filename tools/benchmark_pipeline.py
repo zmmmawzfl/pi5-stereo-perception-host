@@ -137,13 +137,21 @@ def main(argv=None) -> int:
         ap.error("--opencv-threads 必须 >=1")
     if args.out.resolve() in {p.resolve() for p in (args.calib, args.config, args.reference) if p}:
         ap.error("--out 不能覆盖配置、标定或基线")
-    reference = json.loads(args.reference.read_text(encoding="utf-8")) if args.reference else None
+    if not str(args.out).strip():
+        ap.error("--out 不能为空")
+    try:
+        reference = json.loads(args.reference.read_text(encoding="utf-8")) if args.reference else None
+    except (OSError, ValueError) as exc:
+        ap.error(f"读取 --reference 失败: {exc}")
     if args.reference and (not isinstance(reference, dict) or "check" not in reference):
         ap.error("--reference 缺少 check 字段，请使用本工具生成的基线报告")
 
-    cfg = load_config(args.config)
-    calib = CalibrationResult.load(args.calib)
-    pairs = list(islice(PairReplay(args.replay_root), args.max_pairs))  # 解码在计时之前
+    try:
+        cfg = load_config(args.config)
+        calib = CalibrationResult.load(args.calib)
+        pairs = list(islice(PairReplay(args.replay_root), args.max_pairs))  # 解码在计时之前
+    except (OSError, ValueError, KeyError) as exc:
+        ap.error(f"加载输入失败: {exc}")
     if not pairs:
         ap.error("回放没有帧对")
     previous_threads = cv2.getNumThreads()
@@ -153,6 +161,8 @@ def main(argv=None) -> int:
         timing = _measure(cfg, calib, pairs, args.warmup, args.repeats)
         check = {"schema": 1, "calib_sha256": hashlib.sha256(args.calib.read_bytes()).hexdigest(),
                  "config": _snapshot(config_to_dict(cfg)), "frames": _frames(cfg, calib, pairs)}
+    except (OSError, ValueError, KeyError) as exc:
+        ap.error(f"运行失败: {exc}")
     finally:
         if args.opencv_threads is not None:
             cv2.setNumThreads(previous_threads)
@@ -172,8 +182,11 @@ def main(argv=None) -> int:
     if reference is not None:
         diff = _first_difference(reference["check"], check)
         report["comparison"] = {"reference": str(args.reference), "match": diff is None, "first_difference": diff}
-    args.out.parent.mkdir(parents=True, exist_ok=True)
-    args.out.write_text(json.dumps(report, indent=2, ensure_ascii=False, allow_nan=False) + "\n", encoding="utf-8")
+    try:
+        args.out.parent.mkdir(parents=True, exist_ok=True)
+        args.out.write_text(json.dumps(report, indent=2, ensure_ascii=False, allow_nan=False) + "\n", encoding="utf-8")
+    except (OSError, ValueError) as exc:
+        ap.error(f"写报告失败: {exc}")
     wall = timing["wall_ms"]
     print(f"process: {wall['count']} 帧，p50={wall['p50']:.3f} p95={wall['p95']:.3f} "
           f"mean={wall['mean']:.3f} ms，{timing['fps']:.2f} FPS；报告：{args.out}")

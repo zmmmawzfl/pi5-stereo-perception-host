@@ -55,7 +55,6 @@ ALLOW_EXACT = {
 
 # 逐日记录类文档：写的是当时做过的事，路径允许已不存在
 PATH_SKIP = {"docs/SESSION_CONTEXT.md"}
-RUNTIME_EXT = (".json", ".npz", ".jpg", ".jpeg", ".png", ".pdf", ".ply", ".engine", ".log")
 
 KNOWN_PREFIXES = (
     "docs/", "tools/", "hardware/", "stl/", "pi/", "pc/", "shared/", "tests/",
@@ -123,7 +122,7 @@ def is_runtime(rel):
     for pat in RUNTIME_PATTERNS:
         if re.search(pat, rel):
             return True
-    return rel.endswith(RUNTIME_EXT) and "/" not in rel and False
+    return False
 
 
 def looks_like_path(tok):
@@ -136,7 +135,9 @@ def looks_like_path(tok):
         return False
     if not PATHISH.match(tok) or CJK.search(tok):
         return False
-    if tok.startswith(".") or tok.strip(".") == "":
+    if tok.startswith(("./", "../")):
+        pass                                   # 相对链接：跨仓库 ../raspberry-pi/... 也要查
+    elif tok.startswith(".") or tok.strip(".") == "":
         return False
     if tok.endswith("/"):                    # 目录写法：只认已知前缀
         return tok.startswith(KNOWN_PREFIXES)
@@ -153,6 +154,10 @@ def resolves(tok, roots, index):
         if os.path.exists(os.path.normpath(os.path.join(root, tok))):
             return True
     if "/" in tok:
+        if tok.startswith("../"):
+            for root in (HOST_ROOT, EDGE_ROOT):
+                if os.path.exists(os.path.normpath(os.path.join(root, tok))):
+                    return True
         for prefix in KNOWN_PREFIXES:
             for root in (HOST_ROOT, EDGE_ROOT):
                 cand = os.path.normpath(os.path.join(root, prefix.strip("./"), tok))
@@ -193,7 +198,11 @@ def check(paths, verbose):
     targets = make_targets()
     index = build_index()
     bad = checked = 0
-    for doc in iter_md(paths):
+    docs = list(iter_md(paths))
+    if not docs:
+        print("没有找到要检查的 .md 文件", file=sys.stderr)
+        return 2
+    for doc in docs:
         roots = candidate_roots(doc)
         rel_doc = os.path.relpath(doc, WORKSPACE)
         for lineno, line in enumerate(open(doc, encoding="utf-8").read().splitlines(), 1):
@@ -233,15 +242,24 @@ def main(argv=None):
     ap.add_argument("--paths", nargs="*", default=None, help="要检查的 md 文件或目录")
     ap.add_argument("--list", action="store_true", help="打印通过项")
     args = ap.parse_args(argv)
-    paths = args.paths or [
-        os.path.join(HOST_ROOT, "README.md"),
-        os.path.join(HOST_ROOT, "docs"),
-        os.path.join(WORKSPACE, "README.md"),
-        os.path.join(WORKSPACE, "docs"),
-        os.path.join(EDGE_ROOT, "README.md"),
-        os.path.join(EDGE_ROOT, "docs"),
-        os.path.join(EDGE_ROOT, "hardware"),
-    ]
+    if args.paths is not None:
+        if not args.paths:
+            ap.error("--paths 需要至少一个 .md 文件或目录")
+        missing = [p for p in args.paths if not os.path.exists(p)]
+        if missing:
+            print("路径不存在: " + ", ".join(missing), file=sys.stderr)
+            return 2
+        paths = args.paths
+    else:
+        paths = [
+            os.path.join(HOST_ROOT, "README.md"),
+            os.path.join(HOST_ROOT, "docs"),
+            os.path.join(WORKSPACE, "README.md"),
+            os.path.join(WORKSPACE, "docs"),
+            os.path.join(EDGE_ROOT, "README.md"),
+            os.path.join(EDGE_ROOT, "docs"),
+            os.path.join(EDGE_ROOT, "hardware"),
+        ]
     return check([p for p in paths if os.path.exists(p)], args.list)
 
 

@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 import json
+import os
 import platform
+import tempfile
 import time
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Sequence
@@ -25,15 +27,18 @@ def environment() -> Dict[str, str]:
 
 
 def calibration_block(calib: CalibrationResult) -> str:
+    meta = calib.meta if isinstance(calib.meta, dict) else {}
     lines = [
         f"- 图像尺寸：{calib.image_size[0]}×{calib.image_size[1]}",
         f"- 基线 B（由 ‖T‖ 读取，非假设值）：**{calib.baseline_m * 1000:.3f} mm**",
         f"- 校正后焦距 f = P1(0,0)：**{calib.focal_px:.3f} px**",
         f"- 双目联合重投影 RMS：**{calib.rms_stereo:.4f} px**（验收 < 0.5 px）",
         f"- 单目重投影 RMS：左 {calib.rms_mono_left:.4f} px / 右 {calib.rms_mono_right:.4f} px（验收 < 0.3 px）",
-        f"- 有效视图数：{calib.meta.get('views_used', '—')}，角点失败跳过：{calib.meta.get('skipped', [])}",
+        f"- 有效视图数：{meta.get('views_used', '—')}，角点失败跳过：{meta.get('skipped', [])}",
     ]
-    epi = calib.meta.get("epipolar_dy", {})
+    epi = meta.get("epipolar_dy", {})
+    if not isinstance(epi, dict):
+        epi = {}
     if epi:
         lines.append(
             f"- 校正后同名点 |dy|：中位数 {fmt(epi.get('median_abs_px'), 4)} px，"
@@ -43,10 +48,12 @@ def calibration_block(calib: CalibrationResult) -> str:
 
 
 def synchronization_block(sim: Optional[Dict[str, Any]]) -> str:
-    if not sim:
+    if not isinstance(sim, dict) or not sim:
         return "_未运行同步仿真。_\n"
-    before = sim.get("before", {})
-    after = sim.get("after", {})
+    before = sim.get("before")
+    after = sim.get("after")
+    before = before if isinstance(before, dict) else {}
+    after = after if isinstance(after, dict) else {}
     rows = [
         {
             "阶段": "未加控制（出厂读数）",
@@ -161,6 +168,14 @@ def comparison_table(
 
 
 def distance_band_table(rows: Sequence[Dict[str, Any]], edges: Sequence[float]) -> str:
+    try:
+        edges = [float(v) for v in edges]
+    except (TypeError, ValueError) as exc:
+        raise ValueError("distance edges 必须是数字序列") from exc
+    if len(edges) < 2 or not all(np.isfinite(v) for v in edges):
+        raise ValueError("distance edges 至少需要 2 个有限数")
+    if any(b <= a for a, b in zip(edges, edges[1:])):
+        raise ValueError("distance edges 必须严格递增")
     bands = []
     for i in range(len(edges) - 1):
         lo, hi = edges[i], edges[i + 1]
@@ -187,22 +202,50 @@ def distance_band_table(rows: Sequence[Dict[str, Any]], edges: Sequence[float]) 
 
 
 def compression_block(result: Optional[Dict[str, Any]]) -> str:
-    if not result:
+    if not isinstance(result, dict) or not result:
         return "_未运行压缩伪影量化（加 `--compression`）。_\n"
+    settings = result.get("settings")
+    if not isinstance(settings, (list, tuple)):
+        return "_压缩结果缺少 settings。_\n"
+    if not settings:
+        return "_压缩结果没有设置项。_\n"
+
+    def _num(value: Any) -> Optional[float]:
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            return None
+        v = float(value)
+        return v if np.isfinite(v) else None
+
     rows = []
-    for s in result["settings"]:
-        weak = s.get("weak_texture_err", {})
-        rels = [v for v in (s.get("object_depth_shift_rel") or {}).values() if v is not None]
+    for s in settings:
+        if not isinstance(s, dict):
+            raise ValueError("压缩设置条目必须是对象")
+        name = s.get("name", "—")
+        kind = s.get("kind")
+        bitrate = _num(s.get("bitrate_mbps"))
+        bytes_pair = _num(s.get("bytes_per_pair"))
+        valid_ratio = _num(s.get("valid_ratio_vs_ref"))
+        weak = s.get("weak_texture_err")
+        weak = weak if isinstance(weak, dict) else {}
+        disp_err = s.get("disp_err")
+        disp_err = disp_err if isinstance(disp_err, dict) else {}
+        shift_rel = s.get("object_depth_shift_rel")
+        shift_rel = shift_rel if isinstance(shift_rel, dict) else {}
+        rels = []
+        for v in shift_rel.values():
+            fv = _num(v)
+            if fv is not None:
+                rels.append(fv)
         rows.append(
             {
-                "设置": s["name"],
-                "码率 (Mbps)": fmt(s["bitrate_mbps"], 2),
-                "每对字节": f"{s['bytes_per_pair'] / 1024:.1f} KiB",
-                "有效像素/参考": f"{s['valid_ratio_vs_ref'] * 100:.1f}%",
-                "视差误差中位数 (px)": fmt(s["disp_err"].get("median"), 3),
+                "设置": name,
+                "码率 (Mbps)": fmt(bitrate, 2),
+                "每对字节": f"{bytes_pair / 1024:.1f} KiB" if bytes_pair is not None else "—",
+                "有效像素/参考": f"{valid_ratio * 100:.1f}%" if valid_ratio is not None else "—",
+                "视差误差中位数 (px)": fmt(disp_err.get("median"), 3),
                 "弱纹理视差误差中位数 (px)": fmt(weak.get("median"), 3),
                 "最大物体相对深度偏移": f"{max(rels) * 100:.2f}%" if rels else "—",
-                "判定": "参考" if s["kind"] == "raw" else ("可用" if (not rels or max(rels) < 0.02) else "需提高码率"),
+                "判定": "参考" if kind == "raw" else ("可用" if (not rels or max(rels) < 0.02) else "需提高码率"),
             }
         )
     cols = [
@@ -228,5 +271,23 @@ def write_markdown(
     for heading, body in sections:
         parts.append(f"## {heading}\n")
         parts.append(body.rstrip() + "\n")
-    p.write_text("\n".join(parts), encoding="utf-8")
+    text = "\n".join(parts)
+    tmp_name = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            "w", encoding="utf-8", dir=str(p.parent), prefix=f".{p.name}.",
+            suffix=".tmp", delete=False,
+        ) as fh:
+            tmp_name = fh.name
+            fh.write(text)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp_name, p)
+    except BaseException:
+        if tmp_name is not None:
+            try:
+                os.unlink(tmp_name)
+            except OSError:
+                pass
+        raise
     return p

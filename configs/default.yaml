@@ -14,7 +14,11 @@ sync:
   target_offset_ns: 0
   max_step_us: 300
   min_frame_us: 30000
-  max_frame_us: 120000   # 必须覆盖 15 fps 的 66667 us，否则 P 环被夹死
+  # 默认窗口按 15 fps 的 66667 us 放宽（否则 P 环被夹死）；纯 30 fps 档
+  # （如 pc640_live.yaml）应显式收窄到 31667–34667 us，与 Edge 采集端一致。
+  # 注意：Host 的 sync 段只用于离线同步仿真（tools.run_demo），不改采集端 P 环；
+  # 采集端 P 环参数在 raspberry-pi/configs/ 对应配置里。
+  max_frame_us: 120000
 
 stream:
   transport: zmq           # zmq | none
@@ -83,7 +87,6 @@ objects:
   ransac_iters: 300
   ransac_thresh_m: 0.02
   min_ground_points: 800
-  snap_bottom: true
 
 proof:
   enabled: false

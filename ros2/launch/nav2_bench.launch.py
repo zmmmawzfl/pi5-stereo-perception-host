@@ -16,7 +16,7 @@ import sys
 from pathlib import Path
 
 from launch import LaunchDescription
-from launch.actions import DeclareLaunchArgument, ExecuteProcess, IncludeLaunchDescription
+from launch.actions import DeclareLaunchArgument, ExecuteProcess, IncludeLaunchDescription, LogInfo
 from launch.conditions import IfCondition
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration
@@ -79,6 +79,11 @@ def generate_launch_description():
                  "--max-linear", max_linear, "--max-angular", max_angular],
             output="screen",
             condition=IfCondition(start_base),
+        ),
+        LogInfo(
+            condition=IfCondition(start_bridge),
+            msg=["cmd_vel_bridge 目标: ", bridge_endpoint,
+                 "（默认 127.0.0.1 只发到本机；连 Pi 请传 bridge_endpoint:=tcp://<Pi-IP>:5560）"],
         ),
         ExecuteProcess(
             cmd=[sys.executable, "-m", "pc.ros2.cmd_vel_bridge",

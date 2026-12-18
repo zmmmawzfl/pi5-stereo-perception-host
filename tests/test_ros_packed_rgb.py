@@ -31,12 +31,12 @@ def _pack(points, colors, *mode):
 
 
 class PackedRGBTest(unittest.TestCase):
-    def assert_layout(self, msg, n, packed):
+    def assert_layout(self, msg, n, packed, *, dense=True):
         self.assertEqual(msg.header.frame_id, "camera_left")
         self.assertIs(msg.header.stamp, _STAMP)
         self.assertEqual((msg.height, msg.width, msg.point_step, msg.row_step), (1, n, 16, 16 * n))
         self.assertFalse(msg.is_bigendian)
-        self.assertTrue(msg.is_dense)
+        self.assertEqual(msg.is_dense, dense)
         xyz = [("x", 0, 7, 1), ("y", 4, 7, 1), ("z", 8, 7, 1)]
         color = [("rgb", 12, 6, 1)] if packed else [("r", 12, 2, 1), ("g", 13, 2, 1), ("b", 14, 2, 1)]
         self.assertEqual([(f.name, f.offset, f.datatype, f.count) for f in msg.fields], xyz + color)
@@ -71,7 +71,8 @@ class PackedRGBTest(unittest.TestCase):
         for mode in ("separate", "packed-rgb"):
             with self.subTest(mode=mode):
                 msg = _pack(xyz, bgr, mode)
-                self.assert_layout(msg, len(xyz), mode == "packed-rgb")
+                # 含 NaN payload / ±Inf：is_dense 必须为 False（旧实现恒 True）。
+                self.assert_layout(msg, len(xyz), mode == "packed-rgb", dense=False)
                 messages[mode] = msg, bytes(msg.data)
                 records = list(struct.iter_unpack("<IIIBBBx", msg.data))
                 for i, record in enumerate(records):

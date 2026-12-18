@@ -28,6 +28,8 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
+import re
 import sys
 from pathlib import Path
 from typing import Dict, List, Optional, Sequence, Tuple
@@ -463,7 +465,8 @@ def write_montage(
         cv2.rectangle(canvas, (x0, y0), (x0 + tw - 1, y0 + th - 1), (200, 200, 200), 1)
 
     Path(path).parent.mkdir(parents=True, exist_ok=True)
-    cv2.imwrite(path, canvas)
+    if not cv2.imwrite(path, canvas):
+        raise OSError(f"写入拼图失败: {path}")
     return path
 
 
@@ -471,6 +474,38 @@ def write_montage(
 # 输入
 # --------------------------------------------------------------------------- #
 _IMG_EXT = (".png", ".jpg", ".jpeg", ".bmp")
+
+
+def _pair_key(stem: str, side: str) -> str:
+    """把左右文件名归一成配对键：left_000/right_000、L000/R000、000_left/000_right
+    都归到同一个键；没有侧别标记的同名文件（a.png / a.png）按原名配对。"""
+    low = stem.lower()
+    for tok in ("left", "right"):
+        if low.startswith(tok):
+            rest = stem[len(tok):]
+            if rest == "" or rest[0] in "_-." or rest[:1].isdigit():
+                return rest.lstrip("_-.")
+    for tok in ("_left", "-left", ".left", "_right", "-right", ".right"):
+        if low.endswith(tok):
+            return stem[:-len(tok)]
+    if len(stem) >= 2 and stem[0] in "lLrR" and stem[1:].isdigit():
+        return stem[1:]
+    return stem
+
+
+def _collect_side(directory: str, side: str) -> Dict[str, Path]:
+    d = Path(directory)
+    if not d.is_dir():
+        raise SystemExit(f"--{side} 目录不存在或不是目录: {directory}")
+    out: Dict[str, Path] = {}
+    for p in sorted(d.iterdir()):
+        if not p.is_file() or p.suffix.lower() not in _IMG_EXT:
+            continue
+        key = _pair_key(p.stem, side)
+        if key in out:
+            raise SystemExit(f"--{side} 里 {out[key].name} 与 {p.name} 配对键重复（{key!r}）")
+        out[key] = p
+    return out
 
 
 def _resolve_rotation(args) -> Tuple[int, str]:
@@ -495,7 +530,12 @@ def load_pairs(args) -> Tuple[List[np.ndarray], List[np.ndarray], List[str]]:
     if args.root:
         from shared.recording import PairReplay
 
-        replay = PairReplay(args.root)
+        if not Path(args.root).is_dir():
+            raise SystemExit(f"--root 目录不存在: {args.root}")
+        try:
+            replay = PairReplay(args.root)
+        except (OSError, ValueError) as exc:
+            raise SystemExit(f"读取录制目录失败: {exc}")
         for i, (rec, left, right) in enumerate(replay):
             if args.max_pairs and i >= args.max_pairs:
                 break
@@ -505,11 +545,24 @@ def load_pairs(args) -> Tuple[List[np.ndarray], List[np.ndarray], List[str]]:
         return lefts, rights, names
     if not (args.left and args.right):
         raise SystemExit("要么给 --root，要么同时给 --left 和 --right")
-    lf = sorted(p for p in Path(args.left).iterdir() if p.suffix.lower() in _IMG_EXT)
-    rf = sorted(p for p in Path(args.right).iterdir() if p.suffix.lower() in _IMG_EXT)
-    if len(lf) != len(rf):
-        raise SystemExit(f"左右图数量不一致: {len(lf)} vs {len(rf)}")
-    for i, (a, b) in enumerate(zip(lf, rf)):
+    lmap = _collect_side(args.left, "left")
+    rmap = _collect_side(args.right, "right")
+    only_l = sorted(set(lmap) - set(rmap))
+    only_r = sorted(set(rmap) - set(lmap))
+    if only_l or only_r:
+        def _sample(keys: List[str], m: Dict[str, Path]) -> str:
+            shown = ", ".join(m[k].name for k in keys[:5])
+            return shown + (" ..." if len(keys) > 5 else "")
+
+        parts = []
+        if only_l:
+            parts.append(f"左目独有 {len(only_l)} 张（{_sample(only_l, lmap)}）")
+        if only_r:
+            parts.append(f"右目独有 {len(only_r)} 张（{_sample(only_r, rmap)}）")
+        raise SystemExit("左右图无法按文件名配对: " + "；".join(parts))
+    for key in sorted(lmap):
+        a, b = lmap[key], rmap[key]
+        i = len(lefts)
         if args.max_pairs and i >= args.max_pairs:
             break
         la = cv2.imread(str(a), cv2.IMREAD_COLOR)
@@ -518,7 +571,7 @@ def load_pairs(args) -> Tuple[List[np.ndarray], List[np.ndarray], List[str]]:
             raise SystemExit(f"读不了: {a} / {b}")
         lefts.append(la)
         rights.append(rb)
-        names.append(a.stem)
+        names.append(key or a.stem)
     return lefts, rights, names
 
 
@@ -592,7 +645,24 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     ap.add_argument("--montage", help="写拼图 PNG")
     args = ap.parse_args(argv)
 
-    cols, rows = (int(x) for x in args.pattern.lower().split("x"))
+    if args.root and (args.left or args.right):
+        ap.error("--root 与 --left/--right 互斥，只能二选一")
+    if not args.root and not (args.left and args.right):
+        ap.error("要么给 --root，要么同时给 --left 和 --right")
+    m = re.fullmatch(r"(\d+)x(\d+)", args.pattern.strip().lower())
+    if not m:
+        ap.error(f"--pattern 需形如 9x6，收到 {args.pattern!r}")
+    cols, rows = int(m.group(1)), int(m.group(2))
+    if cols < 3 or rows < 3:
+        ap.error(f"--pattern 每边至少 3 个内角点，收到 {cols}x{rows}")
+    if not math.isfinite(args.scale) or args.scale <= 0.0:
+        ap.error(f"--scale 必须是有限正数，收到 {args.scale!r}")
+    if not math.isfinite(args.square_mm) or args.square_mm <= 0.0:
+        ap.error(f"--square-mm 必须是有限正数，收到 {args.square_mm!r}")
+    if args.min_views < 1:
+        ap.error("--min-views 必须 >= 1")
+    if args.max_pairs < 0:
+        ap.error("--max-pairs 必须 >= 0（0 表示全部）")
     pattern = (cols, rows)
     lefts, rights, names = load_pairs(args)
     if not lefts:

@@ -54,6 +54,8 @@ def rescale_capture(meta: dict, sx: float, sy: float, width: int, height: int) -
 def rescale_record(root: str | Path, out: str | Path, width: int, height: int) -> dict:
     root = Path(root)
     out = Path(out)
+    if root.resolve() == out.resolve():
+        raise ValueError("--out 不能与 --root 相同（会覆盖源录制）")
     meta_path = root / "capture.json"
     frame_dir = root / "frames" if (root / "frames").is_dir() else root
     if not meta_path.exists():
@@ -65,7 +67,11 @@ def rescale_record(root: str | Path, out: str | Path, width: int, height: int) -
         if not frames:
             raise FileNotFoundError(f"{frame_dir} 里没有 *_left.* 帧")
         img = cv2.imread(str(frames[0]))
+        if img is None:
+            raise RuntimeError(f"读不了 {frames[0]}")
         src_h, src_w = img.shape[:2]
+    if not src_w or not src_h:
+        raise ValueError(f"无法确定源图尺寸: {root}")
     sx, sy = width / float(src_w), height / float(src_h)
 
     out.mkdir(parents=True, exist_ok=True)
@@ -82,7 +88,8 @@ def rescale_record(root: str | Path, out: str | Path, width: int, height: int) -
             resized = cv2.resize(img, (width, height), interpolation=cv2.INTER_AREA)
         else:
             resized = cv2.resize(img, (width, height), interpolation=cv2.INTER_AREA)
-        cv2.imwrite(str(out_frames / path.name), resized)
+        if not cv2.imwrite(str(out_frames / path.name), resized):
+            raise OSError(f"写入失败: {out_frames / path.name}")
 
     (out / "capture.json").write_text(
         json.dumps(rescale_capture(meta, sx, sy, width, height), ensure_ascii=False, indent=2),
@@ -103,7 +110,16 @@ def main(argv=None) -> int:
     args = ap.parse_args(argv)
     if args.width <= 0 or args.height <= 0:
         ap.error("--width/--height 必须为正")
-    info = rescale_record(args.root, args.out, args.width, args.height)
+    if not str(args.out).strip():
+        ap.error("--out 不能为空")
+    if not Path(args.root).is_dir():
+        print(f"[rescale] 源目录不存在: {args.root}", file=sys.stderr)
+        return 2
+    try:
+        info = rescale_record(args.root, args.out, args.width, args.height)
+    except (OSError, ValueError, RuntimeError) as exc:
+        print(f"[rescale] 失败: {exc}", file=sys.stderr)
+        return 2
     print(f"[rescale] {info['frames']} 帧 -> {info['width']}x{info['height']}（sx={info['sx']:.6f}）")
     print(f"[rescale] 输出 {args.out}")
     return 0

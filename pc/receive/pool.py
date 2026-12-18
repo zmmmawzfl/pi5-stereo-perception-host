@@ -1,33 +1,21 @@
-"""帧级并行处理池：每路独立 StereoPipeline + 独立输入队列。
-
-单路 SGBM 在 640×480 上约 50 ms，30 fps 需要约 33 ms/对，所以靠多路管线
-提高吞吐，而不是继续加 OpenCV 内部线程。每个 pipeline 只被一个线程调用，
-时域/运动状态不会串线；代价是单帧延迟随并行数上升。
-
-点云生成比一帧的 SGBM 还慢（5 mm 体素约 16–20 ms），不能再塞进每个 pipeline
-worker；这里另起一个 CloudWorker，按自己的节奏算，预览只取最新结果。
-"""
+"""帧级 pipeline 池与异步点云 worker（线程/队列边界）。"""
 from __future__ import annotations
 
 import queue
+import sys
 import threading
 import time
 from dataclasses import dataclass
-from typing import Any, Callable, Optional, Sequence, Tuple
+from typing import Any, Callable, Optional
 
 from pc.receive.sources import PairFrame
 
 
 def auto_workers(fps: float) -> int:
-    """按输入帧率给一个保守的默认并行数。
-
-    15 fps 单路就够；30 fps 用 3 路、40 fps 用 4 路。3 路每路 2 个 OpenCV
-    线程，实测和 4 路单线程同为 30 fps，但单帧 p50 低约 30 ms。
-    """
-    fps = float(fps)
-    if fps >= 40.0:
+    """按采集帧率选择并行 pipeline 数量（每个 pipeline 占 2 个 OpenCV 线程）。"""
+    if fps >= 40:
         return 4
-    if fps >= 25.0:
+    if fps >= 25:
         return 3
     return 1
 
@@ -40,39 +28,31 @@ class PoolItem:
 
 
 class PipelinePool:
-    """固定 worker 数的线程池，每个 worker 独占一个 pipeline。
+    """N 个 pipeline 实例共享一个有界输入队列 + 无界输出队列。
 
-    所有 worker 从同一个输入队列取任务，而不是按 round-robin 往每个 worker
-    的私有队列塞。旧实现每个 worker 一个深度 1 的队列：主线程拿到的结果可能
-    不是队首 worker 的，下一次 submit 却仍按 round-robin 塞给一个还在忙的
-    worker，主线程因此被队首阻塞，其他 worker 空闲。共享队列让先空下来的
-    worker 直接取下一帧；每个 pipeline 仍然只被一个线程调用，时域状态不串线。
-
-    输出按完成顺序返回；调用方负责按需重排或直接消费。关闭时丢弃尚未开始
-    的输入，已在处理的帧会跑完。
+    - ``submit`` 在池关闭或工作线程已失败时抛出 ``RuntimeError``（不会永久阻塞）；
+    - ``close()`` 幂等：保留线程引用，join 超时后可再次调用继续等待；
+    - 工作线程异常会把原始异常放入输出队列供 ``get()`` 抛出，并置错误标志。
     """
 
-    def __init__(
-        self,
-        pipelines: Sequence[Any],
-        queue_depth: int = 1,
-        name: str = "stereo",
-    ) -> None:
+    def __init__(self, pipelines: list, queue_depth: int = 1, name: str = "stereo") -> None:
         if not pipelines:
-            raise ValueError("PipelinePool 至少需要一个 pipeline")
+            raise ValueError("pipelines 不能为空")
         self._pipelines = list(pipelines)
-        depth = max(1, int(queue_depth))
-        # 旧语义是每个 worker 一个 depth 队列，总容量 workers*depth；共享队列
-        # 保留同样的总容量，避免改变调用方的背压预期。
-        self._inputs: queue.Queue = queue.Queue(maxsize=depth * len(self._pipelines))
-        self._output: queue.Queue = queue.Queue()
+        self._workers = len(self._pipelines)
+        self._depth = max(1, int(queue_depth))
         self._name = name
+        self._inputs: queue.Queue = queue.Queue(maxsize=self._depth * self._workers)
+        self._output: queue.Queue = queue.Queue()
         self._threads: list[threading.Thread] = []
         self._closed = False
+        self._error: Optional[BaseException] = None
+
+    @property
+    def error(self) -> Optional[BaseException]:
+        return self._error
 
     def start(self) -> "PipelinePool":
-        if self._threads:
-            return self
         for index, pipeline in enumerate(self._pipelines):
             thread = threading.Thread(
                 target=self._worker,
@@ -85,47 +65,69 @@ class PipelinePool:
         return self
 
     def submit(self, pair: PairFrame) -> None:
-        if self._closed:
-            raise RuntimeError("PipelinePool 已关闭")
-        self._inputs.put(pair)
+        """提交一帧；池关闭/已失败时抛 RuntimeError，队列满时短超时重试便于感知关闭。"""
+        while True:
+            if self._closed:
+                raise RuntimeError("PipelinePool 已关闭")
+            if self._error is not None:
+                raise RuntimeError(f"PipelinePool 工作线程已失败: {self._error}") from self._error
+            try:
+                self._inputs.put(pair, timeout=0.05)
+                return
+            except queue.Full:
+                continue
 
     def get(self, timeout_s: Optional[float] = None) -> Optional[PoolItem]:
-        """取一个结果；timeout_s 给定时超时返回 None（默认阻塞）。
-
-        超时接口给独立结果消费线程用：它需要周期性醒来检查停止标志，
-        而阻塞取结果在有帧到达时会立即被唤醒，不增加帧延迟。
-        """
+        """取一个结果；超时返回 None；pipeline 异常原样抛出。"""
         if timeout_s is None:
             item = self._output.get()
         else:
-            try:
-                item = self._output.get(timeout=max(0.0, float(timeout_s)))
-            except queue.Empty:
-                return None
+            if timeout_s <= 0:
+                try:
+                    item = self._output.get_nowait()
+                except queue.Empty:
+                    return None
+            else:
+                try:
+                    item = self._output.get(timeout=timeout_s)
+                except queue.Empty:
+                    return None
         if isinstance(item, BaseException):
             raise item
         return item
 
     def pending(self) -> int:
+        """当前已完成、尚未被取走的结果数。"""
         return self._output.qsize()
 
-    def close(self) -> None:
-        if self._closed:
-            return
+    def close(self, timeout_s: float = 2.0) -> None:
+        """停止池：丢弃未开始的输入、尽量发 sentinel、等待工作线程退出。
+
+        幂等；join 超时的线程引用会保留，再次调用 close() 会继续等待，不会丢线程。
+        """
+        first = not self._closed
         self._closed = True
-        while True:
-            try:
-                self._inputs.get_nowait()
-            except queue.Empty:
-                break
-        for _ in self._pipelines:
-            try:
-                self._inputs.put_nowait(None)
-            except queue.Full:  # pragma: no cover - 正常已在上面清空
-                pass
-        for thread in self._threads:
-            thread.join(timeout=2.0)
-        self._threads.clear()
+        if first:
+            while True:
+                try:
+                    self._inputs.get_nowait()
+                except queue.Empty:
+                    break
+            for _ in range(self._workers):
+                while True:
+                    if not any(t.is_alive() for t in self._threads):
+                        break
+                    try:
+                        self._inputs.put(None, timeout=0.05)
+                        break
+                    except queue.Full:
+                        continue
+        for thread in list(self._threads):
+            if thread.is_alive():
+                thread.join(timeout=timeout_s)
+
+    def threads_alive(self) -> int:
+        return sum(1 for t in self._threads if t.is_alive())
 
     def _worker(self, index: int, pipeline: Any) -> None:
         while True:
@@ -134,21 +136,28 @@ class PipelinePool:
                 return
             try:
                 result = pipeline.process(pair.left, pair.right, pair_id=pair.pair_id)
-                self._output.put(PoolItem(pair=pair, result=result, worker=index))
-            except BaseException as exc:  # 交给主线程，别静默死掉
+            except BaseException as exc:  # noqa: BLE001 - 交给调用方
+                if self._error is None:
+                    self._error = exc
                 self._output.put(exc)
                 return
+            self._output.put(PoolItem(pair, result, index))
 
 
 class CloudWorker:
-    """单线程点云生成器：只保留最近几帧，预览取最新，保存时按 pair 等。"""
+    """后台点云线程：只保留最新待算帧 + 最近若干结果 + latest。
 
-    def __init__(self, fn: Callable[[Any], Tuple[Any, Any]], queue_depth: int = 2) -> None:
+    - ``submit`` 永不阻塞；已关闭/已失败时返回 False 并拒绝入队；
+    - 失败时记录 ``error``、打印 stderr、清空 latest 并唤醒等待者；
+    - ``get`` 在有错误时抛出（不返回旧结果）；``latest`` 在错误后返回 None。
+    """
+
+    def __init__(self, fn: Callable[[Any], Any], queue_depth: int = 2) -> None:
         self._fn = fn
         self._input: queue.Queue = queue.Queue(maxsize=max(1, int(queue_depth)))
         self._cond = threading.Condition()
-        self._ready: dict[int, Tuple[Any, Any]] = {}
-        self._latest: Optional[Tuple[int, Tuple[Any, Any]]] = None
+        self._ready: dict[Any, Any] = {}
+        self._latest: Optional[tuple[Any, Any]] = None
         self._thread: Optional[threading.Thread] = None
         self._closed = False
         self._dropped = 0
@@ -158,35 +167,37 @@ class CloudWorker:
     def dropped(self) -> int:
         return self._dropped
 
+    @property
+    def error(self) -> Optional[BaseException]:
+        return self._error
+
     def start(self) -> "CloudWorker":
         if self._thread is None:
             self._thread = threading.Thread(target=self._run, name="cloud-worker", daemon=True)
             self._thread.start()
         return self
 
-    def submit(self, key: int, result: Any) -> None:
-        if self._closed:
-            return
-        # 不阻塞调用方（live 的结果消费线程）：队列满时立即丢最旧的待算帧。
-        # 旧实现在满队列上 put(timeout=0.05) 最多会卡住提交方 50 ms，云慢时
-        # 直接把结果消费拖住；丢旧留新与 PreviewWorker 的策略一致。
+    def submit(self, key: Any, result: Any) -> bool:
+        """非阻塞提交；队列满丢最旧；已关闭/已失败返回 False。"""
+        if self._closed or self._error is not None:
+            return False
         try:
             self._input.put_nowait((key, result))
-            return
         except queue.Full:
-            pass
-        try:
-            self._input.get_nowait()
+            try:
+                self._input.get_nowait()
+            except queue.Empty:
+                pass
             self._dropped += 1
-        except queue.Empty:
-            pass
-        try:
-            self._input.put_nowait((key, result))
-        except queue.Full:  # pragma: no cover - 单消费者下几乎不会发生
-            self._dropped += 1
+            try:
+                self._input.put_nowait((key, result))
+            except queue.Full:
+                self._dropped += 1
+                return False
+        return True
 
-    def get(self, key: int, timeout_s: float = 0.0) -> Optional[Tuple[Any, Any]]:
-        deadline = time.monotonic() + max(0.0, timeout_s)
+    def get(self, key: Any, timeout_s: float = 0.0) -> Any:
+        deadline = time.monotonic() + max(0.0, float(timeout_s))
         with self._cond:
             while key not in self._ready and self._error is None:
                 remaining = deadline - time.monotonic()
@@ -197,26 +208,32 @@ class CloudWorker:
                 raise self._error
             return self._ready.get(key)
 
-    def latest(self) -> Optional[Tuple[int, Tuple[Any, Any]]]:
+    def latest(self) -> Optional[tuple[Any, Any]]:
         with self._cond:
+            if self._error is not None:
+                return None
             return self._latest
 
-    def close(self) -> None:
-        if self._closed:
-            return
+    def close(self, timeout_s: float = 2.0) -> bool:
+        """停止点云线程并等待退出；返回线程是否已退出（超时返回 False，可再次 close 重试）。"""
+        first = not self._closed
         self._closed = True
-        while True:
+        if first:
+            while True:
+                try:
+                    self._input.get_nowait()
+                except queue.Empty:
+                    break
             try:
-                self._input.get_nowait()
-            except queue.Empty:
-                break
-        try:
-            self._input.put_nowait(None)
-        except queue.Full:
-            pass
-        if self._thread is not None:
-            self._thread.join(timeout=2.0)
+                self._input.put_nowait(None)
+            except queue.Full:
+                pass
+        thread = self._thread
+        if thread is not None and thread.is_alive() and thread is not threading.current_thread():
+            thread.join(timeout=timeout_s)
+        if thread is not None and not thread.is_alive():
             self._thread = None
+        return thread is None or not thread.is_alive()
 
     def _run(self) -> None:
         while True:
@@ -226,9 +243,11 @@ class CloudWorker:
             key, result = item
             try:
                 cloud = self._fn(result)
-            except BaseException as exc:
+            except BaseException as exc:  # noqa: BLE001 - 暴露给 get()/latest()
+                print(f"[cloud] 点云线程失败: {exc!r}", file=sys.stderr)
                 with self._cond:
                     self._error = exc
+                    self._latest = None
                     self._cond.notify_all()
                 return
             with self._cond:

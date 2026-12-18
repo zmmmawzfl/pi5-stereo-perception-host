@@ -46,25 +46,36 @@ def auto_num_disparities(min_depth_m: float, focal_px: float, baseline_m: float,
 
     d = f*B/Z：想在 Z=min_depth_m 处还能测，视差范围至少要 f*B/Z。默认 96 只够
     到 1 m 左右（f=1231、B=0.08 时 1.03 m），桌面/机械臂近距场景会直接测不到。
-    上限由 max_disparities 兜住（越大越慢，SGBM 代价与范围成正比）。
+    上限由 max_disparities 兜住（越大越慢，SGBM 代价与范围成正比）；
+    max_disparities 需为 >= 64 的 16 的倍数（与 SgbmConfig 校验一致）。
 
     scale<1 时 SGBM 在缩放后的图上匹配，视差也要按同一比例缩：
     0.5 倍图上 208 全分辨率像素的视差范围只需要 104（向上取 16 的倍数 → 112）。
-    返回的是**工作分辨率**下的范围，SGBMMatcher 会在还原时 /scale。
+    返回的是**工作分辨率**下的范围，SGBMMatcher 会按实际工作缩放 sx 还原
+    （ROI/scale 取整或 16px 钳位后 sx 可能偏离配置 scale）。
     """
-    if min_depth_m <= 0:
-        raise ValueError("min_depth_m 需 > 0")
-    if focal_px <= 0 or baseline_m <= 0:
-        raise ValueError("focal_px / baseline_m 需 > 0")
-    if not (0.0 < float(scale) <= 1.0):
+    _num = (int, float, np.integer, np.floating)
+    for name, value in (("min_depth_m", min_depth_m), ("focal_px", focal_px),
+                        ("baseline_m", baseline_m)):
+        if not (isinstance(value, _num) and np.isfinite(value) and float(value) > 0.0):
+            raise ValueError(f"{name} 需为有限正数")
+    if not (isinstance(scale, _num) and np.isfinite(scale) and 0.0 < float(scale) <= 1.0):
         raise ValueError("scale 需在 (0, 1]")
+    if isinstance(max_disparities, bool):
+        raise ValueError("max_disparities 需为 >=64 的 16 的倍数")
+    try:
+        max_d = int(max_disparities)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise ValueError("max_disparities 需为 >=64 的 16 的倍数") from exc
+    if max_d != max_disparities or max_d < 64 or max_d % 16 != 0:
+        raise ValueError("max_disparities 需为 >=64 的 16 的倍数")
     need = float(focal_px) * float(baseline_m) / float(min_depth_m)
     n_full = int(np.ceil(need / 16.0)) * 16
-    n_full = int(max(64, min(int(max_disparities), n_full)))
+    n_full = int(max(64, min(max_d, n_full)))
     if float(scale) >= 1.0:
         return n_full
     n_work = int(np.ceil(n_full * float(scale) / 16.0)) * 16
-    cap = max(16, int(np.ceil(int(max_disparities) * float(scale) / 16.0)) * 16)
+    cap = max(16, int(np.ceil(max_d * float(scale) / 16.0)) * 16)
     return int(max(16, min(cap, n_work)))
 
 
@@ -97,6 +108,10 @@ class _Geometry:
     scale: float
     full_w: int
     full_h: int
+    # 实际工作分辨率 / ROI 尺寸；ROI/scale 取整或 16px 钳位后可能不等于 scale。
+    # None 表示旧调用方未提供，此时回退到 scale。
+    sx: Optional[float] = None
+    sy: Optional[float] = None
 
 
 class SGBMMatcher:
@@ -139,11 +154,17 @@ class SGBMMatcher:
         bs = self.cfg.block_size
         p1 = self.cfg.p1 if self.cfg.p1 > 0 else 8 * bs * bs
         p2 = self.cfg.p2 if self.cfg.p2 > 0 else 32 * bs * bs
-        mode = {
+        mode_name = str(self.cfg.mode).lower()
+        mode_map = {
             "sgbm": cv2.STEREO_SGBM_MODE_SGBM,
             "hh": cv2.STEREO_SGBM_MODE_HH,
             "sgbm_3way": cv2.STEREO_SGBM_MODE_SGBM_3WAY,
-        }.get(self.cfg.mode, cv2.STEREO_SGBM_MODE_SGBM_3WAY)
+        }
+        if mode_name not in mode_map:
+            raise ValueError(
+                f"未知 SGBM mode: {self.cfg.mode!r}，可选 sgbm / hh / sgbm_3way"
+            )
+        mode = mode_map[mode_name]
         return cv2.StereoSGBM_create(
             minDisparity=self.cfg.min_disparity,
             numDisparities=int(num_disparities),
@@ -203,14 +224,22 @@ class SGBMMatcher:
             x0, y0 = max(0, min(x0, w - 1)), max(0, min(y0, h - 1))
             x1, y1 = max(x0 + 1, min(x1, w)), max(y0 + 1, min(y1, h))
         cw, ch = x1 - x0, y1 - y0
-        return _Geometry(x0, y0, cw, ch, self.scale, w, h)
+        sx = sy = 1.0
+        if self.scale != 1.0:
+            ww = max(16, int(round(cw * self.scale)))
+            wh = max(16, int(round(ch * self.scale)))
+            sx = ww / float(cw)
+            sy = wh / float(ch)
+        return _Geometry(x0, y0, cw, ch, self.scale, w, h, sx, sy)
 
     def _prepare(self, gl: np.ndarray, gr: np.ndarray, geo: _Geometry) -> Tuple[np.ndarray, np.ndarray]:
         wl = gl[geo.y0 : geo.y0 + geo.ch, geo.x0 : geo.x0 + geo.cw]
         wr = gr[geo.y0 : geo.y0 + geo.ch, geo.x0 : geo.x0 + geo.cw]
         if self.scale != 1.0:
-            ww = max(16, int(round(geo.cw * self.scale)))
-            wh = max(16, int(round(geo.ch * self.scale)))
+            sx = geo.sx if geo.sx is not None else self.scale
+            sy = geo.sy if geo.sy is not None else self.scale
+            ww = max(16, int(round(geo.cw * sx)))
+            wh = max(16, int(round(geo.ch * sy)))
             wl = cv2.resize(wl, (ww, wh), interpolation=cv2.INTER_AREA)
             wr = cv2.resize(wr, (ww, wh), interpolation=cv2.INTER_AREA)
         return wl, wr
@@ -257,7 +286,10 @@ class SGBMMatcher:
         factor = float(work_w) / float(lr_w)
         if factor == 1.0 and up.dtype == raw_r.dtype:
             return up
-        return np.rint(up.astype(np.float32, copy=False) * factor).astype(np.int16)
+        scaled = np.rint(up.astype(np.float32, copy=False) * factor)
+        # int16 溢出会回绕成错误视差，先饱和钳位。
+        scaled = np.clip(scaled, -32768.0, 32767.0)
+        return scaled.astype(np.int16)
 
     def _restore(
         self,
@@ -272,11 +304,20 @@ class SGBMMatcher:
         prevalidated=True 表示 small 已是 C 连续 float32、small_valid 已是 bool，
         且调用方已把无效像素置 0；仅当无需 resize（形状已等于目标 ROI 尺寸）时
         跳过重复的 isfinite/>0 全图扫描与清零，输出与默认校验路径逐位一致。
+
+        resize 路径会先把无效像素置 0 再用 INTER_LINEAR 插值，避免无效 raw
+        （如 -1/负值）混入有效邻居；掩码仍由 INTER_NEAREST 决定。缩放使用实际
+        工作缩放 sx（_Geometry.sx），而不是配置 scale。
         """
         size = (geo.cw, geo.ch)
+        sx = geo.scale if geo.sx is None else float(geo.sx)
         if small.shape[::-1] != size:
-            disp = cv2.resize(small.astype(np.float32, copy=False), size, interpolation=cv2.INTER_LINEAR)
-            disp /= geo.scale
+            src = small.astype(np.float32, copy=False)
+            if not bool(np.all(small_valid)):
+                src = src.copy()
+                src[~small_valid] = 0.0
+            disp = cv2.resize(src, size, interpolation=cv2.INTER_LINEAR)
+            disp /= sx
             valid = cv2.resize(
                 small_valid.astype(np.uint8, copy=False), size, interpolation=cv2.INTER_NEAREST
             ).astype(bool)
@@ -305,9 +346,15 @@ class SGBMMatcher:
         gr = _to_gray(right_bgr)
         if gl.shape != gr.shape:
             raise ValueError(f"左右图尺寸不一致: {gl.shape} vs {gr.shape}")
-        if self.scale != 1.0 and self.cfg.min_disparity != 0:
+        md = int(self.cfg.min_disparity)
+        if md != self.cfg.min_disparity:
+            raise ValueError("min_disparity 需为整数")
+        nd = int(self.cfg.num_disparities)
+        if md + nd <= 0:
+            raise ValueError("min_disparity + num_disparities 必须 > 0（仅支持正视差）")
+        if self.scale != 1.0 and md != 0:
             raise ValueError("scale<1 时 min_disparity 必须为 0")
-        if self.lr_scale != 1.0 and self.cfg.min_disparity != 0:
+        if self.lr_scale != 1.0 and md != 0:
             raise ValueError("lr_scale<1 时 min_disparity 必须为 0")
 
         geo = self._geometry(*gl.shape)
@@ -317,16 +364,23 @@ class SGBMMatcher:
         raw_l_i16 = raw_l.dtype == np.int16
         if raw_l_i16:
             # 1/16 是 2 的幂，float32 下 astype+乘与 divide(..., 16) 逐位一致；
-            # 先保留无效像素的原始值，确保 WLS 的 cur_max 与旧路径语义一致。
+            # 先保留无效像素的原始值供 WLS 使用，_restore 前再统一清零。
+            # min_disparity>0 时 SGBM 的无效哨兵为 (md-1)，需要按 md*16 下界过滤。
             disp_small = raw_l.astype(np.float32)
             disp_small *= np.float32(1.0 / 16.0)
-            valid_small = raw_l > 0
+            valid_small = raw_l >= md * 16 if md > 0 else raw_l > 0
         else:
             disp_small = np.divide(raw_l, 16.0, dtype=np.float32)
             valid_small = np.isfinite(disp_small) & (disp_small > 0.0)
+            if md > 0:
+                valid_small &= disp_small >= float(md)
+        sx = float(geo.sx) if geo.sx is not None else self.scale
+        sy = float(geo.sy) if geo.sy is not None else self.scale
         meta = {"raw_scale": 16.0, "used_wls": False, "scale": self.scale,
                 "roi": self.cfg.roi_xywh, "work_size": [work_w, work_h],
-                "lr_scale": self.lr_scale}
+                "lr_scale": self.lr_scale, "min_disparity": md,
+                "effective_scale": [sx, sy],
+                "full_disparity_range": [float(md) / sx, float(md + nd) / sx]}
 
         raw_r = None
         lr_info: Optional[Tuple[int, int]] = None
@@ -369,16 +423,24 @@ class SGBMMatcher:
                     )
                 filtered = wls.filter(raw_l, work_l, None, raw_r_wls)
                 if filtered is not None:
-                    f = filtered.astype(np.float32)
-                    # WLS 输出与输入可能同为 1/16 单位，也可能已是像素；按量级归一
-                    cur_max = float(np.nanmax(disp_small)) if disp_small.size else 0.0
-                    if np.nanmax(f) > cur_max * 4 + 1:
-                        f /= 16.0
+                    # OpenCV WLS 的整数输出（CV_16S 等）单位是 1/16 px；浮点输出按
+                    # 像素单位处理。按输出 dtype 契约换算，不再用幅度上限猜单位。
+                    if np.issubdtype(filtered.dtype, np.integer):
+                        f = np.array(filtered, dtype=np.float32, copy=True)
+                        f *= np.float32(1.0 / 16.0)
+                        units = "1/16"
+                    else:
+                        f = np.array(filtered, dtype=np.float32, copy=True)
+                        units = "px"
                     f[~np.isfinite(f)] = 0.0
-                    valid_small = f > 0.0
+                    max_disp = float(md + nd)
+                    valid_small = (f > 0.0) & (f < max_disp)
+                    if md > 0:
+                        valid_small &= f >= float(md)
                     f[~valid_small] = 0.0
                     disp_small = f
                     meta["used_wls"] = True
+                    meta["wls_units"] = units
             except cv2.error as exc:  # pragma: no cover - 依赖 contrib 行为
                 meta["wls_error"] = str(exc)
 
@@ -419,16 +481,16 @@ class SGBMMatcher:
                 # 像素单位，再按与左目一致的 work 像素量程 num_disparities 判有效，
                 # 随后 _restore 走与左目完全相同的上采样/除 scale 路径还原到原图。
                 rd *= float(work_w) / float(lr_info[0])
-                rv = (raw_r < 0) & (rd > 0) & (rd < self.cfg.num_disparities)
+                rv = (raw_r < 0) & (rd > 0) & (rd < nd)
             elif raw_r_i16:
-                # raw_r<0 时 rd=-raw_r/16 恒 >0；rd<num_disparities 等价于
-                # raw_r > -16*num_disparities，避免整图 float 比较/除法。
-                rv = (raw_r < 0) & (raw_r > -16 * int(self.cfg.num_disparities))
+                # raw_r<0 时 rd=-raw_r/16 恒 >0；正视差有效范围 [md, md+N)
+                # 对应 raw_r ∈ (-16*(md+N), 0)，同时排除哨兵 (-N-md)*16。
+                rv = (raw_r < 0) & (raw_r > -16 * (md + nd))
             else:
-                rv = (raw_r < 0) & (rd > 0) & (rd < self.cfg.num_disparities)
+                rv = (raw_r < 0) & (rd > 0) & (rd < md + nd)
             if rd.shape[::-1] == work_shape:
                 # 无 resize 时先清零无效值再走 prevalidated 快路径；有 resize 时
-                # 必须保留原值供 INTER_LINEAR 插值并交给 _restore 事后校验。
+                # 由 _restore 先清零无效值再插值，避免负 raw 混入有效邻居。
                 np.copyto(rd, 0.0, where=~rv)
                 right_disp, right_valid = self._restore(
                     rd, rv, geo, prevalidated=True

@@ -91,7 +91,15 @@ class StaticMotionDetector:
         if image.ndim == 2:
             gray = image
         elif image.ndim == 3:
-            gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
+            channels = int(image.shape[2])
+            if channels == 1:
+                gray = image[:, :, 0]
+            elif channels == 3:
+                gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
+            elif channels == 4:
+                gray = cv2.cvtColor(image, cv2.COLOR_BGRA2GRAY)
+            else:
+                raise ValueError(f"不支持的通道数: {image.shape}")
         else:
             raise ValueError(f"不支持的图像维度: {image.shape}")
         if gray.dtype != np.uint8:
@@ -112,7 +120,10 @@ class StaticMotionDetector:
         if pair_id is not None:
             self._last_pair_id = int(pair_id)
 
-        if self._bg is None or self._bg.shape != gray.shape:
+        shape_changed = self._bg is not None and self._bg.shape != gray.shape
+        if self._bg is None or shape_changed:
+            if shape_changed:
+                reset = True
             self._bg = gray.astype(np.float32)
             self._seen = 1
             self._warm = self._seen >= self.warmup_frames
@@ -162,8 +173,6 @@ class StaticMotionDetector:
         )
 
     def _boxes(self, mask: np.ndarray) -> List[Box]:
-        if self.min_area_px <= 0:
-            return []
         n, _, stats, _ = cv2.connectedComponentsWithStats(mask, connectivity=8)
         boxes: List[Box] = []
         for i in range(1, n):

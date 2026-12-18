@@ -5,6 +5,8 @@
 """
 from __future__ import annotations
 
+import math
+import threading
 from dataclasses import dataclass
 from typing import Iterator, Optional, Tuple
 
@@ -60,7 +62,7 @@ class ZmqPairSource:
         self.poller = zmq.Poller()
         self.poller.register(self.sock, zmq.POLLIN)
         self.assembler = PairAssembler(stale_s=stale_s)
-        self.poll_ms = int(poll_ms)
+        self.poll_ms = max(1, int(poll_ms))
         self.endpoint = endpoint
 
     @property
@@ -68,23 +70,45 @@ class ZmqPairSource:
         return self.assembler.stats
 
     def pairs(
-        self, max_pairs: Optional[int] = None, idle_timeout_s: Optional[float] = None
+        self,
+        max_pairs: Optional[int] = None,
+        idle_timeout_s: Optional[float] = None,
+        stop_event: Optional[threading.Event] = None,
     ) -> Iterator[ReceivedPair]:
+        """按到达顺序产出完整帧对；stop_event 置位后在最多一个 poll 周期内退出。"""
+        if max_pairs is not None:
+            max_pairs = int(max_pairs)
+            if max_pairs < 0:
+                raise ValueError("max_pairs 必须 >= 0（0 或 None 表示不限）")
+            if max_pairs == 0:
+                max_pairs = None
+        if idle_timeout_s is not None:
+            idle_timeout_s = float(idle_timeout_s)
+            if not math.isfinite(idle_timeout_s) or idle_timeout_s <= 0:
+                raise ValueError("idle_timeout_s 必须为正数或 None")
         emitted = 0
         import time
 
-        deadline = None if idle_timeout_s is None else time.monotonic() + float(idle_timeout_s)
+        deadline = None if idle_timeout_s is None else time.monotonic() + idle_timeout_s
         try:
             while max_pairs is None or emitted < max_pairs:
+                if stop_event is not None and stop_event.is_set():
+                    break
                 events = dict(self.poller.poll(self.poll_ms))
+                if stop_event is not None and stop_event.is_set():
+                    break
                 if self.sock in events:
                     parts = self.sock.recv_multipart()
                     packet = FramePacket.from_parts(parts)
                     for pair in self.assembler.add(packet):
+                        if stop_event is not None and stop_event.is_set():
+                            break
                         yield ReceivedPair(pair, decode_packet(pair.left), decode_packet(pair.right))
                         emitted += 1
+                        if max_pairs is not None and emitted >= max_pairs:
+                            break
                         deadline = (
-                            None if idle_timeout_s is None else time.monotonic() + float(idle_timeout_s)
+                            None if idle_timeout_s is None else time.monotonic() + idle_timeout_s
                         )
                 self.assembler.flush_stale()
                 if deadline is not None and time.monotonic() > deadline:
@@ -94,7 +118,10 @@ class ZmqPairSource:
             self.close()
 
     def close(self) -> None:
-        self.sock.close(0)
+        sock = getattr(self, "sock", None)
+        if sock is not None:
+            self.sock = None
+            sock.close(0)
 
 
 def recording_pair_summary(stats: PairingStats) -> dict:

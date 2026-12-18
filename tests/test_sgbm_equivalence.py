@@ -10,11 +10,14 @@ from shared.config import SgbmConfig
 
 
 def _reference_restore(small, small_valid, geo):
-    """参考路径始终分配整图，先插值、再除尺度，最后清无效值并粘回 ROI。"""
+    """参考路径始终分配整图：resize 前清零无效像素、按实际 sx 还原、最后清无效值。"""
     size = (geo.cw, geo.ch)
+    sx = geo.scale if geo.sx is None else geo.sx
     disp = small.astype(np.float32)
     if disp.shape[::-1] != size:
-        disp = cv2.resize(disp, size, interpolation=cv2.INTER_LINEAR) / geo.scale
+        src = disp.copy()
+        src[~small_valid] = 0.0
+        disp = cv2.resize(src, size, interpolation=cv2.INTER_LINEAR) / sx
         valid = cv2.resize(small_valid.astype(np.uint8), size, interpolation=cv2.INTER_NEAREST).astype(bool)
     else:
         valid = small_valid.astype(bool)
@@ -103,9 +106,13 @@ class SgbmEquivalenceTest(unittest.TestCase):
         m.matcher.compute.return_value = raw
         m.right_matcher.compute.return_value = -raw
         with patch.object(cv2.ximgproc, "createDisparityWLSFilter") as factory:
-            for units in (1, 16):
-                with self.subTest(units=units):
-                    filtered = pixels * units
+            # 输出契约：浮点输出按像素单位；整数输出（CV_16S 等）按 1/16 px。
+            for label, make_filtered in (
+                ("float_px", lambda: pixels.astype(np.float32)),
+                ("int16_1_16", lambda: np.rint(np.nan_to_num(pixels, nan=0.0) * 16.0).astype(np.int16)),
+            ):
+                with self.subTest(output=label):
+                    filtered = make_filtered()
                     filtered.flags.writeable = False
                     factory.return_value.filter.return_value = filtered
                     result = m.compute(image, image)

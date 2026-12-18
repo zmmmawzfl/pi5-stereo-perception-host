@@ -115,7 +115,8 @@ class TestGeometryEquivalence(unittest.TestCase):
         fused, c = self.fused, self.calib
         h, w = fused.disp.shape
         ys, xs = np.mgrid[0:h, 0:w]
-        for band, minimum in ((0.45, 1), (0.45, h * w), (1.25, 1), (0, 1), (-0.25, 0)):
+        # ground_band 由 ObjectConfig.__post_init__ 限制在 [0,1]（F5）；越界值必须报错。
+        for band, minimum in ((0.45, 1), (0.45, h * w), (0, 1), (1, 1)):
             with self.subTest(band=band, minimum=minimum):
                 cfg = ObjectConfig(ground_band=band, min_ground_points=minimum)
                 sel = fused.valid & (ys >= int((1.0 - band) * h))
@@ -130,6 +131,10 @@ class TestGeometryEquivalence(unittest.TestCase):
                 self.assert_bits_equal(fit.call_args.args[0], np.column_stack([x, y, z]))
                 self.assertEqual(fit.call_args.kwargs,
                                  dict(iters=cfg.ransac_iters, thresh_m=cfg.ransac_thresh_m))
+        for bad_band in (-0.25, 1.25):
+            with self.subTest(bad_band=bad_band):
+                with self.assertRaises(ValueError):
+                    ObjectConfig(ground_band=bad_band, min_ground_points=0)
 
     def test_depth_and_cloud_bytes(self):
         c = self.calib
@@ -159,14 +164,25 @@ class TestGeometryEquivalence(unittest.TestCase):
                     self.assert_bits_equal(a, e)
                 self.assert_bits_equal(depth_from_fused(fused, self.calib), np.empty(shape, np.float32))
 
-    def test_roi_offset_rounding_and_frame_independence(self):
+    def test_roi_offset_uses_global_float64_projection_and_is_frame_independent(self):
+        # ROI 子图的投影偏移在 float64 阶段把局部像素坐标加回整幅坐标
+        # （与整幅 colored_pointcloud 同一公式），不再用 float32 后补偏移。
         fused, c = self.fused, self.calib
         x1, y1, x2, y2 = 5, 3, 17, 15
         box = (x1, y1, x2, y2)
         roi = np.s_[y1:y2, x1:x2]
-        pts, colors = reference_cloud(self.bgr[roi], fused.disp[roi], fused.valid[roi], c, 2, 8.0)
-        pts[:, 0] += x1 * pts[:, 2] / c.focal_px
-        pts[:, 1] += y1 * pts[:, 2] / c.focal_px
+        # 直接按整幅坐标计算期望：采样网格为 ROI 局部 [::2] 对应全局 (x1+2k, y1+2j)。
+        disp = fused.disp[roi][::2, ::2]
+        valid = fused.valid[roi][::2, ::2] & (disp > 0)
+        z = c.focal_px * c.baseline_m / disp[valid]
+        near = z <= 8.0
+        keep = np.zeros_like(valid)
+        keep[valid] = near
+        ys_l, xs_l = np.broadcast_arrays(*np.ogrid[0:y2 - y1:2, 0:x2 - x1:2])
+        X = (xs_l[keep] + x1 - c.cx) * z[near] / c.focal_px
+        Y = (ys_l[keep] + y1 - c.cy) * z[near] / c.focal_px
+        pts = np.stack((X, Y, z[near]), axis=1, dtype=np.float32)
+        colors = self.bgr[roi][::2, ::2][keep].reshape(-1, 3)
         got_pts, got_colors = points_in_bbox(self.bgr, fused, c, box, 2, 8.0)
         depth = depth_from_fused(fused, c)
         old_depth = depth.copy()
@@ -178,6 +194,27 @@ class TestGeometryEquivalence(unittest.TestCase):
         self.assert_bits_equal(got_pts, pts)
         self.assert_bits_equal(got_colors, colors)
         self.assert_bits_equal(depth, old_depth)
+
+    def test_points_in_bbox_matches_full_cloud_bits(self):
+        # stride=1 时 ROI 内同一点的 X/Y/Z 与整幅点云逐位一致。
+        fused, c = self.fused, self.calib
+        x1, y1, x2, y2 = 5, 3, 40, 30
+        full_pts, full_cols = colored_pointcloud(self.bgr, fused, c, stride=1, max_depth_m=8.0)
+        valid = fused.valid & (fused.disp > 0)
+        z = c.focal_px * c.baseline_m / fused.disp[valid]
+        near = z <= 8.0
+        keep = np.zeros_like(valid)
+        keep[valid] = near
+        flat = np.flatnonzero(keep)
+        ys, xs = flat // self.bgr.shape[1], flat % self.bgr.shape[1]
+        in_box = (xs >= x1) & (xs < x2) & (ys >= y1) & (ys < y2)
+        exp_pts = full_pts[in_box]
+        exp_cols = full_cols[in_box]
+        got_pts, got_cols = points_in_bbox(self.bgr, fused, c, (x1, y1, x2, y2), 1, 8.0)
+        self.assert_bits_equal(got_pts, exp_pts)
+        self.assert_bits_equal(got_cols, exp_cols)
+        # 与全量点云按全局坐标筛选的结果严格一致（包括颜色）。
+        self.assertEqual(len(got_pts), int(in_box.sum()))
 
 
 if __name__ == '__main__':

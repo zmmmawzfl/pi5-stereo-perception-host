@@ -254,19 +254,31 @@ def main(argv=None) -> int:
     ap.add_argument("--out", required=True, help="输出路径前缀（不带扩展名）")
     args = ap.parse_args(argv)
 
-    try:
-        cols, rows = (int(v) for v in str(args.pattern).lower().split("x"))
-    except ValueError:
+    m = re.fullmatch(r"(\d+)x(\d+)", str(args.pattern).strip().lower())
+    if not m:
         ap.error("--pattern 形如 9x6")
+    cols, rows = int(m.group(1)), int(m.group(2))
+    if cols < 3 or rows < 3:
+        ap.error("--pattern 每边至少 3 个内角点")
+    if not math.isfinite(args.square_mm) or args.square_mm <= 0:
+        ap.error("--square-mm 必须是有限正数")
+    if not math.isfinite(args.margin_squares) or args.margin_squares < 0:
+        ap.error("--margin-squares 必须是非负有限数")
+    if args.dpi < 1:
+        ap.error("--dpi 必须 >=1")
+    if not str(args.out).strip():
+        ap.error("--out 不能为空")
 
     out = Path(args.out).expanduser()
-    out.parent.mkdir(parents=True, exist_ok=True)
-
-    pdf = pdf_bytes(cols, rows, args.square_mm, args.page, args.margin_squares)
-    out.with_suffix(".pdf").write_bytes(pdf)
-
-    img = render(cols, rows, args.square_mm, args.page, args.margin_squares, args.dpi)
-    img.save(out.with_suffix(".png"), dpi=(args.dpi, args.dpi))
+    try:
+        out.parent.mkdir(parents=True, exist_ok=True)
+        pdf = pdf_bytes(cols, rows, args.square_mm, args.page, args.margin_squares)
+        out.with_suffix(".pdf").write_bytes(pdf)
+        img = render(cols, rows, args.square_mm, args.page, args.margin_squares, args.dpi)
+        img.save(out.with_suffix(".png"), dpi=(args.dpi, args.dpi))
+    except (OSError, ValueError) as exc:
+        print(f"[checkerboard] 失败: {exc}", file=sys.stderr)
+        return 2
 
     board_w, board_h = board_extent_mm(cols, rows, args.square_mm, args.margin_squares)
     print(f"内角点 {cols}x{rows}，方格 {args.square_mm:g} mm，白边 {args.margin_squares:g} 格")

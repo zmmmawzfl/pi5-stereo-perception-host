@@ -6,6 +6,7 @@ Host 端只做发送、限幅和断线保护；Pi 端由 pi.tools.cmd_vel_sink �
 from __future__ import annotations
 
 import argparse
+import math
 import sys
 import time
 from typing import Optional
@@ -22,7 +23,14 @@ def parse_args(argv: Optional[list[str]] = None) -> argparse.Namespace:
     ap.add_argument("--max-linear", type=float, default=0.6)
     ap.add_argument("--max-angular", type=float, default=1.5)
     ap.add_argument("--dry-run", action="store_true", help="只打印，不建 ZMQ")
-    return ap.parse_args(argv)
+    args = ap.parse_args(argv)
+    for name in ("max_linear", "max_angular"):
+        value = getattr(args, name)
+        if not math.isfinite(value) or value < 0.0:
+            ap.error(f"--{name.replace('_', '-')} 必须是有限非负数")
+    if not args.dry_run and not args.endpoint.strip():
+        ap.error("--endpoint 不能为空")
+    return args
 
 
 def main(argv: Optional[list[str]] = None) -> int:
@@ -54,7 +62,8 @@ def main(argv: Optional[list[str]] = None) -> int:
         socket = context.socket(zmq.PUSH)
         socket.setsockopt(zmq.SNDHWM, 1)
         socket.setsockopt(zmq.SNDTIMEO, 10)
-        socket.setsockopt(zmq.LINGER, 0)
+        # LINGER 只影响 close：给退出时的零速帧留出发送窗口（发送本身仍是 10ms 超时）。
+        socket.setsockopt(zmq.LINGER, 300)
         socket.connect(args.endpoint)
 
     def on_cmd(msg: Twist) -> None:
@@ -69,7 +78,7 @@ def main(argv: Optional[list[str]] = None) -> int:
             try:
                 socket.send(payload)
                 sent += 1
-            except zmq.Again:
+            except zmq.ZMQError:
                 dropped += 1
         now = time.monotonic()
         if now - last_log >= 5.0:
@@ -88,12 +97,21 @@ def main(argv: Optional[list[str]] = None) -> int:
     except (KeyboardInterrupt, ExternalShutdownException):
         pass
     finally:
+        stop_sent = False
         if socket is not None:
             try:
                 socket.send(encode_cmd(0.0, 0.0, seq=seq + 1), flags=0)
+                stop_sent = True
             except Exception:
                 pass
-            socket.close(0)
+            # close() 按 LINGER=300 等待排队消息（含零速帧）发出；不要用 close(0) 丢弃。
+            socket.close()
+        if not args.dry_run and not stop_sent:
+            print(
+                "cmd_vel bridge: 退出零速帧发送失败（Pi 不可达或队列满），"
+                "请确认 Pi 侧 cmd_vel_sink 看门狗已启用",
+                file=sys.stderr,
+            )
         node.destroy_node()
         rclpy.try_shutdown()
     return 0

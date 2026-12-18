@@ -6,11 +6,59 @@
 from __future__ import annotations
 
 import json
+import math
 from dataclasses import asdict, dataclass, field, fields, is_dataclass
 from pathlib import Path
 from typing import Any, Dict, Mapping, Optional, Type, TypeVar, get_type_hints
 
 T = TypeVar("T")
+
+_TRUE_STRINGS = frozenset({"true", "1", "yes", "on"})
+_FALSE_STRINGS = frozenset({"false", "0", "no", "off"})
+
+
+def _parse_bool(value: Any, name: str) -> bool:
+    """显式解析布尔配置，避免 ``bool("false") is True`` 这类隐式转换。"""
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        token = value.strip().lower()
+        if token in _TRUE_STRINGS:
+            return True
+        if token in _FALSE_STRINGS:
+            return False
+    elif isinstance(value, int) and value in (0, 1):
+        return bool(value)
+    raise ValueError(f"{name} 必须是布尔值（true/false），当前 {value!r}")
+
+
+def _as_float(value: Any, name: str) -> float:
+    if isinstance(value, bool):
+        raise ValueError(f"{name} 必须是有限数值，当前 {value!r}")
+    try:
+        out = float(value)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"{name} 必须是有限数值，当前 {value!r}") from exc
+    if not math.isfinite(out):
+        raise ValueError(f"{name} 必须是有限数值，当前 {value!r}")
+    return out
+
+
+def _as_int(value: Any, name: str) -> int:
+    if isinstance(value, bool):
+        raise ValueError(f"{name} 必须是整数，当前 {value!r}")
+    if isinstance(value, int):
+        return value
+    if isinstance(value, float):
+        if not math.isfinite(value) or not value.is_integer():
+            raise ValueError(f"{name} 必须是整数，当前 {value!r}")
+        return int(value)
+    if isinstance(value, str):
+        try:
+            return int(value.strip())
+        except ValueError as exc:
+            raise ValueError(f"{name} 必须是整数，当前 {value!r}") from exc
+    raise ValueError(f"{name} 必须是整数，当前 {value!r}")
 
 
 # --------------------------------------------------------------------------- #
@@ -30,6 +78,9 @@ class CameraConfig:
     left_index: int = 0
     right_index: int = 1
 
+    def __post_init__(self) -> None:
+        self.isp_output = _parse_bool(self.isp_output, "camera.isp_output")
+
 
 @dataclass
 class SyncConfig:
@@ -41,6 +92,9 @@ class SyncConfig:
     # 必须覆盖相机标称周期：15 fps = 66_667 us。旧值 40_000 会让 15 fps
     # 配置永远卡在 max，P 控制器无法收敛，左右目相位持续漂移。
     max_frame_us: int = 120_000
+
+    def __post_init__(self) -> None:
+        self.enabled = _parse_bool(self.enabled, "sync.enabled")
 
 
 @dataclass
@@ -83,6 +137,9 @@ class CalibConfig:
     min_views: int = 10
     clahe: bool = False
     calib_path: str = "data/calib/stereo_calib.npz"
+
+    def __post_init__(self) -> None:
+        self.clahe = _parse_bool(self.clahe, "calib.clahe")
 
 
 @dataclass
@@ -133,8 +190,41 @@ class SgbmConfig:
     learned_input_size: str = ""       # 如 "640x480"；空 = 原图尺寸
 
     def __post_init__(self) -> None:
-        self.fuse_texture_gate = bool(self.fuse_texture_gate)
-        self.postprocess = str(self.postprocess).lower()
+        self.min_disparity = _as_int(self.min_disparity, "sgbm.min_disparity")
+        self.num_disparities = _as_int(self.num_disparities, "sgbm.num_disparities")
+        self.block_size = _as_int(self.block_size, "sgbm.block_size")
+        self.p1 = _as_int(self.p1, "sgbm.p1")
+        self.p2 = _as_int(self.p2, "sgbm.p2")
+        self.uniqueness_ratio = _as_int(self.uniqueness_ratio, "sgbm.uniqueness_ratio")
+        self.speckle_window_size = _as_int(
+            self.speckle_window_size, "sgbm.speckle_window_size"
+        )
+        self.speckle_range = _as_int(self.speckle_range, "sgbm.speckle_range")
+        self.disp12_max_diff = _as_int(self.disp12_max_diff, "sgbm.disp12_max_diff")
+        self.mode = str(self.mode or "sgbm_3way").strip().lower()
+        self.lr_max_diff = _as_float(self.lr_max_diff, "sgbm.lr_max_diff")
+        self.texture_threshold = _as_float(self.texture_threshold, "sgbm.texture_threshold")
+        self.fuse_texture_gate = _parse_bool(
+            self.fuse_texture_gate, "sgbm.fuse_texture_gate"
+        )
+        self.min_valid_ratio = _as_float(self.min_valid_ratio, "sgbm.min_valid_ratio")
+        self.subpixel = _parse_bool(self.subpixel, "sgbm.subpixel")
+        self.postprocess = str(self.postprocess).strip().lower()
+        self.median_ksize = _as_int(self.median_ksize, "sgbm.median_ksize")
+        self.wls_lambda = _as_float(self.wls_lambda, "sgbm.wls_lambda")
+        self.wls_sigma_color = _as_float(self.wls_sigma_color, "sgbm.wls_sigma_color")
+        self.min_depth_m = _as_float(self.min_depth_m, "sgbm.min_depth_m")
+        self.max_disparities = _as_int(self.max_disparities, "sgbm.max_disparities")
+        self.scale = _as_float(self.scale, "sgbm.scale")
+        self.lr_scale = _as_float(self.lr_scale, "sgbm.lr_scale")
+        self.roi_xywh = "" if self.roi_xywh is None else str(self.roi_xywh)
+        self.learned_backend = str(self.learned_backend or "none").strip().lower()
+        self.learned_model = "" if self.learned_model is None else str(self.learned_model)
+        self.learned_provider = str(self.learned_provider or "auto").strip().lower()
+        self.learned_input_mode = str(self.learned_input_mode or "batch").strip().lower()
+        self.learned_input_size = (
+            "" if self.learned_input_size is None else str(self.learned_input_size).strip()
+        )
         if self.postprocess not in ("none", "median", "wls"):
             raise ValueError(f"sgbm.postprocess 需为 none/median/wls，当前 {self.postprocess!r}")
         if int(self.median_ksize) not in (3, 5):
@@ -166,6 +256,35 @@ class SgbmConfig:
             raise ValueError(
                 f"sgbm.learned_provider 需为 auto/coreml/cuda/tensorrt/cpu，当前 {self.learned_provider!r}"
             )
+        if self.mode not in ("sgbm", "hh", "sgbm_3way"):
+            raise ValueError(
+                f"sgbm.mode 需为 sgbm/hh/sgbm_3way，当前 {self.mode!r}"
+            )
+        if self.learned_backend not in ("none", "onnx", "tensorrt", "trt"):
+            raise ValueError(
+                f"sgbm.learned_backend 需为 none/onnx/tensorrt（trt 为 tensorrt 别名），当前 {self.learned_backend!r}"
+            )
+        if self.learned_input_mode not in ("batch", "concat"):
+            raise ValueError(
+                f"sgbm.learned_input_mode 需为 batch/concat，当前 {self.learned_input_mode!r}"
+            )
+        if self.learned_input_size:
+            parts = self.learned_input_size.lower().split("x")
+            if len(parts) != 2:
+                raise ValueError(
+                    f"sgbm.learned_input_size 需为 'WxH'（如 640x480）或空，当前 {self.learned_input_size!r}"
+                )
+            try:
+                w_s, h_s = int(parts[0].strip()), int(parts[1].strip())
+            except ValueError as exc:
+                raise ValueError(
+                    f"sgbm.learned_input_size 需为 'WxH'（如 640x480）或空，当前 {self.learned_input_size!r}"
+                ) from exc
+            if w_s <= 0 or h_s <= 0:
+                raise ValueError(
+                    f"sgbm.learned_input_size 的宽高必须为正整数，当前 {self.learned_input_size!r}"
+                )
+            self.learned_input_size = f"{w_s}x{h_s}"
 
 
 @dataclass
@@ -238,7 +357,55 @@ class ObjectConfig:
     ransac_iters: int = 300
     ransac_thresh_m: float = 0.02
     min_ground_points: int = 800
-    snap_bottom: bool = True
+
+    def __post_init__(self) -> None:
+        self.bbox_shrink = _as_float(self.bbox_shrink, "objects.bbox_shrink")
+        if not (0.0 <= self.bbox_shrink < 1.0):
+            raise ValueError(f"objects.bbox_shrink 需在 [0,1) 内，当前 {self.bbox_shrink}")
+        self.min_valid_ratio = _as_float(self.min_valid_ratio, "objects.min_valid_ratio")
+        if not (0.0 <= self.min_valid_ratio <= 1.0):
+            raise ValueError(
+                f"objects.min_valid_ratio 需在 [0,1] 内，当前 {self.min_valid_ratio}"
+            )
+        self.min_pixels = _as_int(self.min_pixels, "objects.min_pixels")
+        if self.min_pixels < 1:
+            raise ValueError(f"objects.min_pixels 必须 >=1，当前 {self.min_pixels}")
+        self.max_depth_mad_m = _as_float(self.max_depth_mad_m, "objects.max_depth_mad_m")
+        if self.max_depth_mad_m < 0.0:
+            raise ValueError(
+                f"objects.max_depth_mad_m 不能为负，当前 {self.max_depth_mad_m}"
+            )
+        self.max_depth_iqr_m = _as_float(self.max_depth_iqr_m, "objects.max_depth_iqr_m")
+        if self.max_depth_iqr_m < 0.0:
+            raise ValueError(
+                f"objects.max_depth_iqr_m 不能为负，当前 {self.max_depth_iqr_m}"
+            )
+        self.drop_unreliable = _parse_bool(
+            self.drop_unreliable, "objects.drop_unreliable"
+        )
+        if not isinstance(self.ground_classes, str):
+            raise ValueError(
+                f"objects.ground_classes 必须是逗号分隔字符串，当前 {self.ground_classes!r}"
+            )
+        self.ground_classes = self.ground_classes.strip()
+        self.ground_band = _as_float(self.ground_band, "objects.ground_band")
+        if not (0.0 <= self.ground_band <= 1.0):
+            raise ValueError(f"objects.ground_band 需在 [0,1] 内，当前 {self.ground_band}")
+        self.ransac_iters = _as_int(self.ransac_iters, "objects.ransac_iters")
+        self.ransac_thresh_m = _as_float(
+            self.ransac_thresh_m, "objects.ransac_thresh_m"
+        )
+        if self.ransac_thresh_m <= 0.0:
+            raise ValueError(
+                f"objects.ransac_thresh_m 必须 >0，当前 {self.ransac_thresh_m}"
+            )
+        self.min_ground_points = _as_int(
+            self.min_ground_points, "objects.min_ground_points"
+        )
+        if self.min_ground_points < 0:
+            raise ValueError(
+                f"objects.min_ground_points 不能为负，当前 {self.min_ground_points}"
+            )
 
 
 @dataclass
@@ -252,7 +419,7 @@ class TemporalConfig:
     hold_frames: int = 1        # 当前帧无效时沿用上一帧的帧数；0 表示不补洞
 
     def __post_init__(self) -> None:
-        self.enabled = bool(self.enabled)
+        self.enabled = _parse_bool(self.enabled, "temporal.enabled")
         self.alpha = float(self.alpha)
         self.warmup_frames = int(self.warmup_frames)
         self.max_gap = int(self.max_gap)
@@ -283,7 +450,7 @@ class MotionConfig:
     dilate_iterations: int = 1
 
     def __post_init__(self) -> None:
-        self.enabled = bool(self.enabled)
+        self.enabled = _parse_bool(self.enabled, "motion.enabled")
         self.diff_threshold = int(self.diff_threshold)
         self.blur_ksize = int(self.blur_ksize)
         self.min_area_px = int(self.min_area_px)
@@ -313,6 +480,9 @@ class ProofConfig:
     enabled: bool = False
     target_depths_m: str = "0.65,1.00,1.50"
 
+    def __post_init__(self) -> None:
+        self.enabled = _parse_bool(self.enabled, "proof.enabled")
+
 
 @dataclass
 class AppConfig:
@@ -334,9 +504,12 @@ class AppConfig:
 # --------------------------------------------------------------------------- #
 # 反序列化：dict -> dataclass（只认已知字段，拼错立即报错）
 # --------------------------------------------------------------------------- #
-def _construct(cls: Type[T], data: Mapping[str, Any]) -> T:
+def _construct(cls: Type[T], data: Mapping[str, Any], _prefix: str = "") -> T:
     if not is_dataclass(cls):
         raise TypeError(f"{cls} 不是 dataclass")
+    if not isinstance(data, Mapping):
+        where = _prefix or cls.__name__
+        raise ValueError(f"{where} 配置必须是映射，当前 {type(data).__name__}: {data!r}")
     known = {f.name: f for f in fields(cls)}
     hints = get_type_hints(cls)
     unknown = set(data) - set(known)
@@ -348,8 +521,11 @@ def _construct(cls: Type[T], data: Mapping[str, Any]) -> T:
             continue
         value = data[name]
         hint = hints.get(name, f.type)
+        path = f"{_prefix}.{name}" if _prefix else name
         if is_dataclass(hint):
-            kwargs[name] = _construct(hint, value)
+            kwargs[name] = _construct(hint, value, path)
+        elif hint is bool:
+            kwargs[name] = _parse_bool(value, path)
         else:
             kwargs[name] = value
     return cls(**kwargs)  # type: ignore[call-arg]
@@ -357,9 +533,15 @@ def _construct(cls: Type[T], data: Mapping[str, Any]) -> T:
 
 def _with_defaults(cls: Type[T], data: Mapping[str, Any]) -> Dict[str, Any]:
     """递归合并：默认值 + 用户覆盖。"""
+    if not isinstance(data, Mapping):
+        raise ValueError(f"配置必须是映射，当前 {type(data).__name__}: {data!r}")
     merged = asdict(cls())  # type: ignore[call-arg]
     for key, value in data.items():
-        if key in merged and isinstance(merged[key], dict) and isinstance(value, Mapping):
+        if key in merged and isinstance(merged[key], dict):
+            if not isinstance(value, Mapping):
+                raise ValueError(
+                    f"配置项 {key} 必须是映射，当前 {type(value).__name__}: {value!r}"
+                )
             merged[key].update(value)
         else:
             merged[key] = value
@@ -375,22 +557,46 @@ def load_config(path: Optional[str | Path] = None, overrides: Optional[Mapping[s
         if p.suffix.lower() in (".yaml", ".yml"):
             import yaml
 
-            data = yaml.safe_load(text) or {}
+            loaded = yaml.safe_load(text)
+            # 只有空文件/纯注释才视为空配置；显式 YAML null/[] 必须按顶层映射错误处理。
+            if loaded is None:
+                has_content = any(
+                    line.split("#", 1)[0].strip() for line in text.splitlines()
+                )
+                data = {} if not has_content else loaded
+            else:
+                data = loaded
         else:
             data = json.loads(text)
         if not isinstance(data, dict):
             raise ValueError(f"配置文件顶层必须是映射: {p}")
     if overrides:
-        for key, value in overrides.items():
-            _deep_update(data, key.split("."), value)
+        # 父路径先于子路径应用：若同时给出父级标量与子级路径，必定触发清晰冲突错误。
+        for key in sorted(overrides, key=lambda k: (str(k).count("."), str(k))):
+            if not isinstance(key, str):
+                raise ValueError(f"配置覆盖键必须是字符串: {key!r}")
+            _deep_update(data, key.split("."), overrides[key])
     merged = _with_defaults(AppConfig, data)
     return _construct(AppConfig, merged)
 
 
 def _deep_update(target: Dict[str, Any], path: list[str], value: Any) -> None:
-    cur = target
-    for key in path[:-1]:
-        cur = cur.setdefault(key, {})
+    if not path:
+        raise ValueError("配置覆盖路径不能为空")
+    if not isinstance(target, dict):
+        raise ValueError(f"配置覆盖目标必须是映射，当前 {type(target).__name__}")
+    cur: Any = target
+    for idx, key in enumerate(path[:-1]):
+        if key not in cur:
+            cur[key] = {}
+        child = cur[key]
+        if not isinstance(child, dict):
+            prefix = ".".join(path[: idx + 1])
+            raise ValueError(
+                f"配置覆盖冲突: {'.'.join(path)!r} 经过的前缀 {prefix!r} "
+                f"不是映射（当前 {type(child).__name__}）"
+            )
+        cur = child
     cur[path[-1]] = value
 
 

@@ -553,16 +553,29 @@ class TestDetectBehavior(unittest.TestCase):
                 _summary(_reference_detect(self.det, img)),
             )
 
-    def test_invalid_inputs_raise_like_reference(self):
+    def test_invalid_inputs_validate_at_entry(self):
+        # 入口显式校验：不支持的 dtype/形状抛 ValueError；空图返回 []。
         for img in [
             np.zeros((20, 20, 3), np.uint16),
+            np.zeros((20, 20, 3), np.float64),
             np.zeros((20, 20), np.uint8),
-            np.zeros((0, 0, 3), np.uint8),
+            np.zeros((20, 20, 1), np.uint8),
         ]:
             with self.assertRaises(cv2.error):
                 _reference_detect(self.det, img)
-            with self.assertRaises(cv2.error):
+            with self.assertRaises(ValueError):
                 self.det.detect(img)
+        for img in [
+            np.zeros((0, 0, 3), np.uint8),
+            np.zeros((0, 20, 3), np.uint8),
+        ]:
+            with self.assertRaises(cv2.error):
+                _reference_detect(self.det, img)
+            self.assertEqual(self.det.detect(img), [])
+        empty_f32 = np.zeros((20, 0, 4), np.float32)
+        self.assertEqual(self.det.detect(empty_f32), [])
+        with self.assertRaises(cv2.error):
+            _reference_detect(self.det, empty_f32)
 
 
 if __name__ == "__main__":

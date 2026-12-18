@@ -272,12 +272,13 @@ class OverlaySaverTest(unittest.TestCase):
             "overlay_00060.png", "source_00060.png",
         ])
 
-    def test_write_error_is_reported_and_worker_drains(self):
+    def test_write_error_is_reported_and_does_not_trip_later_frames(self):
+        # H3：单帧失败只报错/计数，不熔断后续帧；不再静默 continue。
         rng = np.random.default_rng(13)
         err = io.StringIO()
         with tempfile.TemporaryDirectory() as tmp, \
                 patch("pc.receive.live.cv2.imwrite",
-                      side_effect=[RuntimeError("disk full"), True, True]) as mocked, \
+                      side_effect=[RuntimeError("disk full"), True, True, True, True, True]) as mocked, \
                 contextlib.redirect_stderr(err):
             saver = _OverlaySaver(tmp)
             for frame in (0, 30, 60):
@@ -286,10 +287,29 @@ class OverlaySaverTest(unittest.TestCase):
             saver.close()
             elapsed = time.monotonic() - t0
         self.assertLess(elapsed, 2.0)
-        self.assertEqual(mocked.call_count, 1)  # 出错后不再写，但剩余任务被排空
+        # frame0 overlay 抛错（1 次），source 仍写（1 次）；frame30/60 各 2 次 → 共 6 次写尝试。
+        self.assertEqual(mocked.call_count, 6)
+        self.assertEqual((saver.saved, saver.failed), (2, 1))
+        self.assertIn("disk full", saver.error or "")
         text = err.getvalue()
         self.assertIn("保存 overlay 失败", text)
         self.assertIn("disk full", text)
+
+    def test_imwrite_false_is_counted_and_source_still_written(self):
+        rng = np.random.default_rng(14)
+        err = io.StringIO()
+        with tempfile.TemporaryDirectory() as tmp, \
+                patch("pc.receive.live.cv2.imwrite",
+                      side_effect=[False, True, True, True]) as mocked, \
+                contextlib.redirect_stderr(err):
+            saver = _OverlaySaver(tmp)
+            for frame in (0, 30):
+                saver.submit(frame, _overlay_result(rng), None)
+            saver.close()
+        # frame0: overlay imwrite 返回 False，source 仍写；frame30: 两张都成功。
+        self.assertEqual(mocked.call_count, 4)
+        self.assertEqual((saver.saved, saver.failed), (1, 1))
+        self.assertIn("imwrite 返回 False", err.getvalue())
 
 
 class _Pipe:
@@ -723,7 +743,7 @@ def _reference_pack_pointcloud2(PointCloud2, PointField, points, colors,
     msg.is_bigendian = False
     msg.point_step = 16
     msg.row_step = msg.point_step * n
-    msg.is_dense = True
+    msg.is_dense = bool(np.isfinite(pts).all())  # 与生产实现一致：按实际有限性
     if n:
         data = np.zeros(n, dtype=[("x", "<f4"), ("y", "<f4"), ("z", "<f4"),
                                   (first, "u1"), ("g", "u1"), (last, "u1"), ("pad", "u1")])

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import sys
 from pathlib import Path
 
 import cv2
@@ -84,17 +85,26 @@ def main(argv=None) -> int:
     args = ap.parse_args(argv)
     if args.max_pairs < 1 or any(not 1 <= q <= 100 for q in args.qualities):
         ap.error("--max-pairs 必须为正，quality 必须在 1..100")
-    cfg = load_config(args.config)
-    calib = CalibrationResult.load(args.calib)
     root = Path(args.replay_root)
-    rows = [evaluate(cfg, calib, PairReplay(root), q, args.max_pairs) for q in args.qualities]
-    payload = {"replay_root": str(root), "config": args.config, "rows": rows,
-               "note": "相对指标；没有真实距离真值，不能当绝对精度。"}
-    text = json.dumps(payload, ensure_ascii=False, indent=2)
+    if not root.is_dir():
+        print(f"[jpeg-ab] 回放目录不存在: {root}", file=sys.stderr)
+        return 2
+    if args.out is not None and not str(args.out).strip():
+        ap.error("--out 不能为空")
+    try:
+        cfg = load_config(args.config)
+        calib = CalibrationResult.load(args.calib)
+        rows = [evaluate(cfg, calib, PairReplay(root), q, args.max_pairs) for q in args.qualities]
+        payload = {"replay_root": str(root), "config": args.config, "rows": rows,
+                   "note": "相对指标；没有真实距离真值，不能当绝对精度。"}
+        text = json.dumps(payload, ensure_ascii=False, indent=2, allow_nan=False)
+        if args.out:
+            args.out.parent.mkdir(parents=True, exist_ok=True)
+            args.out.write_text(text + "\n", encoding="utf-8")
+    except (OSError, ValueError, KeyError, RuntimeError) as exc:
+        print(f"[jpeg-ab] 失败: {exc}", file=sys.stderr)
+        return 2
     print(text)
-    if args.out:
-        args.out.parent.mkdir(parents=True, exist_ok=True)
-        args.out.write_text(text + "\n", encoding="utf-8")
     return 0
 
 

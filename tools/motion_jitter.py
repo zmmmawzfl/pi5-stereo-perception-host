@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import sys
 from pathlib import Path
 from typing import Dict, List, Optional, Sequence, Tuple
@@ -36,7 +37,10 @@ def _parse_roi(text: Optional[str], shape: Tuple[int, int]) -> Optional[Tuple[in
         raise ValueError("--roi 需要 x1,y1,x2,y2")
     h, w = shape
     x1, y1, x2, y2 = vals
-    return max(0, x1), max(0, y1), min(w - 1, x2), min(h - 1, y2)
+    x1, y1, x2, y2 = max(0, x1), max(0, y1), min(w - 1, x2), min(h - 1, y2)
+    if x2 <= x1 or y2 <= y1:
+        raise ValueError(f"--roi 裁剪后为空/越界: 原 {text!r}，画面 {w}x{h}")
+    return x1, y1, x2, y2
 
 
 def _auto_roi(result) -> Tuple[int, int, int, int]:
@@ -79,11 +83,25 @@ def main(argv: Optional[list[str]] = None) -> int:
     ap.add_argument("--roi", default=None, help="固定 ROI: x1,y1,x2,y2")
     ap.add_argument("--baseline-json", default=None, help="静止基线结果，用于算运动带来的增量")
     args = ap.parse_args(argv)
-
-    cfg = load_config(args.config)
-    calib = CalibrationResult.load(args.calib)
-    pipeline = build_pipeline(cfg, calib)
-    replay = PairReplay(args.replay_root)
+    if args.max_frames < 1:
+        ap.error("--max-frames 必须 >= 1")
+    if not str(args.out).strip():
+        ap.error("--out 不能为空")
+    if args.roi is not None:
+        try:
+            vals = [int(v) for v in args.roi.split(",")]
+        except ValueError:
+            ap.error("--roi 需要 x1,y1,x2,y2（整数）")
+        if len(vals) != 4:
+            ap.error("--roi 需要 x1,y1,x2,y2")
+    try:
+        cfg = load_config(args.config)
+        calib = CalibrationResult.load(args.calib)
+        pipeline = build_pipeline(cfg, calib)
+        replay = PairReplay(args.replay_root)
+    except (OSError, ValueError, KeyError) as exc:
+        print(f"[jitter] 失败: {exc}", file=sys.stderr)
+        return 2
 
     depths: List[float] = []
     disps: List[float] = []
@@ -91,26 +109,35 @@ def main(argv: Optional[list[str]] = None) -> int:
     per_frame: List[Dict[str, object]] = []
     roi_fixed = None
 
-    for i, (rec, left, right) in enumerate(replay):
-        if i >= args.max_frames:
-            break
-        result = pipeline.process(left, right)
-        if roi_fixed is None:
-            roi_fixed = _parse_roi(args.roi, result.fused.disp.shape) or _auto_roi(result)
-            print(f"[jitter] ROI={roi_fixed}")
-        x1, y1, x2, y2 = roi_fixed
-        d_roi = result.fused.disp[y1 : y2 + 1, x1 : x2 + 1]
-        v_roi = result.fused.valid[y1 : y2 + 1, x1 : x2 + 1]
-        z_roi = result.depth[y1 : y2 + 1, x1 : x2 + 1]
-        if int(v_roi.sum()) < 20:
-            continue
-        d_med = float(np.median(d_roi[v_roi]))
-        z_med = float(np.median(z_roi[np.isfinite(z_roi)]))
-        depths.append(z_med)
-        disps.append(d_med)
-        skews.append(rec.ts_diff_ns / 1e6)
-        per_frame.append({"pair_id": rec.pair_id, "depth_m": z_med, "disp_px": d_med,
-                          "valid_ratio": float(v_roi.mean()), "skew_ms": rec.ts_diff_ns / 1e6})
+    try:
+        for i, (rec, left, right) in enumerate(replay):
+            if i >= args.max_frames:
+                break
+            result = pipeline.process(left, right)
+            if roi_fixed is None:
+                roi_fixed = _parse_roi(args.roi, result.fused.disp.shape) or _auto_roi(result)
+                print(f"[jitter] ROI={roi_fixed}")
+            x1, y1, x2, y2 = roi_fixed
+            d_roi = result.fused.disp[y1 : y2 + 1, x1 : x2 + 1]
+            v_roi = result.fused.valid[y1 : y2 + 1, x1 : x2 + 1]
+            z_roi = result.depth[y1 : y2 + 1, x1 : x2 + 1]
+            if int(v_roi.sum()) < 20:
+                continue
+            d_med = float(np.median(d_roi[v_roi]))
+            z_fin = z_roi[np.isfinite(z_roi)]
+            if z_fin.size == 0:
+                continue
+            z_med = float(np.median(z_fin))
+            if not (math.isfinite(z_med) and math.isfinite(d_med)):
+                continue
+            depths.append(z_med)
+            disps.append(d_med)
+            skews.append(rec.ts_diff_ns / 1e6)
+            per_frame.append({"pair_id": rec.pair_id, "depth_m": z_med, "disp_px": d_med,
+                              "valid_ratio": float(v_roi.mean()), "skew_ms": rec.ts_diff_ns / 1e6})
+    except (OSError, ValueError, RuntimeError) as exc:
+        print(f"[jitter] 失败: {exc}", file=sys.stderr)
+        return 2
 
     stats = _series_stats(depths, disps, skews)
     payload: Dict[str, object] = {
@@ -120,9 +147,17 @@ def main(argv: Optional[list[str]] = None) -> int:
         "per_frame": per_frame,
     }
 
-    if args.baseline_json and Path(args.baseline_json).exists():
-        base = json.loads(Path(args.baseline_json).read_text(encoding="utf-8"))
-        base_std = float(base.get("stats", {}).get("depth_std_mm") or 0.0)
+    if args.baseline_json:
+        try:
+            base = json.loads(Path(args.baseline_json).read_text(encoding="utf-8"))
+            if not isinstance(base, dict):
+                raise ValueError("基线 JSON 顶层必须是对象")
+            base_std = float(base.get("stats", {}).get("depth_std_mm") or 0.0)
+            if not math.isfinite(base_std) or base_std < 0:
+                raise ValueError(f"基线 depth_std_mm 非法: {base_std!r}")
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            print(f"[jitter] 读取 --baseline-json 失败: {exc}", file=sys.stderr)
+            return 2
         cur_std = float(stats.get("depth_std_mm") or 0.0)
         payload["baseline"] = {
             "path": args.baseline_json,
@@ -133,8 +168,12 @@ def main(argv: Optional[list[str]] = None) -> int:
         }
 
     out = Path(args.out)
-    out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    try:
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    except (OSError, ValueError, TypeError) as exc:
+        print(f"[jitter] 写输出失败: {exc}", file=sys.stderr)
+        return 2
 
     print(json.dumps(stats, ensure_ascii=False, indent=2))
     if "baseline" in payload:

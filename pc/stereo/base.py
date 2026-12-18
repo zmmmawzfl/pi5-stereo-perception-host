@@ -25,14 +25,25 @@ class DisparityResult:
     meta: Dict[str, object] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
+        if not isinstance(self.disp, np.ndarray):
+            raise TypeError("disp 必须是 numpy.ndarray")
+        # valid 统一成 bool 掩码（数值/列表/标量输入也能安全参与后续布尔运算）。
+        self.valid = np.asarray(self.valid, dtype=bool)
         if self.disp.shape != self.valid.shape:
             raise ValueError("disp 与 valid 形状不一致")
-        if self.right_disp is not None and self.right_valid is None:
-            raise ValueError("提供 right_disp 时必须同时提供 right_valid")
+        if (self.right_disp is None) != (self.right_valid is None):
+            raise ValueError("right_disp 与 right_valid 必须成对提供")
+        if self.right_disp is not None:
+            self.right_disp = np.asarray(self.right_disp, dtype=np.float32)
+            self.right_valid = np.asarray(self.right_valid, dtype=bool)
+            if self.right_disp.shape != self.disp.shape:
+                raise ValueError("right_disp 与 disp 形状不一致")
+            if self.right_valid.shape != self.disp.shape:
+                raise ValueError("right_valid 与 disp 形状不一致")
 
     @property
     def coverage(self) -> float:
-        return float(self.valid.mean()) if self.valid.size else 0.0
+        return float(np.count_nonzero(self.valid) / self.valid.size) if self.valid.size else 0.0
 
 
 class StereoMatcher(Protocol):

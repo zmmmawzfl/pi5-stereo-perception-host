@@ -60,18 +60,22 @@ def detect_corners(
 ) -> Optional[np.ndarray]:
     """检测棋盘格内角点，返回 (N,1,2) float32 或 None。
 
-    优先 findChessboardCornersSB（对噪声/畸变更稳），失败再退回经典算法。
+    use_sb=True 只用 findChessboardCornersSB（对噪声/畸变更稳），失败返回 None；
+    use_sb=False 只用经典 findChessboardCorners（含 0.5/0.35 降采样回退）。
 
-    注意：SB 与经典算法的角点顺序可能相差 180°（等价于棋盘转 180°，不影响
-    标定）；但同一份标定数据里不要混用两种算法的结果——某个视图检测不到时，
-    直接跳过比"用另一种顺序硬补"安全。
+    SB 与经典算法的角点顺序可能相差 180°（等价于棋盘转 180°，不影响标定）；
+    同一份标定数据里不要混用两种算法的结果——某个视图 SB 检测不到时直接跳过，
+    比"用另一种顺序硬补"安全。因此默认路径不再自动回退经典；需要经典检测器时
+    调用方显式传 use_sb=False（cli 的 --classic）。
     """
     gray = _to_gray(gray)
     if use_sb:
         flags = cv2.CALIB_CB_EXHAUSTIVE | cv2.CALIB_CB_ACCURACY
         found, corners = cv2.findChessboardCornersSB(gray, pattern, flags=flags)
-        if found:
-            return corners.astype(np.float32).reshape(-1, 1, 2)
+        need = int(pattern[0]) * int(pattern[1])
+        if not found or corners is None or len(corners) != need:
+            return None
+        return corners.astype(np.float32).reshape(-1, 1, 2)
 
     flags = (
         cv2.CALIB_CB_ADAPTIVE_THRESH
@@ -173,6 +177,7 @@ class CalibrationResult:
                 "saved_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
                 "baseline_m": self.baseline_m,
                 "focal_px": self.focal_px,
+                "per_view": self.per_view,
             }
         )
         np.savez_compressed(
@@ -357,18 +362,52 @@ def calibrate_stereo(
     fix_k3: bool = True,
     zero_tangent: bool = True,
     rotate_deg: int = 0,
+    use_sb: bool = True,
 ) -> CalibrationResult:
     """从左右目棋盘格图像完成单目 + 双目联合标定。
 
     角度覆盖不足、角点检出太少、重投影误差异常都会直接报错，绝不"静默
     返回一个能用的文件"。
+
+    默认 use_sb=True 全程使用 SB 检测器；某个视图检测失败就跳过，不会回退经典
+    算法而混入可能相差 180° 的角点序。use_sb=False 时全程使用经典检测器。
     """
+    if int(min_views) < 1:
+        raise CalibrationError(f"min_views 必须 >= 1，当前 {min_views!r}")
+    try:
+        cols, rows = int(pattern[0]), int(pattern[1])
+    except (TypeError, ValueError, IndexError) as exc:
+        raise CalibrationError(f"pattern 需为 (cols, rows)，当前 {pattern!r}") from exc
+    if cols < 2 or rows < 2:
+        raise CalibrationError(f"pattern 每边至少 2 个内角点，当前 {pattern!r}")
+    pattern = (cols, rows)
+    if not np.isfinite(float(square_m)) or float(square_m) <= 0.0:
+        raise CalibrationError(f"square_m 必须为正有限值，当前 {square_m!r}")
+    try:
+        rotate_deg = int(rotate_deg)
+    except (TypeError, ValueError) as exc:
+        raise CalibrationError(f"rotate_deg 需为 0/90/180/270，当前 {rotate_deg!r}") from exc
+    if rotate_deg not in (0, 90, 180, 270):
+        raise CalibrationError(f"rotate_deg 需为 0/90/180/270，当前 {rotate_deg!r}")
     if len(left_images) != len(right_images) or len(left_images) < min_views:
         raise CalibrationError(
             f"需要至少 {min_views} 对左右视图，收到 {len(left_images)}/{len(right_images)}"
         )
+    shape0 = None
+    for i, (limg, rimg) in enumerate(zip(left_images, right_images)):
+        if limg is None or rimg is None or getattr(limg, "size", 0) == 0 or getattr(rimg, "size", 0) == 0:
+            raise CalibrationError(f"第 {i} 对图像为空")
+        if limg.ndim not in (2, 3) or rimg.ndim not in (2, 3):
+            raise CalibrationError(f"第 {i} 对图像维度不支持: {limg.shape}/{rimg.shape}")
+        if limg.shape[:2] != rimg.shape[:2]:
+            raise CalibrationError(f"第 {i} 对左右图像尺寸不一致: {limg.shape[:2]} vs {rimg.shape[:2]}")
+        if shape0 is None:
+            shape0 = limg.shape[:2]
+        elif limg.shape[:2] != shape0:
+            raise CalibrationError(f"第 {i} 对图像尺寸 {limg.shape[:2]} 与首对 {shape0} 不一致")
 
     objp = _object_grid(pattern, square_m)
+    detector = "sb" if use_sb else "classic"
     objpoints: List[np.ndarray] = []
     img_l: List[np.ndarray] = []
     img_r: List[np.ndarray] = []
@@ -378,8 +417,8 @@ def calibrate_stereo(
         if rotate_deg:
             limg = rotate_image(limg, rotate_deg)
             rimg = rotate_image(rimg, rotate_deg)
-        cl = detect_corners(limg, pattern)
-        cr = detect_corners(rimg, pattern)
+        cl = detect_corners(limg, pattern, use_sb=use_sb)
+        cr = detect_corners(rimg, pattern, use_sb=use_sb)
         if cl is None or cr is None:
             skipped.append(i)
             continue
@@ -397,7 +436,10 @@ def calibrate_stereo(
             f"有效视图仅 {len(objpoints)} 对（跳过 {len(skipped)} 对），低于下限 {min_views}"
         )
     if skipped:
-        print(f"[calib] 警告：{len(skipped)} 对视图角点检测失败，已跳过 {skipped}")
+        print(
+            f"[calib] 警告：{len(skipped)} 对视图角点检测失败（检测器 {detector}，"
+            f"不回退另一检测器），已跳过 {skipped}"
+        )
 
     # 转过画面的话，标定与运行时都在"转正后"的坐标系里：宽高要对调
     if int(rotate_deg) % 180 == 90:
@@ -444,6 +486,7 @@ def calibrate_stereo(
         per_view.append(
             {
                 "view": view_ids[k],
+                "detector": detector,
                 "rms_left_px": _reprojection_rms(objpoints[k], img_l[k], K1, D1, rv, tv),
                 "epipolar_dy_px": float(resid[k]) if k < len(resid) else None,
             }
@@ -466,6 +509,7 @@ def calibrate_stereo(
         "skipped": skipped,
         "views_dropped": dropped_orig,
         "epipolar_dy_before": epi_before,
+        "corner_detector": detector,
         "distortion_model": {"fix_k3": bool(fix_k3), "zero_tangent": bool(zero_tangent)},
         "epipolar_dy": epi,
         "rotation_deg": int(rotate_deg) % 360,

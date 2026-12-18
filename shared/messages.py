@@ -32,6 +32,27 @@ class ProtocolError(ValueError):
     """线格式非法。"""
 
 
+def _header_int(header: Dict[str, Any], key: str, *, minimum: int | None = None) -> int:
+    """读取 header 整数字段：拒绝缺失、bool、float/字符串等宽松转换。"""
+    if key not in header:
+        raise ProtocolError(f"header 缺少字段 {key!r}")
+    value = header[key]
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ProtocolError(f"header.{key} 必须是整数，收到 {value!r}")
+    if minimum is not None and value < minimum:
+        raise ProtocolError(f"header.{key} 必须 >= {minimum}，收到 {value}")
+    return value
+
+
+def _header_str(header: Dict[str, Any], key: str) -> str:
+    if key not in header:
+        raise ProtocolError(f"header 缺少字段 {key!r}")
+    value = header[key]
+    if not isinstance(value, str):
+        raise ProtocolError(f"header.{key} 必须是字符串，收到 {value!r}")
+    return value
+
+
 @dataclass(frozen=True)
 class FramePacket:
     """单目一帧 + 其元数据。"""
@@ -48,12 +69,28 @@ class FramePacket:
     version: int = PROTOCOL_VERSION
 
     def __post_init__(self) -> None:
+        if isinstance(self.version, bool) or not isinstance(self.version, int) \
+                or self.version != PROTOCOL_VERSION:
+            raise ProtocolError(f"协议版本不支持: {self.version!r}")
+        if isinstance(self.pair_id, bool) or not isinstance(self.pair_id, int) \
+                or self.pair_id < 0:
+            raise ProtocolError(f"pair_id 必须是非负整数，收到 {self.pair_id!r}")
+        if isinstance(self.seq, bool) or not isinstance(self.seq, int):
+            raise ProtocolError(f"seq 必须是整数，收到 {self.seq!r}")
+        for name in ("sensor_ts_ns", "capture_wall_ns"):
+            value = getattr(self, name)
+            if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+                raise ProtocolError(f"{name} 必须是非负整数，收到 {value!r}")
         if self.side not in ("left", "right"):
             raise ProtocolError(f"side 必须是 left/right，收到 {self.side!r}")
         if self.encoding not in ENCODINGS:
             raise ProtocolError(f"未知编码 {self.encoding!r}")
-        if self.width <= 0 or self.height <= 0:
-            raise ProtocolError("width/height 必须为正")
+        for name in ("width", "height"):
+            value = getattr(self, name)
+            if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+                raise ProtocolError(f"{name} 必须是正整数，收到 {value!r}")
+        if not isinstance(self.payload, (bytes, bytearray)):
+            raise ProtocolError(f"payload 必须是 bytes，收到 {type(self.payload).__name__}")
         if not self.payload:
             raise ProtocolError("payload 为空")
 
@@ -77,21 +114,28 @@ class FramePacket:
 
     @classmethod
     def from_header(cls, header: Dict[str, Any], payload: bytes) -> "FramePacket":
-        if int(header.get("v", -1)) != PROTOCOL_VERSION:
-            raise ProtocolError(f"协议版本不支持: {header.get('v')!r}")
-        if int(header.get("bytes", -1)) != len(payload):
+        if not isinstance(header, dict):
+            raise ProtocolError(f"header 必须是 JSON 对象，收到 {type(header).__name__}")
+        if not isinstance(payload, (bytes, bytearray, memoryview)):
+            raise ProtocolError(f"payload 必须是 bytes，收到 {type(payload).__name__}")
+        payload = bytes(payload)
+        version = _header_int(header, "v")
+        if version != PROTOCOL_VERSION:
+            raise ProtocolError(f"协议版本不支持: {version!r}")
+        declared = _header_int(header, "bytes", minimum=0)
+        if declared != len(payload):
             raise ProtocolError(
-                f"payload 长度不符: header={header.get('bytes')} actual={len(payload)}"
+                f"payload 长度不符: header={declared} actual={len(payload)}"
             )
         return cls(
-            pair_id=int(header["pair_id"]),
-            seq=int(header["seq"]),
-            side=str(header["side"]),
-            sensor_ts_ns=int(header["sensor_ts_ns"]),
-            capture_wall_ns=int(header["capture_wall_ns"]),
-            width=int(header["w"]),
-            height=int(header["h"]),
-            encoding=str(header["enc"]),
+            pair_id=_header_int(header, "pair_id", minimum=0),
+            seq=_header_int(header, "seq"),
+            side=_header_str(header, "side"),
+            sensor_ts_ns=_header_int(header, "sensor_ts_ns", minimum=0),
+            capture_wall_ns=_header_int(header, "capture_wall_ns", minimum=0),
+            width=_header_int(header, "w", minimum=1),
+            height=_header_int(header, "h", minimum=1),
+            encoding=_header_str(header, "enc"),
             payload=payload,
         )
 
@@ -102,6 +146,9 @@ class FramePacket:
 
     @classmethod
     def decode(cls, blob: bytes) -> "FramePacket":
+        if not isinstance(blob, (bytes, bytearray, memoryview)):
+            raise ProtocolError(f"帧数据必须是 bytes，收到 {type(blob).__name__}")
+        blob = bytes(blob)
         if len(blob) < HEADER_PREFIX.size:
             raise ProtocolError("数据短于帧头")
         magic, hlen = HEADER_PREFIX.unpack_from(blob, 0)
@@ -113,7 +160,7 @@ class FramePacket:
             raise ProtocolError("header 长度越界")
         try:
             header = json.loads(blob[start:end].decode("utf-8"))
-        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        except (UnicodeDecodeError, ValueError) as exc:
             raise ProtocolError(f"header 解析失败: {exc}") from exc
         return cls.from_header(header, blob[end:])
 
@@ -123,12 +170,18 @@ class FramePacket:
 
     @classmethod
     def from_parts(cls, parts: Iterable[bytes]) -> "FramePacket":
-        parts = list(parts)
+        try:
+            parts = list(parts)
+        except TypeError as exc:
+            raise ProtocolError("消息段必须是可迭代的 bytes 列表") from exc
         if len(parts) != 2:
             raise ProtocolError(f"需要 2 段消息，收到 {len(parts)} 段")
+        if not isinstance(parts[0], (bytes, bytearray, memoryview)) \
+                or not isinstance(parts[1], (bytes, bytearray, memoryview)):
+            raise ProtocolError("消息段必须是 bytes")
         try:
-            header = json.loads(parts[0].decode("utf-8"))
-        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            header = json.loads(bytes(parts[0]).decode("utf-8"))
+        except (UnicodeDecodeError, ValueError) as exc:
             raise ProtocolError(f"header 解析失败: {exc}") from exc
         return cls.from_header(header, parts[1])
 
@@ -148,10 +201,22 @@ class StereoPair:
     right: FramePacket
 
     def __post_init__(self) -> None:
+        for name in ("pair_id", "seq"):
+            value = getattr(self, name)
+            if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+                raise ProtocolError(f"{name} 必须是非负整数，收到 {value!r}")
         if self.left.pair_id != self.pair_id or self.right.pair_id != self.pair_id:
             raise ProtocolError("pair_id 不一致")
         if self.left.side != "left" or self.right.side != "right":
             raise ProtocolError("左右帧顺序错误")
+        if self.left.seq != self.right.seq:
+            raise ProtocolError(
+                f"左右帧 seq 不一致: left={self.left.seq} right={self.right.seq}"
+            )
+        if self.seq != self.left.seq:
+            raise ProtocolError(
+                f"pair.seq 与帧 seq 不一致: pair={self.seq} frame={self.left.seq}"
+            )
 
     @property
     def ts_diff_ns(self) -> int:
@@ -193,11 +258,20 @@ class PairAssembler:
     - 乱序到达：只要 pair_id 相同即可配；
     - 重复到达：计数并丢弃，不覆盖已收集的一侧；
     - 单边丢失：超时后计入 orphan 并淘汰，绝不跨 pair 拼接。
+
+    跨 pair 顺序假设：pair_id 单调（同一发送端顺序递增）。已经发出更大 pair 后
+    才到达的旧 pair 帧计入 out_of_order 并丢弃，不做跨 pair 重排；因此乱序
+    保证只针对同一 pair 的左右帧，而不是任意 pair 之间的重排。
     """
 
     def __init__(self, stale_s: float = 1.0, max_open: int = 64) -> None:
         self.stale_s = float(stale_s)
-        self.max_open = int(max_open)
+        if isinstance(stale_s, bool) or not (self.stale_s >= 0.0) \
+                or self.stale_s == float("inf"):
+            raise ValueError(f"stale_s 必须是有限非负数，收到 {stale_s!r}")
+        if isinstance(max_open, bool) or not isinstance(max_open, int) or max_open < 1:
+            raise ValueError(f"max_open 必须是 >=1 的整数，收到 {max_open!r}")
+        self.max_open = max_open
         self._open: Dict[int, Dict[str, FramePacket]] = {}
         self._first_seen: Dict[int, float] = {}
         self._last_emitted = -1
@@ -209,7 +283,14 @@ class PairAssembler:
 
     def add(self, packet: FramePacket, now_ns: Optional[int] = None) -> List[StereoPair]:
         """送入一帧，返回本次凑齐的所有 StereoPair（通常 0 或 1 个）。"""
-        now = time.monotonic_ns() if now_ns is None else int(now_ns)
+        if not isinstance(packet, FramePacket):
+            raise TypeError(f"packet 必须是 FramePacket，收到 {type(packet).__name__}")
+        if now_ns is None:
+            now = time.monotonic_ns()
+        else:
+            if isinstance(now_ns, bool) or not isinstance(now_ns, int) or now_ns < 0:
+                raise ValueError(f"now_ns 必须是非负整数，收到 {now_ns!r}")
+            now = now_ns
         self.stats.received += 1
 
         if packet.pair_id < self._last_emitted:
@@ -232,11 +313,18 @@ class PairAssembler:
 
         out: List[StereoPair] = []
         if "left" in slot and "right" in slot:
+            left_pkt = slot["left"]
+            right_pkt = slot["right"]
+            if left_pkt.seq != right_pkt.seq:
+                raise ProtocolError(
+                    f"pair {packet.pair_id} 左右帧 seq 不一致: "
+                    f"left={left_pkt.seq} right={right_pkt.seq}"
+                )
             pair = StereoPair(
                 pair_id=packet.pair_id,
-                seq=packet.seq,
-                left=slot["left"],
-                right=slot["right"],
+                seq=left_pkt.seq,
+                left=left_pkt,
+                right=right_pkt,
             )
             del self._open[packet.pair_id]
             self._first_seen.pop(packet.pair_id, None)
@@ -250,7 +338,12 @@ class PairAssembler:
 
     def flush_stale(self, now_ns: Optional[int] = None, force: bool = False) -> List[int]:
         """淘汰超时或强制的未配对槽位，返回被淘汰的 pair_id 列表。"""
-        now = time.monotonic_ns() if now_ns is None else int(now_ns)
+        if now_ns is None:
+            now = time.monotonic_ns()
+        else:
+            if isinstance(now_ns, bool) or not isinstance(now_ns, int) or now_ns < 0:
+                raise ValueError(f"now_ns 必须是非负整数，收到 {now_ns!r}")
+            now = now_ns
         cutoff = self.stale_s * 1e9
         dead = [
             pid

@@ -51,12 +51,11 @@ class ResourceSnapshot:
 
 
 class ResourceMonitor:
-    """记录从 start 到 snapshot 的进程资源消耗。"""
+    """记录从 start 到 snapshot 的墙钟/CPU/RSS；peak_rss_mb 为进程生命周期峰值。"""
 
     def __init__(self) -> None:
         self._wall0 = time.perf_counter()
         self._cpu0 = time.process_time()
-        self._rss0 = _rss_mb()
 
     def snapshot(self) -> ResourceSnapshot:
         wall = max(time.perf_counter() - self._wall0, 1e-9)

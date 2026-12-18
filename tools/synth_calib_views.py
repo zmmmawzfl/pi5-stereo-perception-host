@@ -22,6 +22,7 @@ import argparse
 import json
 import math
 import os
+import re
 import sys
 from typing import Dict, List, Optional, Sequence, Tuple
 
@@ -188,16 +189,47 @@ def render_stereo_views(
 
 
 def save_views(out_dir: str, views: Dict[str, object]) -> str:
-    """按 <out>/left/left_000.png + <out>/right/right_000.png + truth.json 落盘。"""
+    """按 <out>/left/left_000.png + <out>/right/right_000.png + truth.json 落盘。
+
+    重跑同一目录时先清掉本工具上次生成的 left_*.png / right_*.png / truth.json，
+    避免上一次 views 更多时残留旧帧（check_calib 会按 glob 全部读入）；不碰目录里
+    其它文件。写入失败抛 OSError，truth.json 用临时文件 + 原子替换，避免半截文件。
+    """
+    root = os.path.abspath(out_dir)
+    if os.path.exists(root) and not os.path.isdir(root):
+        raise OSError(f"输出路径已存在且不是目录: {out_dir}")
     for side in ("left", "right"):
-        os.makedirs(os.path.join(out_dir, side), exist_ok=True)
-    for i, (l, r) in enumerate(zip(views["left"], views["right"])):
-        cv2.imwrite(os.path.join(out_dir, "left", f"left_{i:03d}.png"), l)
-        cv2.imwrite(os.path.join(out_dir, "right", f"right_{i:03d}.png"), r)
-    path = os.path.join(out_dir, "truth.json")
-    with open(path, "w", encoding="utf-8") as fh:
-        json.dump(views["truth"], fh, ensure_ascii=False, indent=2)
-    return path
+        os.makedirs(os.path.join(root, side), exist_ok=True)
+    for side in ("left", "right"):
+        side_dir = os.path.join(root, side)
+        for name in os.listdir(side_dir):
+            if name.startswith(f"{side}_") and name.endswith(".png"):
+                os.remove(os.path.join(side_dir, name))
+    truth_path = os.path.join(root, "truth.json")
+    if os.path.exists(truth_path):
+        os.remove(truth_path)
+    left = views["left"]
+    right = views["right"]
+    if len(left) != len(right):
+        raise ValueError(f"左右视图数量不一致: {len(left)} vs {len(right)}")
+    for i, (l, r) in enumerate(zip(left, right)):
+        lp = os.path.join(root, "left", f"left_{i:03d}.png")
+        rp = os.path.join(root, "right", f"right_{i:03d}.png")
+        if not cv2.imwrite(lp, l):
+            raise OSError(f"写入失败: {lp}")
+        if not cv2.imwrite(rp, r):
+            raise OSError(f"写入失败: {rp}")
+    tmp_path = f"{truth_path}.tmp.{os.getpid()}"
+    try:
+        with open(tmp_path, "w", encoding="utf-8") as fh:
+            json.dump(views["truth"], fh, ensure_ascii=False, indent=2)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp_path, truth_path)
+    finally:
+        if os.path.exists(tmp_path):
+            os.remove(tmp_path)
+    return truth_path
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
@@ -215,19 +247,40 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     ap.add_argument("--seed", type=int, default=11)
     args = ap.parse_args(argv)
 
-    cols, rows = (int(v) for v in args.pattern.lower().split("x"))
-    views = render_stereo_views(
-        n_views=args.views, image_size=(args.width, args.height),
-        focal_px=args.focal_px, baseline_m=args.baseline_mm / 1000.0,
-        square_m=args.square_mm / 1000.0, pattern=(cols, rows), seed=args.seed,
-    )
-    path = save_views(args.out, views)
+    if not str(args.out).strip():
+        ap.error("--out 不能为空")
+    m = re.fullmatch(r"(\d+)x(\d+)", args.pattern.strip().lower())
+    if not m:
+        ap.error(f"--pattern 需形如 9x6，收到 {args.pattern!r}")
+    cols, rows = int(m.group(1)), int(m.group(2))
+    if cols < 3 or rows < 3:
+        ap.error(f"--pattern 每边至少 3 个内角点，收到 {cols}x{rows}")
+    if args.views < 4:
+        ap.error("--views 必须 >= 4")
+    if args.width < 64 or args.height < 64:
+        ap.error("--width/--height 必须 >= 64")
+    for name in ("focal_px", "baseline_mm", "square_mm"):
+        value = getattr(args, name)
+        if not math.isfinite(value) or value <= 0.0:
+            ap.error(f"--{name.replace('_', '-')} 必须是有限正数，收到 {value!r}")
+    if args.seed < 0:
+        ap.error("--seed 必须 >= 0")
+    try:
+        views = render_stereo_views(
+            n_views=args.views, image_size=(args.width, args.height),
+            focal_px=args.focal_px, baseline_m=args.baseline_mm / 1000.0,
+            square_m=args.square_mm / 1000.0, pattern=(cols, rows), seed=args.seed,
+        )
+        path = save_views(args.out, views)
+    except (OSError, ValueError, RuntimeError) as exc:
+        print(f"生成失败: {exc}", file=sys.stderr)
+        return 2
     print(f"生成 {views['truth']['views']} 对图 -> {args.out}（真值写在 {path}）")
     print(f"  真值：f={args.focal_px:.1f} px  baseline={args.baseline_mm:.1f} mm  "
           f"{args.width}x{args.height}")
     print("下一步：")
     print(f"  python -m pc.calib.cli calibrate --left {args.out}/left --right {args.out}/right "
-          f"--pattern {args.pattern} --square-mm {args.square_mm:g} --min-views 12 "
+          f"--pattern {cols}x{rows} --square-mm {args.square_mm:g} --min-views 12 "
           f"--out {args.out}/calib.npz")
     return 0
 

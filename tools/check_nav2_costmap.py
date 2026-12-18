@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import math
 import sys
+import time
 from typing import Optional
 
 import numpy as np
@@ -26,10 +27,24 @@ def summarize_cloud(msg) -> dict:
     }
     if msg.point_step <= 0 or raw.size == 0:
         return out
+    for key in ("x", "y", "z"):
+        if key not in offsets:
+            raise ValueError(f"点云缺少字段 {key}: {sorted(offsets)}")
+        if offsets[key] + 4 > msg.point_step:
+            raise ValueError(
+                f"点云字段 {key} 偏移 {offsets[key]} 超出 point_step={msg.point_step}"
+            )
+    if raw.size % msg.point_step != 0:
+        raise ValueError(
+            f"点云数据长度 {raw.size} 不是 point_step={msg.point_step} 的整数倍"
+        )
     pts = raw.reshape(-1, msg.point_step)
-    x = pts[:, offsets["x"]:offsets["x"] + 4].copy().view(np.float32).ravel()
-    y = pts[:, offsets["y"]:offsets["y"] + 4].copy().view(np.float32).ravel()
-    z = pts[:, offsets["z"]:offsets["z"] + 4].copy().view(np.float32).ravel()
+    # PointCloud2 的 is_bigendian 描述的是数据源字节序；直接 view float32 只在本机
+    # 字节序一致时正确，跨端（常见为 little-endian 的 x86/ARM 采集）显式指定 dtype。
+    dt = np.dtype(">f4") if getattr(msg, "is_bigendian", False) else np.dtype("<f4")
+    x = pts[:, offsets["x"]:offsets["x"] + 4].copy().view(dt).astype(np.float32).ravel()
+    y = pts[:, offsets["y"]:offsets["y"] + 4].copy().view(dt).astype(np.float32).ravel()
+    z = pts[:, offsets["z"]:offsets["z"] + 4].copy().view(dt).astype(np.float32).ravel()
     finite = np.isfinite(x) & np.isfinite(y) & np.isfinite(z)
     out["points"] = int(finite.sum())
     if out["points"]:
@@ -43,6 +58,12 @@ def summarize_costmap(msg) -> dict:
     """统计 OccupancyGrid 占用计数与 occ>=50 格子的世界坐标范围。"""
     info = msg.info
     w, h, res = int(info.width), int(info.height), float(info.resolution)
+    if w <= 0 or h <= 0:
+        raise ValueError(f"代价地图尺寸非法: {w}x{h}")
+    if not math.isfinite(res) or res <= 0:
+        raise ValueError(f"代价地图分辨率非法: {res!r}")
+    if len(msg.data) != w * h:
+        raise ValueError(f"代价地图数据长度 {len(msg.data)} != {w}*{h}")
     arr = np.array(msg.data, dtype=np.int16).reshape(h, w)
     out = {
         "frame": msg.header.frame_id,
@@ -119,7 +140,12 @@ def parse_args(argv: Optional[list[str]] = None) -> argparse.Namespace:
     ap.add_argument("--duration", type=float, default=8.0, help="采样秒数")
     ap.add_argument("--expect-occupied", action="store_true",
                     help="没有点云或没有 occ>=50 格时返回 5")
-    return ap.parse_args(argv)
+    args = ap.parse_args(argv)
+    if not math.isfinite(args.duration) or args.duration <= 0:
+        ap.error(f"--duration 必须是有限正数，收到 {args.duration!r}")
+    if not args.cloud_topic or not args.costmap_topic:
+        ap.error("--cloud-topic/--costmap-topic 不能为空")
+    return args
 
 
 def main(argv: Optional[list[str]] = None) -> int:
@@ -135,7 +161,7 @@ def main(argv: Optional[list[str]] = None) -> int:
         return 2
 
     rclpy.init()
-    node = Node("nav2_costmap_check")
+    node = None
     cloud_msg = None
     grid_msg = None
 
@@ -147,17 +173,35 @@ def main(argv: Optional[list[str]] = None) -> int:
         nonlocal grid_msg
         grid_msg = msg
 
-    node.create_subscription(PointCloud2, args.cloud_topic, on_cloud,
-                             qos_profile_sensor_data)
-    node.create_subscription(OccupancyGrid, args.costmap_topic, on_grid, 1)
-    deadline = node.get_clock().now().nanoseconds + int(args.duration * 1e9)
-    while rclpy.ok() and node.get_clock().now().nanoseconds < deadline:
-        rclpy.spin_once(node, timeout_sec=0.2)
-    node.destroy_node()
-    rclpy.shutdown()
+    try:
+        node = Node("nav2_costmap_check")
+        node.create_subscription(PointCloud2, args.cloud_topic, on_cloud,
+                                 qos_profile_sensor_data)
+        node.create_subscription(OccupancyGrid, args.costmap_topic, on_grid, 1)
+        # 用单调时钟计采样时长：ROS 时钟可能是仿真时间（/clock 暂停/跳变时
+        # 用节点时钟做 deadline 会挂住或提前结束）。
+        deadline = time.monotonic() + args.duration
+        while rclpy.ok():
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            rclpy.spin_once(node, timeout_sec=min(0.2, remaining))
+    except KeyboardInterrupt:
+        pass
+    finally:
+        if node is not None:
+            node.destroy_node()
+        try:
+            rclpy.try_shutdown()
+        except Exception:
+            pass
 
-    cloud = summarize_cloud(cloud_msg) if cloud_msg is not None else None
-    grid = summarize_costmap(grid_msg) if grid_msg is not None else None
+    try:
+        cloud = summarize_cloud(cloud_msg) if cloud_msg is not None else None
+        grid = summarize_costmap(grid_msg) if grid_msg is not None else None
+    except (KeyError, ValueError, TypeError) as exc:
+        print(f"消息解析失败: {exc}", file=sys.stderr)
+        return 2
     print(format_report(cloud, grid))
     if args.expect_occupied:
         if cloud is None or cloud["points"] == 0:

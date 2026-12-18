@@ -564,7 +564,7 @@ def main(argv=None):
     args=p.parse_args(argv)
     try:
         return run(args)
-    except (ValueError, KeyError, FileNotFoundError) as exc:
+    except (ValueError, KeyError, OSError, RuntimeError) as exc:
         p.error(str(exc))
 
 

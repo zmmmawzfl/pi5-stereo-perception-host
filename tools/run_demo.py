@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import platform
 import sys
 import time
@@ -90,16 +91,35 @@ def main(argv: Optional[list[str]] = None) -> int:
     ap.add_argument("--frames", type=int, default=8)
     ap.add_argument("--config", default=None)
     ap.add_argument("--calib", default=None, help="标定文件；缺省在 out/calib 下生成")
+    ap.add_argument("--generate-calib", action="store_true",
+                    help="允许 --calib 指向不存在的路径并生成合成标定（默认显式 --calib 必须已存在）")
     ap.add_argument("--compression", action="store_true", help="运行压缩伪影量化（较慢）")
     ap.add_argument("--compression-frames", type=int, default=16)
     ap.add_argument("--no-report", action="store_true")
     args = ap.parse_args(argv)
+    if args.frames < 1:
+        ap.error("--frames 必须 >= 1")
+    if args.compression and args.compression_frames < 1:
+        ap.error("--compression-frames 必须 >= 1")
+    if not str(args.out).strip():
+        ap.error("--out 不能为空")
 
     cfg = load_config(args.config)
     width, height = cfg.camera.width, cfg.camera.height
+    camera_fps = float(cfg.camera.fps)
+    if not math.isfinite(camera_fps) or camera_fps <= 0.0:
+        ap.error(f"camera.fps 必须是有限正数，收到 {cfg.camera.fps!r}")
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
-    calib_path = Path(args.calib) if args.calib else out / "calib" / "stereo_calib.npz"
+    if args.calib:
+        calib_path = Path(args.calib)
+        if not calib_path.exists() and not args.generate_calib:
+            ap.error(
+                f"--calib 文件不存在: {calib_path}；"
+                "若想自动生成合成标定，请省略 --calib（写到 out/calib）或显式加 --generate-calib"
+            )
+    else:
+        calib_path = out / "calib" / "stereo_calib.npz"
     calib = build_calibration(calib_path, width, height, 0.083)
 
     scene = make_scene(width, height, calib.baseline_m)
@@ -166,7 +186,20 @@ def main(argv: Optional[list[str]] = None) -> int:
     agg_u = summarize_rows(rows_u, use_constraint=False)
     bands = rpt.distance_band_table(rows_c, edges=[0.0, 0.8, 1.2, 2.0])
 
-    sync = simulate_sync(n_frames=300, kp=cfg.sync.kp)
+    # 同步基线跟随配置：帧率决定标称周期，P 环窗口/kp/目标偏移取 cfg.sync，
+    # 初始从 ~0.8% 的周期失配与 6 ms 相位差开始（沿用原 demo 场景）。
+    master_us = 1e6 / camera_fps
+    slave_us = master_us * (33600.0 / 33333.0)
+    sync = simulate_sync(
+        n_frames=300,
+        kp=cfg.sync.kp,
+        master_period_us=master_us,
+        slave_period_us=slave_us,
+        target_offset_ns=cfg.sync.target_offset_ns,
+        min_frame_us=cfg.sync.min_frame_us,
+        max_frame_us=cfg.sync.max_frame_us,
+        max_step_us=cfg.sync.max_step_us,
+    )
     sync_stats = {
         "before": sync.stats["before"],
         "after": sync.stats["after"],

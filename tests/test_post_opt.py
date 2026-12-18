@@ -584,9 +584,11 @@ class TestTemporalPostOpt(unittest.TestCase):
                 flt.update(np.ones((4, 5), "f4"), np.ones((4, 5), bool), pair_id=1)
                 flt.update(np.ones((2, 5), "f4"), np.ones((2, 5), bool), pair_id=2)
                 outcomes.append(None)
-            except Exception as exc:  # shape change is unsupported; type must match
+            except Exception as exc:  # shape change is unsupported
                 outcomes.append(type(exc))
-        self.assertEqual(outcomes[0], outcomes[1])
+        # 旧参考实现按路径抛 IndexError/ValueError；新实现统一为清晰 ValueError。
+        self.assertEqual(outcomes[1], ValueError)
+        self.assertIn(outcomes[0], (IndexError, ValueError))
 
 
 if __name__ == "__main__":

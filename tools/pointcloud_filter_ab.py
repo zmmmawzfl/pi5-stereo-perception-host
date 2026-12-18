@@ -137,7 +137,16 @@ def main(argv: list[str] | None = None) -> int:
         ap.error("--max-points 需 >=1")
     if args.chunk_size < 1:
         ap.error("--chunk-size 需 >=1")
-    return run(args)
+    if not str(args.out_dir).strip():
+        ap.error("--out-dir 不能为空")
+    if not Path(args.input).is_file():
+        print(f"[filter-ab] 输入文件不存在: {args.input}", file=sys.stderr)
+        return 2
+    try:
+        return run(args)
+    except (OSError, ValueError, RuntimeError, KeyError) as exc:
+        print(f"[filter-ab] 失败: {exc}", file=sys.stderr)
+        return 2
 
 
 if __name__ == "__main__":

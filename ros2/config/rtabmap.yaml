@@ -17,13 +17,14 @@ rtabmap:
     Mem/RehearsalSimilarity: "0.45"
     Mem/ReduceGraph: "true"
 
-    # 视觉里程计/回环：先保守，实机再调
+    # 视觉里程计/回环：先保守，实机再调。
+    # Reg/Strategy: 0=Vis, 1=Icp, 2=Vis+Icp；RGB-D 先走视觉配准（1=ICP 曾与注释不符）。
     RGBD/NeighborLinkRefining: "true"
     RGBD/ProximityBySpace: "true"
-    Reg/Strategy: "1"
-    Vis/FeatureType: "8"          # ORB
+    Reg/Strategy: "0"
+    Vis/FeatureType: "8"          # 8=GFTT/ORB（纯 ORB 为 2；不同 RTAB-Map 版本枚举见 Parameters.h）
     Kp/MaxFeatures: "400"
-    Kp/DetectorStrategy: "8"
+    Kp/DetectorStrategy: "8"      # 8=GFTT/ORB；若改 Vis/FeatureType=2(ORB) 这里也改 2
 
     # 占据栅格：导航消费，不做高保真网格
     Grid/FromDepth: "true"

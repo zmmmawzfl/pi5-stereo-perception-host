@@ -140,7 +140,8 @@ def _cloud_view(result: Any, calib: Any, w: int, h: int, *,
                 max_depth_m=6.0,
                 voxel_size_m=float(voxel_size_m),
             )
-        except Exception:
+        except Exception as exc:
+            print(f"[preview] 点云视图计算失败: {exc!r}", file=sys.stderr, flush=True)
             return canvas
     pts = np.asarray(pts, np.float32)
     colors = np.asarray(colors, np.uint8)
@@ -272,6 +273,9 @@ def composite(result: Any, calib: Any, scale: float = 1.0, *,
     场景轮廓，点云也不会被挤在 1/3 宽的面板里。
     """
     fixed = validate_depth_range(depth_range_m)
+    scale = float(scale)
+    if not math.isfinite(scale) or scale <= 0:
+        raise ValueError("scale 必须为正数")
     left = np.asarray(result.rectified_left)
     if left.ndim == 2:
         left = cv2.cvtColor(left, cv2.COLOR_GRAY2BGR)
@@ -519,10 +523,11 @@ class PreviewServer:
                 self._stats.update(stats)
             self._cond.notify_all()
 
-    def close(self) -> None:
+    def close(self, timeout_s: float = 2.0) -> None:
         with self._cond:
             httpd, self._httpd = self._httpd, None
-            if httpd is None:
+            thread = self._thread
+            if httpd is None and thread is None:
                 return
             streams = tuple(self._streams)
             self._cond.notify_all()  # 包括从未收到首帧、或正等下一帧的 /stream
@@ -531,8 +536,16 @@ class PreviewServer:
                 conn.shutdown(socket.SHUT_RDWR)  # 慢客户端可能正堵在 sendall，而非 wait_for
             except OSError:
                 pass  # 已断开
-        httpd.shutdown()
-        httpd.server_close()
+        if httpd is not None:
+            httpd.shutdown()
+            httpd.server_close()
+        if thread is not None and thread.is_alive() and thread is not threading.current_thread():
+            thread.join(timeout=timeout_s)
+        if thread is not None and thread.is_alive():
+            print(f"[preview] HTTP 线程未在 {timeout_s:.1f}s 内退出", file=sys.stderr, flush=True)
+            self._thread = thread
+        else:
+            self._thread = None
 
 
 class PreviewWorker:
@@ -554,8 +567,12 @@ class PreviewWorker:
     def dropped(self) -> int:
         return self._dropped
 
+    @property
+    def error(self) -> Optional[BaseException]:
+        return self._error
+
     def start(self) -> "PreviewWorker":
-        if self._thread is None:
+        if self._thread is None and not self._closed:
             self._thread = threading.Thread(target=self._run, name="preview-worker", daemon=True)
             self._thread.start()
         return self
@@ -584,24 +601,31 @@ class PreviewWorker:
             except queue.Full:
                 self._dropped += 1
 
-    def close(self) -> None:
-        if self._closed:
-            return
+    def close(self, timeout_s: float = 2.0) -> bool:
+        """停止预览线程：丢弃未开始的旧帧（计入 dropped）、放 sentinel、join。
+
+        幂等；join 超时的线程引用会保留，再次调用 close() 会继续等待。
+        """
         self._closed = True
+        while True:
+            try:
+                self._queue.get_nowait()
+                self._dropped += 1
+            except queue.Empty:
+                break
         try:
             self._queue.put_nowait(None)
         except queue.Full:
-            try:
-                self._queue.get_nowait()
-            except queue.Empty:
-                pass
-            try:
-                self._queue.put_nowait(None)
-            except queue.Full:
-                pass
-        if self._thread is not None:
-            self._thread.join(timeout=2.0)
+            pass
+        thread = self._thread
+        if thread is not None and thread.is_alive() and thread is not threading.current_thread():
+            thread.join(timeout=timeout_s)
+        if thread is not None and not thread.is_alive():
             self._thread = None
+        alive = thread is not None and thread.is_alive()
+        if alive:
+            print(f"[preview] 预览线程未在 {timeout_s:.1f}s 内退出", file=sys.stderr, flush=True)
+        return not alive
 
     def _run(self) -> None:
         while True:
@@ -624,6 +648,6 @@ class PreviewWorker:
                 )
                 stats["preview_ms"] = round((time.perf_counter() - t0) * 1000.0, 2)
                 self._server.update(view, stats)
-            except BaseException as exc:  # 预览坏了不能把整条 live 停掉
+            except BaseException as exc:  # 预览坏了不能把整条 live 停掉，但记录错误继续下一帧
                 self._error = exc
-                print(f"[preview] 合成失败: {exc}", file=sys.stderr, flush=True)
+                print(f"[preview] 合成失败: {exc!r}", file=sys.stderr, flush=True)

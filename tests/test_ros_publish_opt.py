@@ -300,7 +300,8 @@ def _legacy_pack_pointcloud2(PointCloud2, PointField, points, colors, frame_id, 
     msg.is_bigendian = False
     msg.point_step = 16
     msg.row_step = msg.point_step * n
-    msg.is_dense = True
+    # 与生产实现一致：is_dense 按实际有限性（NaN/Inf 的云为 False）。
+    msg.is_dense = bool(np.isfinite(pts).all())
     if n:
         raw = np.empty((n, 16), dtype=np.uint8)
         words = raw.view(np.uint32).reshape(n, 4)

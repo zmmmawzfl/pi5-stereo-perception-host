@@ -37,6 +37,18 @@ class TestSubpixelRound2(unittest.TestCase):
         if (isinstance(valid, np.ndarray) and valid.dtype.kind != "b"
                 and valid.shape == np.shape(disp)):
             ref_valid = valid.astype(bool)
+        elif not isinstance(valid, np.ndarray) or valid.dtype.kind == "b":
+            # New semantics: Python/0-d scalar masks follow bool truthiness (all-true /
+            # all-false) and broadcastable masks broadcast to the natural output
+            # shape. The frozen reference's out[~valid] row trick only handles these
+            # when given a 0-d bool array or an already-broadcast bool mask.
+            norm = np.asarray(valid, dtype=bool)
+            if norm.ndim == 0:
+                ref_valid = norm
+            else:
+                out_shape = np.broadcast_shapes(
+                    np.shape(disp), np.shape(left)[:2], np.shape(right)[:2])
+                ref_valid = np.broadcast_to(norm, out_shape)
         with np.errstate(all="ignore"):
             expected = ref_refine_disparity_subpixel(left, right, disp, ref_valid,
                                                      **kwargs)
@@ -94,11 +106,11 @@ class TestSubpixelRound2(unittest.TestCase):
         left = rng.integers(0, 256, (h, w), np.uint8)
         drow = rng.uniform(-2, 20, (1, w)).astype("f4")
         self.check(left, right, drow, np.array(True))
-        # A row-shaped mask is not broadcast by the original final masking; both
-        # implementations must fail the same way (rather than silently accepting).
-        for fn in (ref_refine_disparity_subpixel, refine_disparity_subpixel):
-            with self.assertRaises(IndexError):
-                fn(left[:1], right, drow, np.ones((1, w), bool))
+        # Row-shaped bool masks now broadcast to the output shape instead of raising
+        # the old IndexError; compare against the reference given a broadcast mask.
+        row_mask = np.ones((1, w), bool)
+        self.check(left, right, drow, row_mask)
+        self.check(left[:1], right, drow, row_mask)
 
     def test_finite_int_fast_path_and_special_float_fallback(self):
         rng = np.random.default_rng(2202)
@@ -165,8 +177,9 @@ class TestSubpixelRound2(unittest.TestCase):
             valid = base_mask.astype(np.float32)
             valid[0, 1] = special
             self.check(left, right, disp, valid)
-        # Scalar and broadcast masks are not eligible for the same-shape fast path.
-        for mask in (np.array(True), np.array(False), True, False):
+        # Scalar masks: Python True/False now behave as all-true/all-false instead of
+        # the old ~True == -2 row-index corruption; 0-d arrays match that semantics.
+        for mask in (np.array(True), np.array(False), True, False, 2, 0):
             self.check(left, right, disp, mask)
         self.check(left, right, disp[0], base_mask)
         # Empty shapes: cv2.absdiff would return None, so the fallback must stay.
@@ -505,28 +518,43 @@ class TestTemporalRound2(unittest.TestCase):
             res0 = flt0.update(np.array(x, "f4"), np.array(True), pair_id=i)
         self.assertEqual(res0.filled_px, 0)
         self.assertEqual(flt0._hold.shape, ())
-        # Shape changes fall back to the original broadcast semantics; compare
-        # outcome (result or exception type) against the reference.
+        # Shape changes are rejected with an explicit ValueError (never IndexError
+        # or silent broadcast), leave state untouched, and remain possible after an
+        # explicit reset() or a pair_id gap that clears history.
         for shapes in (((4, 5), (2, 5), (4, 5)), ((3, 4), (2, 3)),
                        ((2, 2), (4, 2), (4, 2))):
-            for cls in (_RefTemporalDisparityFilter, TemporalDisparityFilter):
-                flt = cls(alpha=0.5, warmup_frames=1, hold_frames=1)
-                out = []
-                for i, (hh, ww) in enumerate(shapes):
-                    d = np.full((hh, ww), float(i + 2), "f4")
-                    v = np.ones((hh, ww), bool)
-                    v.ravel()[::3] = False
-                    try:
-                        res = flt.update(d, v, pair_id=i)
-                        out.append((res.disp.tobytes(), res.valid.tobytes(),
-                                    res.to_dict(), flt._hold.tobytes()))
-                    except Exception as exc:
-                        out.append((type(exc).__name__, str(exc)))
-                        break
-                if cls is _RefTemporalDisparityFilter:
-                    expected = out
-                else:
-                    self.assertEqual(out, expected, msg=f"shapes={shapes}")
+            with self.subTest(shapes=shapes):
+                h0, w0 = shapes[0]
+                h1, w1 = shapes[1]
+                d0 = np.full((h0, w0), 2.0, "f4")
+                v0 = np.ones((h0, w0), bool)
+                d1 = np.full((h1, w1), 3.0, "f4")
+                v1 = np.ones((h1, w1), bool)
+                flt = TemporalDisparityFilter(alpha=0.5, warmup_frames=2, hold_frames=1)
+                flt.update(d0, v0, pair_id=0)
+                prev_before = flt._prev_disp.copy()
+                hold_before = flt._hold.copy()
+                frames_before = flt._frames
+                with self.assertRaisesRegex(ValueError, "形状变化"):
+                    flt.update(d1, v1, pair_id=1)
+                self.assertEqual(flt._frames, frames_before)
+                self.assertEqual(flt._last_pair_id, 0)
+                self.assertTrue(np.array_equal(flt._prev_disp, prev_before))
+                self.assertTrue(np.array_equal(flt._hold, hold_before))
+                # reset() clears history so a different resolution is accepted.
+                flt.reset()
+                res = flt.update(d1, v1, pair_id=2)
+                self.assertFalse(res.warm)
+                self.assertEqual(res.frames, 1)
+                self.assertEqual(flt._hold.shape, (h1, w1))
+                # A pair_id gap also resets history and permits a new shape.
+                flt2 = TemporalDisparityFilter(alpha=0.5, warmup_frames=2, hold_frames=1,
+                                               max_gap=1)
+                flt2.update(d0, v0, pair_id=10)
+                res2 = flt2.update(d1, v1, pair_id=20)
+                self.assertTrue(res2.reset)
+                self.assertEqual(res2.frames, 1)
+                self.assertEqual(flt2._hold.shape, (h1, w1))
 
 
 if __name__ == "__main__":

@@ -95,11 +95,23 @@ def refine_disparity_subpixel(
         and right_gray.dtype.kind in "uib"
         and right_gray.dtype.itemsize <= 2
     )
-    all_valid = isinstance(valid, np.ndarray) and bool(valid.all())
+    # valid 允许 bool 数组、Python 标量、数值数组或可广播掩码；掩码按自然输出形状
+    # 归一化并在结尾用 where 屏蔽。标量不会扩宽 d（否则一行右图的 remap 会被
+    # 意外广播成整图）；数组掩码仍按原 np.where 语义与 disp 广播。
+    valid = np.asarray(valid, dtype=bool)
+    out_shape = np.broadcast_shapes(disp.shape, left_gray.shape[:2], right_gray.shape[:2])
+    try:
+        valid_out = np.broadcast_to(valid, out_shape)
+    except ValueError as exc:
+        raise ValueError(
+            f"valid 形状 {valid.shape} 无法广播到输出形状 {out_shape}"
+        ) from exc
+    all_valid = bool(valid_out.all())
     if (
         disp.dtype == np.float32
         and all_valid
-        and (valid.ndim == 0 or valid.shape == disp.shape)
+        and valid.shape == disp.shape
+        and valid.shape == out_shape
     ):
         # valid 全真时 np.where 只是拷贝；d 后续不会被写入，可直接复用输入视图。
         d = disp
@@ -175,9 +187,6 @@ def refine_disparity_subpixel(
         out = offset
     else:
         out = d + offset
-    if isinstance(valid, np.ndarray) and (valid.ndim == 0 or valid.shape == out.shape):
-        if not all_valid:
-            out = np.where(valid, out, 0.0)
-    else:
-        out[~valid] = 0.0
+    if not all_valid:
+        out = np.where(valid_out, out, 0.0)
     return out.astype(np.float32, copy=False)

@@ -10,12 +10,13 @@ from __future__ import annotations
 import argparse
 import collections
 import json
+import math
 import queue
 import sys
 import threading
 import time
 from pathlib import Path
-from typing import Optional
+from typing import Optional, Tuple
 
 import cv2
 import numpy as np
@@ -35,6 +36,24 @@ from shared.stats import summarize
 # 低照度只做告警，不改帧率/曝光。8/255 约为室内正常画面的 1/10，
 # 0.35 lux 白墙实测约 2.7，会稳定落在告警区。
 LOW_LIGHT_MEAN = 8.0
+# 保存点云帧等待 CloudWorker 结果的上限（Pi 上 5mm/stride1 约 35–80 ms，留足负载余量）。
+CLOUD_SAVE_TIMEOUT_S = 2.0
+
+
+def _cloud_schedule(frames: int, cloud_every: int, save_cloud_every: int) -> Tuple[bool, bool]:
+    """返回 (submit_cloud, save_cloud)，统一按 1-based 帧号对齐。
+
+    frames 是当前帧之前的 0-based 计数（即当前帧 1-based 帧号 = frames + 1）：
+    - 预览云：frames % cloud_every == 0（第 1, 1+N, ... 帧），保持原节奏；
+    - 保存云：帧号为 save_cloud_every 的倍数（第 N, 2N, ... 帧）；
+    - 保存帧若不在预览云节奏上，额外提交同一 pair_id，保证 get() 命中的就是本帧云，
+      不再等待超时后同步重算。
+    """
+    cloud_every = max(1, int(cloud_every))
+    save_cloud_every = int(save_cloud_every)
+    save_cloud = bool(save_cloud_every > 0 and (frames + 1) % save_cloud_every == 0)
+    submit_cloud = (frames % cloud_every == 0) or save_cloud
+    return submit_cloud, save_cloud
 
 
 class _OverlaySaver:
@@ -42,40 +61,102 @@ class _OverlaySaver:
 
     draw_objects + source_map + 两次 PNG 编码在 Pi 上约 25 ms，留在结果消费
     线程里会每 30 帧抖一次 age；这里用深度 2 的队列异步写，队列满时阻塞提交
-    方以保持落盘顺序、不丢文件。关闭时排空队列。
+    方以保持落盘顺序、不丢文件。关闭时排空队列；单帧失败只报错并计数，不熔断
+    后续帧，也不拖垮 live。
     """
 
     def __init__(self, out: Path, queue_depth: int = 2) -> None:
         self._out = Path(out)
         self._queue: queue.Queue = queue.Queue(maxsize=max(1, int(queue_depth)))
+        self._closed = False
+        self._saved = 0
+        self._failed = 0
+        self._error: Optional[str] = None
         self._thread = threading.Thread(
             target=self._run, name="overlay-saver", daemon=True)
-        self._error: Optional[BaseException] = None
         self._thread.start()
 
-    def submit(self, frame: int, result, calib) -> None:
-        self._queue.put((frame, result, calib))
+    @property
+    def saved(self) -> int:
+        return self._saved
 
-    def close(self) -> None:
-        self._queue.put(None)
-        self._thread.join()
+    @property
+    def failed(self) -> int:
+        return self._failed
+
+    @property
+    def error(self) -> Optional[str]:
+        return self._error
+
+    def submit(self, frame: int, result, calib) -> bool:
+        """入队；队列满时短超时等待（保持落盘顺序）；已关闭返回 False。"""
+        if self._closed:
+            return False
+        while not self._closed:
+            try:
+                self._queue.put((frame, result, calib), timeout=0.05)
+                return True
+            except queue.Full:
+                continue
+        return False
+
+    def close(self, timeout_s: float = 2.0) -> bool:
+        """请求排空并等待线程退出；返回线程是否已退出（超时返回 False）。"""
+        self._closed = True
+        while self._thread.is_alive():
+            try:
+                self._queue.put(None, timeout=0.05)
+                break
+            except queue.Full:
+                continue
+        self._thread.join(timeout=timeout_s)
+        if self._thread.is_alive():
+            print(f"[live] overlay 保存线程未在 {timeout_s:.1f}s 内退出",
+                  file=sys.stderr, flush=True)
+            return False
+        return True
+
+    def _write(self, path: Path, image) -> bool:
+        try:
+            ok = cv2.imwrite(str(path), image)
+        except BaseException as exc:  # 保存失败只报错，不熔断后续帧
+            self._failed += 1
+            self._error = f"{path.name}: {exc}"
+            print(f"[live] 保存 overlay 失败: {path.name}: {exc}",
+                  file=sys.stderr, flush=True)
+            return False
+        if ok is False:
+            self._failed += 1
+            self._error = f"{path.name}: imwrite 返回 False"
+            print(f"[live] 保存 overlay 失败: {path.name}: imwrite 返回 False",
+                  file=sys.stderr, flush=True)
+            return False
+        return True
 
     def _run(self) -> None:
         while True:
             job = self._queue.get()
             if job is None:
                 return
-            if self._error is not None:
-                continue  # 已失败：继续排空，避免 submit/close 卡死
             frame, result, calib = job
+            ok_o = False
+            ok_s = False
             try:
-                cv2.imwrite(str(self._out / f"overlay_{frame:05d}.png"),
-                            draw_objects(result.rectified_left, result.objects, calib))
-                cv2.imwrite(str(self._out / f"source_{frame:05d}.png"),
-                            source_map(result.fused))
-            except BaseException as exc:  # 保存失败只报错，不拖垮 live
-                self._error = exc
+                overlay = draw_objects(result.rectified_left, result.objects, calib)
+                ok_o = self._write(self._out / f"overlay_{frame:05d}.png", overlay)
+            except BaseException as exc:
+                self._failed += 1
+                self._error = str(exc)
                 print(f"[live] 保存 overlay 失败: {exc}", file=sys.stderr, flush=True)
+            try:
+                source = source_map(result.fused)
+                ok_s = self._write(self._out / f"source_{frame:05d}.png", source)
+            except BaseException as exc:
+                self._failed += 1
+                self._error = str(exc)
+                print(f"[live] 保存 overlay 失败: {exc}", file=sys.stderr, flush=True)
+            if ok_o and ok_s:
+                self._saved += 1
 
 
 def _pump(feed, pool, handle, limit: int, on_first=None) -> None:
@@ -152,6 +233,35 @@ def _pump(feed, pool, handle, limit: int, on_first=None) -> None:
         raise error[0]
 
 
+def _validate_live_args(ap: argparse.ArgumentParser, args: argparse.Namespace) -> None:
+    """校验 live CLI 数值边界，避免 0/负/NaN 进入运行路径导致挂起或静默降级。"""
+    if args.max_pairs is not None and args.max_pairs < 0:
+        ap.error("--max-pairs 必须 >= 0（0 表示不限）")
+    if args.idle_timeout is not None and (
+            not math.isfinite(args.idle_timeout) or args.idle_timeout <= 0):
+        ap.error("--idle-timeout 必须为正数")
+    if args.save_every < 0:
+        ap.error("--save-every 必须 >= 0（0 关闭）")
+    if args.save_cloud_every < 0:
+        ap.error("--save-cloud-every 必须 >= 0（0 关闭）")
+    if args.cloud_every < 1:
+        ap.error("--cloud-every 必须 >= 1")
+    if args.preview_every < 1:
+        ap.error("--preview-every 必须 >= 1")
+    if args.preview_port is not None and not (0 <= args.preview_port <= 65535):
+        ap.error("--preview-port 必须在 0..65535")
+    if not math.isfinite(args.preview_scale) or args.preview_scale <= 0:
+        ap.error("--preview-scale 必须为正数")
+    if not (1 <= args.preview_quality <= 100):
+        ap.error("--preview-quality 必须在 1..100")
+    if args.prefetch < 0:
+        ap.error("--prefetch 必须 >= 0")
+    if args.workers < 0:
+        ap.error("--workers 必须 >= 0（0=按帧率自动）")
+    if args.opencv_threads < 0:
+        ap.error("--opencv-threads 必须 >= 0（0=自动）")
+
+
 def main(argv: Optional[list[str]] = None) -> int:
     ap = argparse.ArgumentParser(description="PC 端在线/回放实时双目 3D 感知")
     ap.add_argument("--endpoint", default="tcp://10.42.0.1:5555")
@@ -191,6 +301,11 @@ def main(argv: Optional[list[str]] = None) -> int:
         depth_range = validate_depth_range(args.preview_depth_range)
     except ValueError as exc:
         ap.error(f"--preview-depth-range: {exc}")
+    _validate_live_args(ap, args)
+    cloud_every = int(args.cloud_every)
+    save_cloud_every = int(args.save_cloud_every)
+    save_every = int(args.save_every)
+    preview_every = int(args.preview_every)
 
     cfg = load_config(args.config)
     calib = CalibrationResult.load(args.calib)
@@ -205,8 +320,32 @@ def main(argv: Optional[list[str]] = None) -> int:
         if pipeline.temporal is not None:
             pipeline.temporal.max_gap = max(pipeline.temporal.max_gap, workers)
 
+    preview_port = args.preview_port
+    if preview_port is None:
+        preview_port = 0 if args.replay_root else 8080
+    preview = None
+    if preview_port:
+        try:
+            preview = PreviewServer(
+                host=args.preview_host, port=preview_port,
+                quality=args.preview_quality,
+            ).start()
+        except OSError as exc:
+            # 失败策略与 ROS 节点一致：预览端口绑定失败即明确报错退出，不静默降级。
+            print(f"[preview] 启动失败（{args.preview_host}:{preview_port}）: {exc}",
+                  file=sys.stderr, flush=True)
+            return 2
+        print("[preview] 浏览器打开 {}（Ctrl-C 结束）".format(preview.url), flush=True)
+
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
+    # 清理上一次运行遗留的同类产物，避免新旧运行混在同一目录造成误读。
+    for pattern in ("overlay_*.png", "source_*.png", "cloud_*.ply"):
+        for stale in out.glob(pattern):
+            try:
+                stale.unlink()
+            except OSError:
+                pass
     objects_path = out / "objects.jsonl"
     objects_path.write_text("", encoding="utf-8")
     objects_fh = objects_path.open("a", encoding="utf-8")
@@ -218,19 +357,9 @@ def main(argv: Optional[list[str]] = None) -> int:
         idle_timeout_s=args.idle_timeout,
         prefetch=args.prefetch,
     )
-    preview_port = args.preview_port
-    if preview_port is None:
-        preview_port = 0 if args.replay_root else 8080
-    preview = None
-    if preview_port:
-        preview = PreviewServer(
-            host=args.preview_host, port=preview_port,
-            quality=args.preview_quality,
-        ).start()
-        print("[preview] 浏览器打开 {}（Ctrl-C 结束）".format(preview.url), flush=True)
     preview_worker = PreviewWorker(preview).start() if preview is not None else None
 
-    want_cloud = bool((preview_port and args.preview_cloud) or args.save_cloud_every)
+    want_cloud = bool((preview_port and args.preview_cloud) or save_cloud_every)
     cloud_worker = None
     if want_cloud:
         cloud_worker = CloudWorker(
@@ -253,8 +382,12 @@ def main(argv: Optional[list[str]] = None) -> int:
     monitor = ResourceMonitor()
     t_start: Optional[float] = None
 
+    cloud_save_failed = 0
+    cloud_error_reported = False
+    preview_error_reported = False
+
     def handle(outcome) -> None:
-        nonlocal frames, low_light_frames
+        nonlocal frames, low_light_frames, cloud_save_failed, cloud_error_reported, preview_error_reported
         result = outcome.result
         item = outcome.pair
         result.meta["pair_id"] = item.pair_id
@@ -266,26 +399,45 @@ def main(argv: Optional[list[str]] = None) -> int:
             low_light_frames += 1
         if getattr(item, "recv_ns", 0):
             result.meta["age_ms"] = (time.time_ns() - int(item.recv_ns)) / 1e6
+        # 云帧统一按 1-based 帧号对齐：预览按 cloud_every（帧 1, 1+N, ...），
+        # 保存帧（save_cloud_every 的倍数）额外提交并等待同一个 pair_id，
+        # 不再出现“保存帧不在 cloud_every 节奏上 → 等待超时 → 同步重算”。
+        if cloud_worker is not None and cloud_worker.error is not None and not cloud_error_reported:
+            cloud_error_reported = True
+            print(f"[live] 云线程错误: {cloud_worker.error}", file=sys.stderr, flush=True)
+        submit_cloud, save_cloud = _cloud_schedule(frames, cloud_every, save_cloud_every)
         cloud_submitted = False
-        if cloud_worker is not None and frames % max(args.cloud_every, 1) == 0:
-            cloud_worker.submit(item.pair_id, result)
-            cloud_submitted = True
+        if cloud_worker is not None and submit_cloud:
+            cloud_submitted = bool(cloud_worker.submit(item.pair_id, result))
         cloud_points = None
-        if args.save_cloud_every and (frames + 1) % args.save_cloud_every == 0:
-            cloud = (
-                cloud_worker.get(item.pair_id, timeout_s=2.0)
-                if cloud_worker is not None and cloud_submitted else None
-            )
+        if save_cloud:
+            cloud = None
+            reason: Optional[str] = None
+            if cloud_worker is None:
+                reason = "云线程未启用"
+            elif not cloud_submitted:
+                reason = "云帧未提交（云线程不可用）"
+            else:
+                try:
+                    cloud = cloud_worker.get(item.pair_id, timeout_s=CLOUD_SAVE_TIMEOUT_S)
+                    if cloud is None:
+                        reason = f"等待超时（{CLOUD_SAVE_TIMEOUT_S:.1f}s）"
+                except BaseException as exc:
+                    cloud = None
+                    reason = f"云线程错误: {exc}"
             if cloud is None:
-                cloud = cloud_from_result(
-                    result, calib,
-                    stride=cfg.pointcloud.stride,
-                    max_depth_m=cfg.pointcloud.max_depth_m,
-                    voxel_size_m=cfg.pointcloud.voxel_size_m,
-                )
-            pts, cols = cloud
-            write_ply(out / f"cloud_{frames + 1:05d}.ply", pts, cols)
-            cloud_points = len(pts)
+                cloud_save_failed += 1
+                print(f"[live] 保存点云失败: pair={item.pair_id} {reason}",
+                      file=sys.stderr, flush=True)
+            else:
+                try:
+                    pts, cols = cloud
+                    write_ply(out / f"cloud_{frames + 1:05d}.ply", pts, cols)
+                    cloud_points = len(pts)
+                except BaseException as exc:
+                    cloud_save_failed += 1
+                    print(f"[live] 保存点云失败: pair={item.pair_id} {exc}",
+                          file=sys.stderr, flush=True)
 
         record = {
             "pair_id": item.pair_id,
@@ -312,7 +464,12 @@ def main(argv: Optional[list[str]] = None) -> int:
         now = time.time()
         frame_times.append(now)
         recent.append(now)
-        if preview_worker is not None and (frames % max(args.preview_every, 1) == 0):
+        if (preview_worker is not None
+                and getattr(preview_worker, "error", None) is not None
+                and not preview_error_reported):
+            preview_error_reported = True
+            print(f"[live] 预览线程错误: {preview_worker.error}", file=sys.stderr, flush=True)
+        if preview_worker is not None and frames % preview_every == 0:
             now = recent[-1]
             span = now - recent[0] if len(recent) > 1 else 0.0
             fps_now = (len(recent) - 1) / span if span > 1e-6 else 0.0
@@ -342,7 +499,7 @@ def main(argv: Optional[list[str]] = None) -> int:
                     "low_light": low_light,
                 },
             )
-        if overlay_saver is not None and frames % args.save_every == 0:
+        if overlay_saver is not None and frames % save_every == 0:
             overlay_saver.submit(frames, result, calib)
         if frames % 30 == 0:
             print(
@@ -356,11 +513,14 @@ def main(argv: Optional[list[str]] = None) -> int:
         if t_start is None:
             t_start = time.time()
 
+    t_end: Optional[float] = None
     try:
         _pump(feed, pool, handle, max(2, workers), on_first=mark_first)
     except KeyboardInterrupt:
         print("\n[live] 中断", flush=True)
     finally:
+        t_end = time.time()
+        feed.close()
         pool.close()
         if cloud_worker is not None:
             cloud_worker.close()
@@ -374,7 +534,10 @@ def main(argv: Optional[list[str]] = None) -> int:
         if feed.stats is not None:
             print(json.dumps({"pairing": feed.stats.as_dict()}, ensure_ascii=False))
 
-    elapsed = max(time.time() - (t_start or time.time()), 1e-6)
+    # elapsed 只统计处理阶段（不含 finally 关停/join 等待），避免 fps_wall 被收尾稀释。
+    end_wall = t_end if t_end is not None else time.time()
+    start_wall = t_start if t_start is not None else end_wall
+    elapsed = max(end_wall - start_wall, 1e-6)
     active_span = max(frame_times[-1] - frame_times[0], 1e-6) if len(frame_times) > 1 else 0.0
     steady_fps = (frames - 1) / active_span if active_span > 0 else 0.0
     summary = {
@@ -394,14 +557,24 @@ def main(argv: Optional[list[str]] = None) -> int:
             "stride": cfg.pointcloud.stride,
             "max_depth_m": cfg.pointcloud.max_depth_m,
         },
-        "prefetch": {"queue": args.prefetch, "dropped": feed.prefetch_dropped},
+        "prefetch": {"queue": feed.prefetch, "dropped": feed.prefetch_dropped},
         "cloud": {
             "workers": 1 if cloud_worker is not None else 0,
             "dropped": cloud_worker.dropped if cloud_worker is not None else 0,
+            "save_failed": cloud_save_failed,
+            "error": str(cloud_worker.error) if cloud_worker is not None and cloud_worker.error is not None else None,
         },
+        "overlay": (
+            {"saved": overlay_saver.saved, "failed": overlay_saver.failed,
+             "error": overlay_saver.error}
+            if overlay_saver is not None else {"workers": 0}
+        ),
         "preview": {
             "worker": 1 if preview_worker is not None else 0,
             "dropped": preview_worker.dropped if preview_worker is not None else 0,
+            "error": (str(getattr(preview_worker, "error", None))
+                      if preview_worker is not None and getattr(preview_worker, "error", None) is not None
+                      else None),
         },
         "resources": monitor.snapshot().as_dict(),
     }

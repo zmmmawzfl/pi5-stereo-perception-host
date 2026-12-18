@@ -52,6 +52,27 @@ def _ros_byte_array(data: np.ndarray) -> array:
     return payload
 
 
+def _coerce_cloud_inputs(points, colors):
+    """校验并规范化 (N,3) 点/颜色；空输入允许 []/空数组，形状不符明确报错。"""
+    pts_in = np.asarray(points)
+    if pts_in.size == 0:
+        pts = np.empty((0, 3), np.float32)
+    else:
+        if pts_in.ndim != 2 or pts_in.shape[1] != 3:
+            raise ValueError(f"点云形状必须为 (N, 3)，实际 {pts_in.shape}")
+        pts = np.ascontiguousarray(pts_in, dtype=np.float32)
+    cols_in = np.asarray(colors)
+    if cols_in.size == 0:
+        cols = np.empty((0, 3), np.uint8)
+    else:
+        if cols_in.ndim != 2 or cols_in.shape[1] != 3:
+            raise ValueError(f"颜色形状必须为 (N, 3)，实际 {cols_in.shape}")
+        cols = np.ascontiguousarray(cols_in, dtype=np.uint8)
+    if len(pts) != len(cols):
+        raise ValueError(f"点数与颜色数不一致: {len(pts)} vs {len(cols)}")
+    return pts, cols
+
+
 def _pack_pointcloud2(PointCloud2, PointField, points: np.ndarray, colors: np.ndarray,
                       frame_id: str, stamp, cloud_colors: str = "separate") -> object:
     """把 (N,3) float32 点 + (N,3) BGR uint8 打包成 PointCloud2。
@@ -59,9 +80,9 @@ def _pack_pointcloud2(PointCloud2, PointField, points: np.ndarray, colors: np.nd
     16 字节记录 x/y/z + 4 字节颜色/填充：直接按 (N,16) 字节缓冲写入，x/y/z
     用 uint32 视图整块复制、颜色拼成一个 uint32，少 6 遍结构化字段的跨步
     赋值；小端主机上与旧 <f4 布局逐字节一致（测试覆盖大端输入/NaN payload）。
+    is_dense 按实际有限性计算（含 NaN/Inf 时为 False）。
     """
-    pts = np.ascontiguousarray(points, dtype=np.float32).reshape(-1, 3)
-    cols = np.ascontiguousarray(colors, dtype=np.uint8).reshape(-1, 3)
+    pts, cols = _coerce_cloud_inputs(points, colors)
     n = len(pts)
     msg = PointCloud2()
     msg.header.stamp = stamp
@@ -88,7 +109,7 @@ def _pack_pointcloud2(PointCloud2, PointField, points: np.ndarray, colors: np.nd
     msg.is_bigendian = False
     msg.point_step = 16
     msg.row_step = msg.point_step * n
-    msg.is_dense = True
+    msg.is_dense = bool(np.isfinite(pts).all())
     if n:
         # 直接在自己的 array('B') 缓冲上按记录写字节：省掉 numpy 临时缓冲 +
         # frombytes 的整块拷贝。xyz 显式按小端 <f4 写（小端主机上 astype 零拷贝，
@@ -129,11 +150,19 @@ def _pack_object_cloud2(PointCloud2, PointField, points: np.ndarray, colors: np.
                         object_ids: np.ndarray, frame_id: str, stamp,
                         cloud_colors: str = "separate") -> object:
     """把多个框的局部点云拼成一条 PointCloud2，额外带 uint16 object_id。"""
-    pts = np.asarray(points, dtype=np.float32).reshape(-1, 3)
-    cols = np.asarray(colors, dtype=np.uint8).reshape(-1, 3)
-    ids = np.asarray(object_ids, dtype=np.uint16).reshape(-1)
+    pts, cols = _coerce_cloud_inputs(points, colors)
     n = len(pts)
-    if len(cols) != n or len(ids) != n:
+    ids_in = np.asarray(object_ids)
+    if ids_in.size == 0:
+        ids = np.empty(0, np.uint16)
+    else:
+        if not np.issubdtype(ids_in.dtype, np.integer):
+            raise ValueError(f"object_ids 必须为整数类型，实际 {ids_in.dtype}")
+        ids = ids_in.reshape(-1)
+        if len(ids) and (int(ids.min()) < 0 or int(ids.max()) > 65535):
+            raise ValueError("object_ids 越界（需 0..65535）")
+        ids = ids.astype(np.uint16, copy=False)
+    if len(ids) != n:
         raise ValueError(f"点数/颜色/object_id 不一致: {n}/{len(cols)}/{len(ids)}")
     msg = PointCloud2()
     msg.header.stamp = stamp
@@ -173,7 +202,7 @@ def _pack_object_cloud2(PointCloud2, PointField, points: np.ndarray, colors: np.
     msg.is_bigendian = False
     msg.point_step = 20
     msg.row_step = msg.point_step * n
-    msg.is_dense = True
+    msg.is_dense = bool(np.isfinite(pts).all())
     if n:
         data = np.zeros(n, dtype=dtype)
         data["x"], data["y"], data["z"] = pts[:, 0], pts[:, 1], pts[:, 2]
@@ -190,19 +219,24 @@ def _pack_object_cloud2(PointCloud2, PointField, points: np.ndarray, colors: np.
 
 
 def _pack_image(Image, img: np.ndarray, encoding: str, frame_id: str, stamp) -> object:
+    img = np.asarray(img)
     msg = Image()
     msg.header.stamp = stamp
     msg.header.frame_id = frame_id
     if encoding == "bgr8":
+        if img.ndim != 3 or img.shape[2] != 3:
+            raise ValueError(f"bgr8 需要 (H, W, 3) 图像，收到 {img.shape}")
         msg.height, msg.width = img.shape[:2]
         msg.encoding = "bgr8"
         msg.step = int(img.shape[1] * 3)
         msg.data = _ros_byte_array(np.ascontiguousarray(img, dtype=np.uint8))
     elif encoding == "16UC1":
+        if img.ndim != 2:
+            raise ValueError(f"16UC1 需要二维图像，收到 {img.shape}")
         msg.height, msg.width = img.shape[:2]
         msg.encoding = "16UC1"
         msg.step = int(img.shape[1] * 2)
-        if (img.dtype == np.float32 and img.ndim == 2 and img.size
+        if (img.dtype == np.float32 and img.size
                 and img.flags["C_CONTIGUOUS"]):
             # 常见路径（depth 为本机 float32 连续数组）：直接写进自己的
             # array('B') 的 uint16 视图，省掉 u16 临时数组与一次整块拷贝；
@@ -222,10 +256,12 @@ def _pack_image(Image, img: np.ndarray, encoding: str, frame_id: str, stamp) -> 
     elif encoding == "mono8":
         if img.ndim != 2:
             raise ValueError(f"mono8 需要二维图像，收到 {img.shape}")
+        if img.dtype != np.uint8:
+            raise ValueError(f"mono8 需要 uint8 图像，收到 {img.dtype}")
         msg.height, msg.width = img.shape[:2]
         msg.encoding = "mono8"
         msg.step = int(img.shape[1])
-        msg.data = _ros_byte_array(np.ascontiguousarray(img, dtype=np.uint8))
+        msg.data = _ros_byte_array(np.ascontiguousarray(img))
     else:  # pragma: no cover
         raise ValueError(f"不支持的图像编码 {encoding}")
     msg.is_bigendian = 0
@@ -248,44 +284,85 @@ def _pack_camera_info(CameraInfo, calib: CalibrationResult, frame_id: str, stamp
 
 
 class _LatestForRos:
-    """仅保留一个未发布结果；等待时间与新输入到达无关，慢 ROS 不反压预览。"""
+    """ROS 发布节拍器：仅保留一个未发布结果，按 period 取最新；慢发布不反压预览。
+
+    - offer 只在 pending 为空时通知发布线程；发布线程按 next_at 节拍取走最新帧，
+      新帧覆盖旧 pending（丢旧，不补发）；
+    - EOF（finish(discard=False)）时 pending 立即到期：既不为低频发布（period 很大）
+      白等一个周期，也不静默丢掉最后一帧；take 取走最后一帧后返回 None
+      （finish 不读取时钟，避免与测试/虚拟时钟耦合）；
+    - finish(discard=True) 用于中断/关闭，直接丢弃 pending。
+    """
 
     def __init__(self, period: float) -> None:
-        self.period = period
+        self.period = max(1e-6, float(period))
         self.ready = threading.Condition()
-        self.pending = None
-        self.finished = False
-        self.next_at = -math.inf
+        self._pending: Optional[tuple] = None
+        self._finished = False
+        self._next_at = -math.inf
 
     def offer(self, item, result) -> None:
         with self.ready:
-            if not self.finished:
-                if self.pending is None:  # 已有结果时只替换，不打扰消费者等到下一时隙
-                    self.ready.notify()
-                self.pending = (item, result)
+            if self._finished:
+                return
+            if self._pending is None:
+                self.ready.notify()
+            self._pending = (item, result)
 
-    def finish(self, *, discard: bool = False) -> None:
+    def finish(self, discard: bool = False) -> None:
         with self.ready:
-            self.finished = True
+            self._finished = True
             if discard:
-                self.pending = None
-            self.ready.notify()
+                self._pending = None
+            self.ready.notify_all()
 
     def take(self):
+        """等待并返回下一个待发布 (item, result)；EOF 且已无 pending 时返回 None。"""
         with self.ready:
             while True:
-                now = time.monotonic()
-                delay = self.next_at - now
-                if self.pending is not None and delay <= 0:
-                    entry, self.pending = self.pending, None
-                    # 从本次调度的起点计时，不把发布工作耗时加到周期，也不追发欠账。
-                    self.next_at = now + self.period
+                if self._finished:
+                    if self._pending is None:
+                        return None
+                    # EOF：pending 立即到期；既不丢最后一帧，也不为低频发布白等一个周期。
+                    entry, self._pending = self._pending, None
                     return entry
-                # EOF 可等最后一个时隙；超低设定频率不能让有限回放迟迟不退。
-                if self.finished and (self.pending is None or delay > 1.0):
-                    self.pending = None
-                    return None
-                self.ready.wait(min(delay, threading.TIMEOUT_MAX) if self.pending is not None else None)
+                now = time.monotonic()
+                delay = self._next_at - now
+                if self._pending is not None and delay <= 0:
+                    entry, self._pending = self._pending, None
+                    self._next_at = now + self.period
+                    return entry
+                if self._pending is not None and delay > 0:
+                    self.ready.wait(min(delay, threading.TIMEOUT_MAX))
+                else:
+                    self.ready.wait(None)
+
+
+def _validate_pipeline_config(cfg, voxel, stride) -> Optional[str]:
+    """校验点云/体素/对象点云参数；返回错误信息或 None（避免 0/负/NaN 进入运行路径）。"""
+    try:
+        voxel_f = float(voxel)
+        stride_i = int(stride)
+    except (TypeError, ValueError):
+        return f"无效的点云参数: voxel={voxel!r} stride={stride!r}"
+    if not math.isfinite(voxel_f) or voxel_f < 0:
+        return f"voxel_size_m 必须为有限非负数: {voxel!r}"
+    if stride_i < 1:
+        return f"stride 必须 >= 1: {stride!r}"
+    pc = cfg.pointcloud
+    try:
+        max_depth = float(pc.max_depth_m)
+        obj_stride = int(pc.object_cloud_stride)
+        margin = float(pc.obstacle_box_margin_px)
+    except (TypeError, ValueError, AttributeError):
+        return "点云配置字段非法（max_depth_m/object_cloud_stride/obstacle_box_margin_px）"
+    if not math.isfinite(max_depth) or max_depth <= 0:
+        return f"max_depth_m 必须为有限正数: {pc.max_depth_m!r}"
+    if obj_stride < 1:
+        return f"object_cloud_stride 必须 >= 1: {pc.object_cloud_stride!r}"
+    if not math.isfinite(margin) or margin < 0:
+        return f"obstacle_box_margin_px 必须为有限非负数: {pc.obstacle_box_margin_px!r}"
+    return None
 
 
 def run(args: argparse.Namespace) -> int:
@@ -317,6 +394,11 @@ def run(args: argparse.Namespace) -> int:
         print("ROS 发布频率必须是有限正数", file=sys.stderr)
         return 2
     period = 1.0 / rate_hz
+
+    problem = _validate_pipeline_config(cfg, voxel, stride)
+    if problem is not None:
+        print(f"配置错误: {problem}", file=sys.stderr)
+        return 2
 
     preview = None
     if getattr(args, "preview_port", 0):
@@ -358,7 +440,7 @@ def run(args: argparse.Namespace) -> int:
 
     stop = threading.Event()
     ros_progress = (0, None)  # 最近完成的 (发布次数, 来源 pair_id)，一次替换整份快照
-    latest = _LatestForRos(period) if preview is not None else None
+    latest = _LatestForRos(period)
     rendering = threading.Lock()
     feed = PairFeed(
         endpoint=args.endpoint,
@@ -480,46 +562,42 @@ def run(args: argparse.Namespace) -> int:
             for processed, item in enumerate(feed, 1):
                 if stop.is_set() or not rclpy.ok():
                     break
-                t0 = time.perf_counter()
                 result = pipeline.process(item.left, item.right, pair_id=item.pair_id)
-                if latest is not None:
-                    with rendering:
-                        if stop.is_set() or not rclpy.ok():
-                            break
-                        latest.offer(item, result)
-                        panel = web_preview.composite(result, calib, depth_range_m=args.preview_depth_range)
-                        now = time.monotonic()
-                        published, ros_pair_id = ros_progress
-                        recent.append((now, published))
-                        span = now - recent[0][0]
-                        preview.update(panel, {
-                            "pair_id": item.pair_id, "processed_pairs": processed,
-                            "ros_pairs": published, "ros_pair_id": ros_pair_id,
-                            "fps": (len(recent) - 1) / span if span > 0 else 0.0,
-                            "ros_fps": (published - recent[0][1]) / span if span > 0 else 0.0,
-                            "coverage_pct": float(result.fused.coverage) * 100.0,
-                            "total_ms": float(result.timings_ms["total"]), "objects": len(result.objects),
-                        })
-                    continue  # 不让 ROS 节拍限制下一次接收或预览
-                if not publish_if_running(item, result):
-                    break
-                dt = time.perf_counter() - t0
-                if dt < period and stop.wait(period - dt):
-                    break
+                if preview is None:
+                    if stop.is_set() or not rclpy.ok():
+                        break
+                    latest.offer(item, result)
+                    continue
+                with rendering:
+                    if stop.is_set() or not rclpy.ok():
+                        break
+                    latest.offer(item, result)
+                    panel = web_preview.composite(result, calib, depth_range_m=args.preview_depth_range)
+                    now = time.monotonic()
+                    published, ros_pair_id = ros_progress
+                    recent.append((now, published))
+                    span = now - recent[0][0]
+                    preview.update(panel, {
+                        "pair_id": item.pair_id, "processed_pairs": processed,
+                        "ros_pairs": published, "ros_pair_id": ros_pair_id,
+                        "fps": (len(recent) - 1) / span if span > 0 else 0.0,
+                        "ros_fps": (published - recent[0][1]) / span if span > 0 else 0.0,
+                        "coverage_pct": float(result.fused.coverage) * 100.0,
+                        "total_ms": float(result.timings_ms["total"]), "objects": len(result.objects),
+                    })
         except Exception as exc:
             worker_failed.set()
             stop.set()
             print(f"receive loop 停止: {exc}", file=sys.stderr)
         finally:
-            if latest is None:
-                stop.set()
-            else:
-                latest.finish(discard=stop.is_set())  # 正常 EOF 由 ROS 消费者排完最后一项再退出
+            latest.finish(discard=stop.is_set())  # 正常 EOF 由发布线程取走最后一帧再退出
 
-    workers = []
-    if latest is not None:
-        workers.append(threading.Thread(target=ros_loop, name="stereo-ros-publish", daemon=True))
-    workers.append(threading.Thread(target=loop, name="stereo-receive", daemon=True))
+    # 无论是否启用预览都走同一套“最新帧队列 + 独立发布线程”：
+    # publish_rate_hz 只是发布上限，慢发布/慢消费者不反压接收与预览。
+    workers = [
+        threading.Thread(target=ros_loop, name="stereo-ros-publish", daemon=True),
+        threading.Thread(target=loop, name="stereo-receive", daemon=True),
+    ]
     try:
         if preview is not None:
             try:
@@ -540,8 +618,8 @@ def run(args: argparse.Namespace) -> int:
             raise
     finally:
         stop.set()
-        if latest is not None:
-            latest.finish(discard=True)
+        latest.finish(discard=True)
+        feed.close()  # 停止源/预取，让阻塞在 recv/poll 或队列上的接收线程尽快退出
         try:
             for worker in workers:
                 if worker.ident is not None:  # 绑定端口失败时线程尚未启动
@@ -587,6 +665,14 @@ def main(argv: Optional[list[str]] = None) -> int:
         ap.error("--preview-quality 必须在 1–100 之间")
     if args.publish_hz is not None and not (math.isfinite(args.publish_hz) and args.publish_hz > 0):
         ap.error("--publish-hz 必须是有限正数")
+    if args.max_pairs is not None and args.max_pairs < 0:
+        ap.error("--max-pairs 必须 >= 0（0 表示不限）")
+    if not (math.isfinite(args.idle_timeout) and args.idle_timeout > 0):
+        ap.error("--idle-timeout 必须是有限正数")
+    if args.voxel_size is not None and not (math.isfinite(args.voxel_size) and args.voxel_size >= 0):
+        ap.error("--voxel-size 必须是有限非负数（0=不降采样）")
+    if args.stride is not None and args.stride < 1:
+        ap.error("--stride 必须 >= 1")
     if args.preview_depth_range is not None:
         try:
             args.preview_depth_range = web_preview.validate_depth_range(args.preview_depth_range)

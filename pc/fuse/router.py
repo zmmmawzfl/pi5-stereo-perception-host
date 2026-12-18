@@ -87,12 +87,26 @@ class FusedDisparity:
     source: np.ndarray  # uint8 每像素来源
     stats: Dict[str, object] = field(default_factory=dict)
 
+    def __post_init__(self) -> None:
+        if not isinstance(self.disp, np.ndarray):
+            raise TypeError("FusedDisparity.disp 必须是 numpy.ndarray")
+        if self.disp.ndim != 2:
+            raise ValueError(f"FusedDisparity.disp 必须是 2D 数组，收到 {self.disp.shape}")
+        self.valid = np.asarray(self.valid, dtype=bool)
+        self.source = np.asarray(self.source, dtype=np.uint8)
+        if self.valid.shape != self.disp.shape:
+            raise ValueError("FusedDisparity.valid 与 disp 形状不一致")
+        if self.source.shape != self.disp.shape:
+            raise ValueError("FusedDisparity.source 与 disp 形状不一致")
+
     @property
     def coverage(self) -> float:
-        return float(self.valid.mean())
+        return float(np.count_nonzero(self.valid) / self.valid.size) if self.valid.size else 0.0
 
     def source_coverage(self, source_id: int) -> float:
-        return float((self.source == source_id).mean())
+        if not self.source.size:
+            return 0.0
+        return float(np.count_nonzero(self.source == source_id) / self.source.size)
 
 
 class FuseRouter:
@@ -103,10 +117,61 @@ class FuseRouter:
 
         SGBM 在匹配阶段已经按 sgbm.texture_threshold 过滤过，这里再按同一幅
         灰度图卡一次只会重复扣点；需要更保守时可以显式传阈值打开。
+
+        lr_max_diff 需为有限非负数；无右目参考视差时该阈值不参与计算。
+        texture_threshold 需为有限非负数或 None。
         """
-        self.lr_max_diff = float(lr_max_diff)
-        self.texture_threshold = (
-            None if texture_threshold is None else float(texture_threshold)
+        lr = float(lr_max_diff)
+        if not np.isfinite(lr) or lr < 0.0:
+            raise ValueError("lr_max_diff 需为有限非负数")
+        self.lr_max_diff = lr
+        if texture_threshold is None:
+            self.texture_threshold = None
+        else:
+            tt = float(texture_threshold)
+            if not np.isfinite(tt) or tt < 0.0:
+                raise ValueError("texture_threshold 需为有限非负数或 None")
+            self.texture_threshold = tt
+
+    @staticmethod
+    def _normalize_result(name: str, result: DisparityResult) -> DisparityResult:
+        """校验并归一化融合输入：2D 视差、bool 掩码、成对且同形的 right_*。"""
+        if not isinstance(result, DisparityResult):
+            raise TypeError(f"{name} 必须是 DisparityResult")
+        disp = result.disp
+        if not isinstance(disp, np.ndarray):
+            raise TypeError(f"{name}.disp 必须是 numpy.ndarray")
+        if disp.ndim != 2:
+            raise ValueError(f"{name}.disp 必须是 2D 数组，收到 {disp.shape}")
+        valid = result.valid
+        if not isinstance(valid, np.ndarray):
+            raise TypeError(f"{name}.valid 必须是 numpy.ndarray")
+        valid_b = np.asarray(valid, dtype=bool)
+        if valid_b.shape != disp.shape:
+            raise ValueError(f"{name}.valid 形状 {valid.shape} 与 disp {disp.shape} 不一致")
+        rd, rv = result.right_disp, result.right_valid
+        if (rd is None) != (rv is None):
+            raise ValueError(f"{name} 的 right_disp / right_valid 必须成对提供")
+        rd_b = rv_b = None
+        if rd is not None:
+            if not isinstance(rd, np.ndarray) or not isinstance(rv, np.ndarray):
+                raise TypeError(f"{name}.right_disp / right_valid 必须是 numpy.ndarray")
+            rd_b = np.asarray(rd, dtype=np.float32)
+            rv_b = np.asarray(rv, dtype=bool)
+            if rd_b.shape != disp.shape:
+                raise ValueError(f"{name}.right_disp 形状 {rd.shape} 与 disp {disp.shape} 不一致")
+            if rv_b.shape != disp.shape:
+                raise ValueError(f"{name}.right_valid 形状 {rv.shape} 与 disp {disp.shape} 不一致")
+        if valid.dtype == np.bool_ and (rd is None or rv.dtype == np.bool_):
+            return result
+        return DisparityResult(
+            disp=disp,
+            valid=valid_b,
+            source=result.source,
+            latency_ms=result.latency_ms,
+            right_disp=rd_b if rd is not None else None,
+            right_valid=rv_b if rv is not None else None,
+            meta=result.meta,
         )
 
     # ------------------------------------------------------------------ #
@@ -221,8 +286,25 @@ class FuseRouter:
         learned: Optional[DisparityResult],
         left_bgr: np.ndarray,
     ) -> FusedDisparity:
+        sgbm = self._normalize_result("sgbm", sgbm)
+        if learned is not None:
+            learned = self._normalize_result("learned", learned)
+            if learned.disp.shape != sgbm.disp.shape:
+                raise ValueError(
+                    f"learned.disp 形状 {learned.disp.shape} 与 sgbm.disp {sgbm.disp.shape} 不一致"
+                )
+        if left_bgr is not None and not isinstance(left_bgr, np.ndarray):
+            raise TypeError("left_bgr 必须是 numpy.ndarray 或 None")
         texture = None
         if self.texture_threshold is not None:
+            if not isinstance(left_bgr, np.ndarray):
+                raise TypeError("启用 texture_threshold 时 left_bgr 必须是 numpy.ndarray")
+            if left_bgr.ndim not in (2, 3):
+                raise ValueError("left_bgr 需为 2D 灰度或 3D BGR 图像")
+            if left_bgr.shape[:2] != sgbm.disp.shape:
+                raise ValueError(
+                    f"left_bgr 尺寸 {left_bgr.shape[:2]} 与 sgbm.disp {sgbm.disp.shape} 不一致"
+                )
             gray = left_bgr if left_bgr.ndim == 2 else cv2.cvtColor(left_bgr, cv2.COLOR_BGR2GRAY)
             texture = self.texture_score(gray)
 
@@ -309,7 +391,8 @@ class FuseRouter:
             source[sgbm_ok] = SOURCE_SGBM
 
         # fill 与 sgbm_ok 互斥；重叠是 learned.valid 中未被用于补全的部分。
-        total = np.float64(sgbm.valid.size)
+        total = np.float64(sgbm.disp.size)
+        has_pixels = total > 0.0
         stats: Dict[str, object] = {
             "texture_gate": self.texture_threshold,
             "lr_available": lr_available,
@@ -321,9 +404,9 @@ class FuseRouter:
             "learned_valid_px": learned_valid_px,
             "learned_used_px": learned_used_px,
             "learned_overlap_px": learned_valid_px - learned_used_px,
-            "sgbm_share": float(sgbm_accepted_px / total),
-            "learned_share": float(learned_used_px / total),
-            "coverage": float((sgbm_accepted_px + learned_used_px) / total),
+            "sgbm_share": float(sgbm_accepted_px / total) if has_pixels else 0.0,
+            "learned_share": float(learned_used_px / total) if has_pixels else 0.0,
+            "coverage": float((sgbm_accepted_px + learned_used_px) / total) if has_pixels else 0.0,
             "policy": "sgbm_priority_no_average",
         }
         if learned is not None:

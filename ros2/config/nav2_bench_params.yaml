@@ -6,7 +6,8 @@ amcl:
     alpha3: 0.2
     alpha4: 0.2
     alpha5: 0.2
-    base_frame_id: "base_footprint"
+    # fake_base 只发布 odom->base_link；真实底盘若提供 base_footprint 再改回。
+    base_frame_id: "base_link"
     beam_skip_distance: 0.5
     beam_skip_error_threshold: 0.9
     beam_skip_threshold: 0.3
@@ -197,7 +198,8 @@ local_costmap:
       inflation_layer:
         plugin: "nav2_costmap_2d::InflationLayer"
         cost_scaling_factor: 3.0
-        inflation_radius: 0.55
+        # 与 ros2/config/nav2_obstacle.yaml 保持一致（0.35 m）。
+        inflation_radius: 0.35
       obstacle_layer:
         plugin: "nav2_costmap_2d::ObstacleLayer"
         enabled: true
@@ -231,7 +233,7 @@ global_costmap:
       inflation_layer:
         plugin: "nav2_costmap_2d::InflationLayer"
         cost_scaling_factor: 3.0
-        inflation_radius: 0.55
+        inflation_radius: 0.35
       always_send_full_costmap: True
 
 map_server:
@@ -310,6 +312,9 @@ waypoint_follower:
       enabled: True
       waypoint_pause_duration: 200
 
+# 注意：Humble 的 navigation_launch.py 不启动 velocity_smoother；以下参数仅在
+# 手动/更高版本 Nav2 启动 nav2_velocity_smoother 时生效（需把 controller 的
+# cmd_vel 输出 remap 到 cmd_vel_nav，避免与 /cmd_vel 形成回环）。
 velocity_smoother:
   ros__parameters:
     use_sim_time: False

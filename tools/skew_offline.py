@@ -24,10 +24,13 @@
 用法::
 
     python -m tools.skew_offline \
-        --replay-root ../runs/perf-color-rXNP4Zea/scene32 \
+        --replay-root ../runs/weak_wall_20261213/wall_174 \
         --calib data/calib/stereo_calib_640.npz \
         --config configs/pc640.yaml \
         --out ../runs/skew-offline-demo --pairs 8
+
+注意：配置里若启用了 temporal（如 pc640_live.yaml），本工具会打印警告并临时关闭它
+——扫描的每一对都是独立场景，跨帧 temporal 状态会污染结果。
 """
 
 from __future__ import annotations
@@ -50,7 +53,7 @@ from shared.config import load_config
 from shared.recording import PairReplay, RecordedPair
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-DEFAULT_REPLAY = REPO_ROOT.parent / "runs" / "perf-color-rXNP4Zea" / "scene32"
+DEFAULT_REPLAY = REPO_ROOT.parent / "runs" / "weak_wall_20261213" / "wall_174"
 DEFAULT_CALIB = REPO_ROOT / "data" / "calib" / "stereo_calib_640.npz"
 DEFAULT_CONFIG = REPO_ROOT / "configs" / "pc640.yaml"
 
@@ -61,7 +64,9 @@ DEFAULT_CONFIG = REPO_ROOT / "configs" / "pc640.yaml"
 def theory_rel_error(speed_mps: float, dt_s: float, baseline_m: float) -> float:
     """基线平移 v·Δt 造成的深度相对误差（幅值，闭式解）。"""
     db = float(speed_mps) * float(dt_s)
-    if baseline_m <= 0:
+    if not math.isfinite(db):
+        raise ValueError("speed_mps/dt_s 必须是有限数")
+    if not math.isfinite(float(baseline_m)) or baseline_m <= 0:
         raise ValueError("baseline_m 必须为正")
     return db / (float(baseline_m) + db)
 
@@ -140,6 +145,8 @@ def depth_error_metrics(
     test = np.asarray(test, dtype=np.float32)
     if ref.shape != test.shape:
         raise ValueError("ref/test 形状不一致")
+    if not (math.isfinite(zmin) and math.isfinite(zmax)) or zmin <= 0 or zmin >= zmax:
+        raise ValueError(f"要求 0 < zmin < zmax 且有限，收到 zmin={zmin!r}, zmax={zmax!r}")
     base_ok = np.isfinite(ref) & (ref >= zmin) & (ref <= zmax)
     n_base = int(base_ok.sum())
     if n_base == 0:
@@ -205,7 +212,12 @@ def aggregate_rows(rows: Sequence[Dict[str, Any]], speeds: Sequence[float], skew
 # --------------------------------------------------------------------------- #
 def select_records(replay: PairReplay, limit: Optional[int]) -> List[RecordedPair]:
     recs = list(replay.records)
-    if limit is None or int(limit) >= len(recs):
+    if limit is not None:
+        if int(limit) < 1:
+            raise ValueError(f"--pairs 必须 >= 1，收到 {limit!r}")
+        if int(limit) >= len(recs):
+            return recs
+    if limit is None:
         return recs
     idx = np.linspace(0, len(recs) - 1, int(limit)).round().astype(int)
     return [recs[i] for i in sorted(set(int(i) for i in idx))]
@@ -225,6 +237,17 @@ def run_sweep(
     progress: bool = True,
 ) -> List[Dict[str, Any]]:
     records = select_records(replay, limit)
+    if not records:
+        raise ValueError("录制目录没有帧对")
+    if not (math.isfinite(max_frac) and 0.0 < max_frac <= 1.0):
+        raise ValueError(f"max_frac 必须在 (0, 1] 内，收到 {max_frac!r}")
+    if not (math.isfinite(zmin) and math.isfinite(zmax)) or zmin <= 0 or zmin >= zmax:
+        raise ValueError(f"要求 0 < zmin < zmax 且有限，收到 zmin={zmin!r}, zmax={zmax!r}")
+    for v in list(speeds) + list(skews_ms):
+        if not math.isfinite(float(v)) or float(v) < 0:
+            raise ValueError(f"速度/错位必须是非负有限数，收到 {v!r}")
+    if not speeds or not skews_ms:
+        raise ValueError("speeds/skews_ms 不能为空")
     rows: List[Dict[str, Any]] = []
     t_start = time.perf_counter()
     for i, rec in enumerate(records):
@@ -397,7 +420,11 @@ def write_svg(
 # CLI
 # --------------------------------------------------------------------------- #
 def parse_floats(text: str) -> List[float]:
-    return [float(x) for x in str(text).replace("，", ",").split(",") if x.strip()]
+    vals = [float(x) for x in str(text).replace("，", ",").split(",") if x.strip()]
+    for v in vals:
+        if not math.isfinite(v):
+            raise ValueError(f"必须都是有限数，收到 {v!r}")
+    return vals
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
@@ -416,22 +443,51 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     ap.add_argument("--no-progress", action="store_true")
     args = ap.parse_args(argv)
 
-    cfg = load_config(args.config)
-    calib = CalibrationResult.load(args.calib)
-    pipeline = build_pipeline(cfg, calib)
-    replay = PairReplay(args.replay_root)
-    speeds = parse_floats(args.speeds)
-    skews = parse_floats(args.skews_ms)
+    if args.pairs is not None and args.pairs < 1:
+        ap.error("--pairs 必须 >= 1")
+    if not (math.isfinite(args.zmin) and math.isfinite(args.zmax)) or args.zmin <= 0 or args.zmin >= args.zmax:
+        ap.error(f"要求 0 < --zmin < --zmax 且有限，收到 {args.zmin} / {args.zmax}")
+    if not math.isfinite(args.max_shift_frac) or not (0.0 < args.max_shift_frac <= 1.0):
+        ap.error(f"--max-shift-frac 必须在 (0, 1] 内，收到 {args.max_shift_frac!r}")
+    try:
+        speeds = parse_floats(args.speeds)
+        skews = parse_floats(args.skews_ms)
+    except ValueError as exc:
+        ap.error(f"--speeds/--skews-ms 解析失败: {exc}")
     if not speeds or not skews:
-        raise SystemExit("--speeds/--skews-ms 不能为空")
+        ap.error("--speeds/--skews-ms 不能为空")
+    if any(v < 0 for v in speeds) or any(v < 0 for v in skews):
+        ap.error("--speeds/--skews-ms 不能为负")
+    try:
+        cfg = load_config(args.config)
+        if getattr(cfg.temporal, "enabled", False):
+            print(
+                "[skew-offline] 警告: 配置启用了 temporal；本扫描按单帧独立评估，"
+                "已临时关闭 temporal（不改配置文件）",
+                file=sys.stderr,
+            )
+            cfg.temporal.enabled = False
+        calib = CalibrationResult.load(args.calib)
+        pipeline = build_pipeline(cfg, calib)
+        replay = PairReplay(args.replay_root)
+    except (OSError, ValueError) as exc:
+        print(f"[skew-offline] 错误: {exc}", file=sys.stderr)
+        return 2
+    if not replay.records:
+        print(f"[skew-offline] 错误: 录制目录没有帧对: {args.replay_root}", file=sys.stderr)
+        return 2
 
     t0 = time.perf_counter()
-    rows = run_sweep(
-        pipeline, replay, calib, speeds, skews,
-        limit=args.pairs, zmin=args.zmin, zmax=args.zmax,
-        mode=args.mode, max_frac=args.max_shift_frac,
-        progress=not args.no_progress,
-    )
+    try:
+        rows = run_sweep(
+            pipeline, replay, calib, speeds, skews,
+            limit=args.pairs, zmin=args.zmin, zmax=args.zmax,
+            mode=args.mode, max_frac=args.max_shift_frac,
+            progress=not args.no_progress,
+        )
+    except (OSError, ValueError) as exc:
+        print(f"[skew-offline] 错误: {exc}", file=sys.stderr)
+        return 2
     summary = aggregate_rows(rows, [0.0] + list(speeds), skews)
 
     ts = [r.ts_diff_ns / 1e6 for r in replay.records]

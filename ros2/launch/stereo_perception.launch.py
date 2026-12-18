@@ -7,6 +7,7 @@
 注意：这是"仓库内脚本"式 launch，不依赖 ament 安装；python 必须能找到
 stereo-depth 包（在仓库根目录执行，或设置 PYTHONPATH）。
 """
+import os
 import sys
 from pathlib import Path
 
@@ -16,12 +17,17 @@ from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
 
 # ros2 launch 不会自动把仓库根目录放进 sys.path；这里让脚本式 launch 也能导入 pc。
-sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT))
 
 from pc.ros2.frames import OPTICAL_TO_BODY_QUATERNION
 
 
 def generate_launch_description():
+    # 子进程必须自己能 import pc：把仓库根拼进 PYTHONPATH（ros2 launch 不会传递 sys.path）。
+    child_pythonpath = str(ROOT)
+    if os.environ.get("PYTHONPATH"):
+        child_pythonpath += os.pathsep + os.environ["PYTHONPATH"]
     config = LaunchConfiguration("config")
     calib = LaunchConfiguration("calib")
     endpoint = LaunchConfiguration("endpoint")
@@ -72,7 +78,9 @@ def generate_launch_description():
             ),
             ExecuteProcess(
                 cmd=[
-                    "python3", "-m", "pc.ros2.pointcloud_node",
+                    # 用当前 launch 的 Python（避免 venv/系统 python3 不一致），并显式传 PYTHONPATH。
+                    "/usr/bin/env", f"PYTHONPATH={child_pythonpath}",
+                    sys.executable, "-m", "pc.ros2.pointcloud_node",
                     "--config", config, "--calib", calib, "--endpoint", endpoint,
                     "--publish-hz", publish_hz, "--frame-id", optical,
                 ],

@@ -14,8 +14,15 @@ from shared.stats import abs_error_stats, signed_error_stats
 
 # --------------------------------------------------------------------------- #
 def bbox_iou(a: Sequence[float], b: Sequence[float]) -> float:
-    ax1, ay1, ax2, ay2 = a
-    bx1, by1, bx2, by2 = b
+    if len(a) != 4 or len(b) != 4:
+        return 0.0
+    vals = [float(v) for v in (*a, *b)]
+    if not np.all(np.isfinite(vals)):
+        return 0.0
+    ax1, ay1, ax2, ay2 = vals[:4]
+    bx1, by1, bx2, by2 = vals[4:]
+    if ax2 <= ax1 or ay2 <= ay1 or bx2 <= bx1 or by2 <= by1:
+        return 0.0
     ix1, iy1 = max(ax1, bx1), max(ay1, by1)
     ix2, iy2 = min(ax2, bx2), min(ay2, by2)
     iw, ih = max(0.0, ix2 - ix1), max(0.0, iy2 - iy1)
@@ -35,6 +42,8 @@ def match_objects_to_gt(
     pairs: List[tuple[float, int, int]] = []
     for i, est in enumerate(objects):
         for j, gt in enumerate(gt_objects):
+            if "bbox_xyxy" not in gt:
+                raise ValueError(f"gt_objects[{j}] 缺少 bbox_xyxy")
             iou = bbox_iou(est.bbox_2d, gt["bbox_xyxy"])
             if iou >= iou_thresh:
                 pairs.append((iou, i, j))
@@ -62,8 +71,16 @@ def object_error_rows(
     for m in matches:
         est = objects[m["est_index"]]
         gt = gt_objects[m["gt_index"]]
+        for key in ("name", "class_name", "gt_surface_center_m"):
+            if key not in gt:
+                raise ValueError(f"gt_objects[{m['gt_index']}] 缺少 {key}")
         gt_c = np.asarray(gt["gt_surface_center_m"], np.float64)
-        est_c = np.asarray(est.center_3d if use_constraint else est.unconstrained_center_3d, np.float64)
+        center = est.center_3d if use_constraint else est.unconstrained_center_3d
+        if center is None:
+            continue
+        est_c = np.asarray(center, np.float64)
+        if est_c.shape != (3,) or not np.all(np.isfinite(est_c)) or not np.all(np.isfinite(gt_c)):
+            continue
         err = est_c - gt_c
         rows.append(
             {
@@ -80,7 +97,7 @@ def object_error_rows(
                 "depth_rel_err": float(abs(err[2]) / max(abs(gt_c[2]), 1e-6)),
                 "err_3d_m": float(np.linalg.norm(err)),
                 "depth_source": est.depth_source,
-                "ground_applied": bool(est.ground_applied),
+                "ground_applied": bool(use_constraint and est.ground_applied),
                 "valid_ratio": float(est.valid_ratio),
                 "n_pixels": int(est.n_pixels),
                 "confidence": float(est.confidence),
@@ -101,7 +118,7 @@ def summarize_rows(rows: Sequence[Dict[str, Any]], use_constraint: bool = True) 
         "depth_abs": abs_error_stats([abs(v) for v in dz]),
         "depth_rel": abs_error_stats(rel),
         "err_3d": abs_error_stats(e3d),
-        "ground_applied": sum(1 for r in rows if r["ground_applied"]),
+        "ground_applied": sum(1 for r in rows if r.get("ground_applied")) if use_constraint else 0,
     }
 
 
@@ -114,26 +131,45 @@ class CoverageReport:
     sgbm_px: int
     learned_px: int
     coverage_on_reference_valid: Optional[float]
-    valid_on_object_px: Optional[float]
 
 
 def coverage_report(fused: FusedDisparity, reference_valid: Optional[np.ndarray] = None) -> CoverageReport:
     from pc.fuse.router import SOURCE_LEARNED, SOURCE_SGBM
 
-    total = int(fused.disp.size)
-    valid = int(fused.valid.sum())
+    disp = np.asarray(fused.disp)
+    valid_mask = np.asarray(fused.valid, dtype=bool)
+    if valid_mask.shape != disp.shape:
+        raise ValueError(f"valid 形状 {valid_mask.shape} 与 disp 形状 {disp.shape} 不一致")
+    total = int(disp.size)
+    valid = int(np.count_nonzero(valid_mask))
     cov_ref = None
-    if reference_valid is not None and reference_valid.size:
-        n_ref = int(reference_valid.sum())
-        cov_ref = float((fused.valid & reference_valid).sum() / n_ref) if n_ref else None
+    if reference_valid is not None:
+        ref = np.asarray(reference_valid, dtype=bool)
+        if ref.shape != disp.shape:
+            raise ValueError(f"reference_valid 形状 {ref.shape} 与 disp 形状 {disp.shape} 不一致")
+        n_ref = int(np.count_nonzero(ref))
+        cov_ref = float(np.count_nonzero(valid_mask & ref) / n_ref) if n_ref else None
+    source = getattr(fused, "source", None)
+    if source is None:
+        sgbm_px = learned_px = 0
+    else:
+        src = np.asarray(source)
+        if src.ndim == 0:
+            val = src.item()
+            sgbm_px = total if val == SOURCE_SGBM else 0
+            learned_px = total if val == SOURCE_LEARNED else 0
+        else:
+            if src.shape != disp.shape:
+                raise ValueError(f"source 形状 {src.shape} 与 disp 形状 {disp.shape} 不一致")
+            sgbm_px = int(np.count_nonzero(src == SOURCE_SGBM))
+            learned_px = int(np.count_nonzero(src == SOURCE_LEARNED))
     return CoverageReport(
         total_px=total,
         valid_px=valid,
         coverage=valid / total if total else 0.0,
-        sgbm_px=int((fused.source == SOURCE_SGBM).sum()),
-        learned_px=int((fused.source == SOURCE_LEARNED).sum()),
+        sgbm_px=sgbm_px,
+        learned_px=learned_px,
         coverage_on_reference_valid=cov_ref,
-        valid_on_object_px=None,
     )
 
 
@@ -141,12 +177,16 @@ def depth_error_on_reference(
     fused: FusedDisparity, gt_disp: np.ndarray, reference_valid: np.ndarray
 ) -> Dict[str, Any]:
     """在真值有效区域计算视差误差，用于压缩伪影等离线对照。"""
-    v = fused.valid & reference_valid
+    disp = np.asarray(fused.disp)
+    if disp.shape != np.asarray(gt_disp).shape or disp.shape != np.asarray(reference_valid).shape:
+        raise ValueError("fused.disp / gt_disp / reference_valid 形状不一致")
+    v = np.asarray(fused.valid, dtype=bool) & np.asarray(reference_valid, dtype=bool)
+    v &= np.isfinite(disp) & np.isfinite(gt_disp)
     if not np.any(v):
         return {"n": 0}
-    err = fused.disp[v].astype(np.float64) - gt_disp[v].astype(np.float64)
+    err = disp[v].astype(np.float64) - np.asarray(gt_disp)[v].astype(np.float64)
     return {
-        "n": int(v.sum()),
+        "n": int(np.count_nonzero(v)),
         "median_abs_px": float(np.median(np.abs(err))),
         "p90_abs_px": float(np.percentile(np.abs(err), 90)),
         "bias_px": float(np.median(err)),
@@ -157,9 +197,14 @@ def depth_shift_on_mask(
     fused: FusedDisparity, mask: np.ndarray, calib, reference_fused: FusedDisparity
 ) -> Optional[float]:
     """同一物体区域内，两组视差换算出的深度中位数之差（米）。"""
-    m = mask & fused.valid & reference_fused.valid
-    if int(m.sum()) < 20:
+    m = np.asarray(mask, dtype=bool) & np.asarray(fused.valid, dtype=bool) & np.asarray(reference_fused.valid, dtype=bool)
+    if m.shape != np.asarray(fused.disp).shape or m.shape != np.asarray(reference_fused.disp).shape:
+        raise ValueError("mask/fused/reference_fused 形状不一致")
+    d1 = np.asarray(fused.disp, dtype=np.float64)
+    d2 = np.asarray(reference_fused.disp, dtype=np.float64)
+    m &= np.isfinite(d1) & np.isfinite(d2) & (d1 > 0) & (d2 > 0)
+    if int(np.count_nonzero(m)) < 20:
         return None
-    z1 = calib.focal_px * calib.baseline_m / fused.disp[m]
-    z2 = calib.focal_px * calib.baseline_m / reference_fused.disp[m]
+    z1 = calib.focal_px * calib.baseline_m / d1[m]
+    z2 = calib.focal_px * calib.baseline_m / d2[m]
     return float(np.median(z1) - np.median(z2))

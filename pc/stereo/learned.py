@@ -26,6 +26,40 @@ class LearnedMatcherUnavailable(RuntimeError):
     pass
 
 
+def _validate_input_size(size: object) -> Optional[Tuple[int, int]]:
+    """校验 (width, height)；None 表示使用输入图原尺寸。"""
+    if size is None:
+        return None
+    try:
+        vals = tuple(size)  # type: ignore[arg-type]
+    except TypeError as exc:
+        raise ValueError("input_size 需为 (width, height) 正整数对") from exc
+    if len(vals) != 2:
+        raise ValueError("input_size 需为 (width, height) 正整数对")
+    out = []
+    for value in vals:
+        if isinstance(value, bool) or not isinstance(value, (int, np.integer)) or int(value) <= 0:
+            raise ValueError("input_size 需为 (width, height) 正整数对")
+        out.append(int(value))
+    return (out[0], out[1])
+
+
+def _unpack_disparity_output(out: np.ndarray) -> np.ndarray:
+    """严格解包模型输出：只接受明确约定的 NCHW/CHW 布局，拒绝 channel-last 错位。"""
+    arr = np.asarray(out)
+    if arr.ndim == 2:
+        return arr
+    if arr.ndim == 3 and arr.shape[0] == 1:
+        return arr[0]
+    if arr.ndim == 4 and arr.shape[0] in (1, 2) and arr.shape[1] == 1:
+        # 兼容 (1,1,H,W) 与双路输出 (2,1,H,W)（旧实现取 [0] 分支）。
+        return arr[0, 0]
+    raise LearnedMatcherUnavailable(
+        f"模型输出维度异常: {arr.shape}（仅支持 (H,W)/(1,H,W)/(1,1,H,W)/(2,1,H,W)，"
+        "拒绝 HWC 等非约定布局）"
+    )
+
+
 class OnnxDisparityMatcher:
     """通用 ONNX 视差模型适配器（输出单通道视差图）。
 
@@ -46,6 +80,19 @@ class OnnxDisparityMatcher:
         mean: Tuple[float, float, float] = (0.485, 0.456, 0.406),
         std: Tuple[float, float, float] = (0.229, 0.224, 0.225),
     ) -> None:
+        size = _validate_input_size(input_size)
+        if not (isinstance(max_disp, (int, float, np.integer, np.floating))
+                and not isinstance(max_disp, bool)
+                and np.isfinite(max_disp) and float(max_disp) > 0.0):
+            raise ValueError("max_disp 需为有限正数")
+        if input_mode not in ("batch", "concat"):
+            raise ValueError("input_mode 必须是 batch 或 concat")
+        mean_a = np.asarray(mean, np.float32).reshape(-1)
+        std_a = np.asarray(std, np.float32).reshape(-1)
+        if (mean_a.shape != (3,) or std_a.shape != (3,)
+                or not np.all(np.isfinite(mean_a)) or not np.all(np.isfinite(std_a))
+                or np.any(std_a == 0.0)):
+            raise ValueError("mean/std 需为 3 个有限数且 std 非零")
         try:
             import onnxruntime as ort
         except ImportError as exc:  # pragma: no cover - 依赖环境
@@ -67,18 +114,23 @@ class OnnxDisparityMatcher:
                 "CoreML EP 对动态 shape/算子支持有限，可先用 learned_provider=cpu 做正确性对照"
             ) from exc
         self.input_name = self.session.get_inputs()[0].name
-        self.input_size = input_size
+        self.input_size = size
         self.max_disp = float(max_disp)
-        if input_mode not in ("batch", "concat"):
-            raise ValueError("input_mode 必须是 batch 或 concat")
         self.input_mode = input_mode
-        self.mean = np.asarray(mean, np.float32).reshape(1, 1, 3)
-        self.std = np.asarray(std, np.float32).reshape(1, 1, 3)
+        self.mean = mean_a.reshape(1, 1, 3)
+        self.std = std_a.reshape(1, 1, 3)
 
     def compute(self, left_bgr: np.ndarray, right_bgr: np.ndarray) -> DisparityResult:
         t0 = time.perf_counter()
+        if left_bgr.ndim != 3 or right_bgr.ndim != 3 or left_bgr.shape[2] != 3 or right_bgr.shape[2] != 3:
+            raise ValueError("learned 输入需为 BGR 三通道图像")
+        if left_bgr.shape[:2] != right_bgr.shape[:2]:
+            raise ValueError(f"左右图尺寸不一致: {left_bgr.shape[:2]} vs {right_bgr.shape[:2]}")
+        if left_bgr.dtype != np.uint8 or right_bgr.dtype != np.uint8:
+            raise ValueError("learned 输入需为 uint8 图像（内部按 /255 归一化）")
         h, w = left_bgr.shape[:2]
-        in_h, in_w = self.input_size if self.input_size else (h, w)
+        # input_size 契约为 (width, height)，与 cv2.resize 的 (w, h) 顺序一致。
+        in_w, in_h = self.input_size if self.input_size else (w, h)
         left = cv2.resize(left_bgr, (in_w, in_h), interpolation=cv2.INTER_AREA)
         right = cv2.resize(right_bgr, (in_w, in_h), interpolation=cv2.INTER_AREA)
         # BGR->RGB, 归一化, NCHW
@@ -91,17 +143,13 @@ class OnnxDisparityMatcher:
         else:
             batch = np.stack([l, r], axis=0)
         out = np.asarray(self.session.run(None, {self.input_name: batch})[0])
-        # 兼容 (1,1,H,W)/(2,1,H,W)/(1,H,W)/(H,W)
-        while out.ndim > 2:
-            if out.shape[0] == 2 and out.ndim == 4:
-                out = out[0]
-            else:
-                out = out[0]
-        pred = np.asarray(out, np.float32)
-        if pred.ndim != 2:
-            raise LearnedMatcherUnavailable(f"模型输出维度异常: {pred.shape}")
+        pred = np.asarray(_unpack_disparity_output(out), dtype=np.float32)
+        if pred.ndim != 2 or pred.shape[0] <= 0 or pred.shape[1] <= 0:
+            raise LearnedMatcherUnavailable(f"模型输出维度异常: {out.shape}")
+        out_h, out_w = int(pred.shape[0]), int(pred.shape[1])
         pred = cv2.resize(pred, (w, h), interpolation=cv2.INTER_LINEAR)
-        pred = pred * (w / float(in_w))
+        # 视差按模型输出宽度缩放回原图，而不是按输入宽度 in_w。
+        pred = pred * (w / float(out_w))
         valid = np.isfinite(pred) & (pred > 0) & (pred < self.max_disp)
         disp = np.where(valid, pred, 0.0).astype(np.float32)
         return DisparityResult(
@@ -112,6 +160,7 @@ class OnnxDisparityMatcher:
             meta={
                 "backend": "onnx",
                 "input_size": [in_w, in_h],
+                "output_size": [out_w, out_h],
                 "input_mode": self.input_mode,
                 "providers": self.session.get_providers(),
             },
@@ -153,8 +202,19 @@ def build_learned_matcher(cfg: SgbmConfig) -> Optional[object]:
     if backend == "onnx":
         size = None
         if cfg.learned_input_size:
-            w_s, h_s = cfg.learned_input_size.lower().split("x")
-            size = (int(w_s), int(h_s))
+            raw = str(cfg.learned_input_size).strip().lower().replace(" ", "")
+            parts = raw.split("x")
+            if len(parts) != 2:
+                raise ValueError(
+                    f"learned_input_size 需为 WxH（例如 640x480），收到 {cfg.learned_input_size!r}"
+                )
+            try:
+                w_s, h_s = int(parts[0]), int(parts[1])
+            except ValueError as exc:
+                raise ValueError(
+                    f"learned_input_size 需为 WxH（例如 640x480），收到 {cfg.learned_input_size!r}"
+                ) from exc
+            size = _validate_input_size((w_s, h_s))
         return OnnxDisparityMatcher(
             cfg.learned_model,
             input_size=size,

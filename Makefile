@@ -8,13 +8,13 @@ PIP_INDEX_URL ?=
 
 help:
 	@echo "make deps   按平台选 requirements 并安装（Linux CPU / NVIDIA / macOS）"
-	@echo "make test   运行全部 PC 测试（当前 114 个，Pi 上 1 项跳过）"
+	@echo "make test   运行全部 PC 测试（tests/ 下所有用例；少量按环境/依赖跳过）"
 	@echo "make demo   合成场景端到端 demo + 压缩量化"
 	@echo "make calib  生成合成标定文件"
 	@echo "make synth-calib 生成合成标定板图（带真值）再标定回去，验证标定链路（x86 上跑；Pi 的 SB 检测器会卡住）"
-	@echo "make check-calib 体检标定采集（CALIB_ROOT=... 指目录）"
+	@echo "make check-calib 体检标定采集（CALIB_ROOT=... 指已录制目录；默认 data/recordings/calib_board 需先 capture_calib）"
 	@echo "make check-docs 体检文档：md 里引用的文件/python -m 模块/make 目标是否存在"
-	@echo "make budget 640x640@30fps 链路预算"
+	@echo "make budget 640x480@30fps 链路预算"
 	@echo "make checker 生成 A3 棋盘格 PDF 到 artifacts/calibration"
 	@echo "make docker-cpu  构建纯 CPU 容器（任意 Docker 主机，跨架构一次构建）"
 	@echo "make docker-ros2 构建 ROS 2 Humble 容器（x86 上已验证）"
@@ -40,6 +40,10 @@ calib:
 	$(PY) -m pc.calib.cli synthetic --out $(CALIB) --views 15
 
 check-calib:
+	@test -f "$(CALIB_ROOT)/pairs.jsonl" || { \
+	  echo "缺少录制索引 $(CALIB_ROOT)/pairs.jsonl：先用 pi.tools.capture_calib 录制（见 docs/runbook.md），或指定 CALIB_ROOT=<已有录制目录>" >&2; \
+	  exit 2; \
+	}
 	$(PY) -m tools.check_calib --root $(CALIB_ROOT) \
 	  --out runs/calib_check.json --montage runs/calib_coverage.png
 
@@ -50,13 +54,13 @@ synth-calib:
 	  --min-views 15 --out runs/synth_calib/calib.npz
 
 budget:
-	$(PY) -m tools.transport_budget --width 640 --height 640 --fps 30
+	$(PY) -m tools.transport_budget --width 640 --height 480 --fps 30
 
 check-docs:
 	$(PY) -m tools.check_docs
 
 checker:
-	$(PY) -m tools.make_checkerboard --pattern 9x6 --square-mm 30 --page a3 --out ../artifacts/calibration/board_9x6_30mm_a3
+	$(PY) -m tools.make_checkerboard --pattern 9x6 --square-mm 30 --page a3 --out artifacts/calibration/board_9x6_30mm_a3
 
 docker-cpu:
 	docker build -f docker/Dockerfile.cpu -t stereo-depth-cpu:latest \
@@ -67,4 +71,5 @@ docker-ros2:
 	DOCKER_BUILDKIT=0 docker build --network=host -f docker/Dockerfile.ros2 -t stereo-depth-ros2:humble .
 
 clean:
-	rm -rf runs/replay runs/live runs/compression
+	rm -rf runs/replay runs/live runs/compression runs/demo runs/synth_calib \
+	  runs/calib_check.json runs/calib_coverage.png runs/day1_raw.json

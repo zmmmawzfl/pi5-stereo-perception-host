@@ -364,6 +364,27 @@ def board_geometry_m(
     return w, h, np.array([w / 2.0, h / 2.0, 0.0])
 
 
+def distort_points(points: np.ndarray, K: np.ndarray, D: np.ndarray) -> np.ndarray:
+    """把无畸变像素坐标按 OpenCV 畸变模型正投影为畸变像素坐标。
+
+    与 distort_image 互逆：distort_image 用 undistortPoints 反查采样，这里用
+    projectPoints（rvec=tvec=0，Z=1）做正向畸变；D 全 0 时原样返回 float32。
+    """
+    pts = np.asarray(points, dtype=np.float64).reshape(-1, 2)
+    d = np.asarray(D, dtype=np.float64).reshape(-1) if D is not None else np.zeros(5)
+    if not np.any(np.abs(d) > 0):
+        return pts.astype(np.float32)
+    k = np.asarray(K, dtype=np.float64)
+    hom = np.concatenate([pts, np.ones((pts.shape[0], 1), dtype=np.float64)], axis=1)
+    norm = hom @ np.linalg.inv(k).T
+    norm = norm[:, :2] / norm[:, 2:3]
+    obj = np.concatenate([norm, np.ones((pts.shape[0], 1), dtype=np.float64)], axis=1)
+    proj, _ = cv2.projectPoints(
+        obj, np.zeros(3, dtype=np.float64), np.zeros(3, dtype=np.float64), k, d
+    )
+    return np.asarray(proj, dtype=np.float32).reshape(-1, 2)
+
+
 def render_checkerboard(
     K: np.ndarray,
     D: np.ndarray,
@@ -414,10 +435,18 @@ def render_checkerboard(
     proj = (K @ corners_cam.T).T
     proj = (proj[:, :2] / proj[:, 2:3]).astype(np.float32)
 
-    if D is not None and np.any(np.abs(D) > 0):
+    has_distortion = D is not None and np.any(np.abs(D) > 0)
+    if has_distortion:
         img = distort_image(img, K, D, background)
 
-    info = {"corners_3d": corners_3d, "corners_2d": proj, "H": H}
+    # GT 必须落在畸变后的图像上：D≠0 时对投影角点施加同一畸变模型。
+    corners_2d = distort_points(proj, K, D) if has_distortion else proj.astype(np.float32)
+    info = {
+        "corners_3d": corners_3d,
+        "corners_2d": corners_2d,
+        "corners_2d_undistorted": proj.astype(np.float32),
+        "H": H,
+    }
     return img, info
 
 
@@ -448,8 +477,15 @@ def sample_board_poses(
     min_depth: float = 0.40,
     max_depth: float = 0.78,
     max_tries: int = 500,
+    D: Optional[np.ndarray] = None,
+    D_right: Optional[np.ndarray] = None,
+    baseline: float = 0.0,
 ) -> List[Tuple[np.ndarray, np.ndarray]]:
-    """采样 n 个"棋盘格完整落在画面内"的位姿 (R, t)。"""
+    """采样 n 个"棋盘格完整落在画面内"的位姿 (R, t)。
+
+    给定 D/D_right（及基线）时，可见性与边距按畸变后的角点检查，避免棋盘
+    在畸变图像里被推出画面或被裁边。
+    """
     w, h = image_size
     poses: List[Tuple[np.ndarray, np.ndarray]] = []
     tries = 0
@@ -484,16 +520,34 @@ def sample_board_poses(
             continue
         proj = (K @ cam.T).T
         proj = proj[:, :2] / proj[:, 2:3]
+        proj_vis = proj
+        if D is not None and np.any(np.abs(D) > 0):
+            proj_vis = distort_points(proj, K, D).astype(np.float64)
         margin = 12
         if (
-            proj[:, 0].min() < margin
-            or proj[:, 0].max() > w - margin
-            or proj[:, 1].min() < margin
-            or proj[:, 1].max() > h - margin
+            proj_vis[:, 0].min() < margin
+            or proj_vis[:, 0].max() > w - margin
+            or proj_vis[:, 1].min() < margin
+            or proj_vis[:, 1].max() > h - margin
         ):
             continue
+        if baseline != 0.0:
+            cam_r = cam + np.array([-baseline, 0.0, 0.0], dtype=np.float64)
+            if np.any(cam_r[:, 2] <= 0.05):
+                continue
+            proj_r = (K @ cam_r.T).T
+            proj_r = proj_r[:, :2] / proj_r[:, 2:3]
+            if D_right is not None and np.any(np.abs(D_right) > 0):
+                proj_r = distort_points(proj_r, K, D_right).astype(np.float64)
+            if (
+                proj_r[:, 0].min() < margin
+                or proj_r[:, 0].max() > w - margin
+                or proj_r[:, 1].min() < margin
+                or proj_r[:, 1].max() > h - margin
+            ):
+                continue
         # 棋盘投影面积不能太小，保证角点可检测
-        area = cv2.contourArea(proj.astype(np.float32))
+        area = cv2.contourArea(proj_vis.astype(np.float32))
         if area < 0.12 * w * h:
             continue
         poses.append((R, t))
@@ -525,7 +579,10 @@ def generate_calibration_views(
     D_right = np.zeros(5) if D_right is None else np.asarray(D_right, float)
 
     rng = np.random.default_rng(seed)
-    poses = sample_board_poses(rng, n_views, K_left, board_cols, board_rows, square_m, image_size)
+    poses = sample_board_poses(
+        rng, n_views, K_left, board_cols, board_rows, square_m, image_size,
+        D=D_left, D_right=D_right, baseline=baseline,
+    )
 
     left_imgs, right_imgs, obj_pts = [], [], []
     gt_left_pts, gt_right_pts = [], []

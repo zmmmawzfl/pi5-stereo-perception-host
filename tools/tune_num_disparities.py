@@ -116,10 +116,14 @@ def main(argv=None) -> int:
     args = ap.parse_args(argv)
     if args.max_pairs < 1:
         ap.error("--max-pairs 必须 >=1")
-    if args.max_ms is not None and args.max_ms <= 0:
-        ap.error("--max-ms 必须 >0")
+    if args.warmup < 0:
+        ap.error("--warmup 必须 >=0")
+    if args.max_ms is not None and (not math.isfinite(args.max_ms) or args.max_ms <= 0):
+        ap.error("--max-ms 必须是有限正数")
     if args.repeats < 1:
         ap.error("--repeats 必须 >=1")
+    if not str(args.out).strip():
+        ap.error("--out 不能为空")
     if args.out.resolve() in {p.resolve() for p in (args.calib, args.config)}:
         ap.error("--out 不能覆盖配置或标定")
     try:
@@ -127,13 +131,19 @@ def main(argv=None) -> int:
     except ValueError as exc:
         ap.error(str(exc))
 
-    cfg = load_config(args.config)
-    calib = CalibrationResult.load(args.calib)
-    pairs = list(islice(PairReplay(args.replay_root), args.max_pairs))
+    try:
+        cfg = load_config(args.config)
+        calib = CalibrationResult.load(args.calib)
+        pairs = list(islice(PairReplay(args.replay_root), args.max_pairs))
+    except (OSError, ValueError, KeyError) as exc:
+        ap.error(f"加载输入失败: {exc}")
     if not pairs:
         ap.error("回放没有帧对")
 
-    results = [evaluate(cfg, calib, pairs, n, warmup=args.warmup, repeats=args.repeats) for n in candidates]
+    try:
+        results = [evaluate(cfg, calib, pairs, n, warmup=args.warmup, repeats=args.repeats) for n in candidates]
+    except (OSError, ValueError, KeyError, RuntimeError) as exc:
+        ap.error(f"运行失败: {exc}")
     best = recommend(results, args.max_ms)
     report = {
         "replay_root": str(args.replay_root),
@@ -148,8 +158,11 @@ def main(argv=None) -> int:
         "recommendation": best,
         "note": "固定 N 离线比较；不验证逐帧切换/跳变。",
     }
-    args.out.parent.mkdir(parents=True, exist_ok=True)
-    args.out.write_text(json.dumps(report, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    try:
+        args.out.parent.mkdir(parents=True, exist_ok=True)
+        args.out.write_text(json.dumps(report, indent=2, ensure_ascii=False, allow_nan=False) + "\n", encoding="utf-8")
+    except (OSError, ValueError) as exc:
+        ap.error(f"写报告失败: {exc}")
 
     print("N    coverage   depth_med   p50_ms   p95_ms")
     for r in results:

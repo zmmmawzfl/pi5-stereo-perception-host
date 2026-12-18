@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import subprocess
 import tempfile
@@ -34,7 +35,36 @@ class CompressionSetting:
     bitrate_kbps: int = 2500
 
 
+def _validate_frame(img: np.ndarray, where: str) -> Tuple[int, int]:
+    if not isinstance(img, np.ndarray):
+        raise TypeError(f"{where} 必须是 numpy 数组")
+    if img.ndim != 3 or img.shape[2] != 3:
+        raise ValueError(f"{where} 必须是 HxWx3 BGR 图像，实际 shape={img.shape}")
+    if img.dtype != np.uint8:
+        raise ValueError(f"{where} 必须是 uint8，实际 dtype={img.dtype}")
+    h, w = img.shape[:2]
+    if h <= 0 or w <= 0:
+        raise ValueError(f"{where} 尺寸必须为正，实际 shape={img.shape}")
+    return int(h), int(w)
+
+
+def _validate_frames(frames: Sequence[np.ndarray], label: str) -> Tuple[int, int]:
+    if len(frames) == 0:
+        raise ValueError(f"{label} 不能为空")
+    h, w = _validate_frame(frames[0], f"{label}[0]")
+    for i, img in enumerate(frames[1:], start=1):
+        hi, wi = _validate_frame(img, f"{label}[{i}]")
+        if (hi, wi) != (h, w):
+            raise ValueError(
+                f"{label} 各帧尺寸必须一致: [0]={w}x{h}, [{i}]={wi}x{hi}"
+            )
+    return h, w
+
+
 def jpeg_roundtrip(frames: Sequence[np.ndarray], quality: int) -> Tuple[List[np.ndarray], int]:
+    _validate_frames(frames, "JPEG 帧")
+    if not 0 <= int(quality) <= 100:
+        raise ValueError(f"JPEG quality 必须在 0..100，实际 {quality}")
     out: List[np.ndarray] = []
     total = 0
     for img in frames:
@@ -43,6 +73,8 @@ def jpeg_roundtrip(frames: Sequence[np.ndarray], quality: int) -> Tuple[List[np.
             raise RuntimeError("JPEG 编码失败")
         total += len(buf)
         dec = cv2.imdecode(buf, cv2.IMREAD_COLOR)
+        if dec is None:
+            raise RuntimeError("JPEG 解码失败: cv2.imdecode 返回 None")
         out.append(dec)
     return out, total
 
@@ -58,7 +90,25 @@ def h264_roundtrip(
         raise RuntimeError("未找到 ffmpeg，无法做 H.264 量化（apt install ffmpeg）")
     if len(frames) < 2:
         raise ValueError("H.264 对照至少需要 2 帧")
-    h, w = frames[0].shape[:2]
+    if not (isinstance(fps, (int, float)) and fps > 0 and np.isfinite(fps)):
+        raise ValueError(f"fps 必须为正有限数，实际 {fps}")
+    if not (isinstance(bitrate_kbps, (int, float)) and bitrate_kbps > 0 and np.isfinite(bitrate_kbps)):
+        raise ValueError(f"bitrate_kbps 必须为正有限数，实际 {bitrate_kbps}")
+    if not (isinstance(keyint, int) and keyint > 0):
+        raise ValueError(f"keyint 必须为正整数，实际 {keyint}")
+    h, w = _validate_frames(frames, "H.264 帧")
+    timeout_s = max(30.0, min(300.0, 10.0 + len(frames) * 0.5))
+
+    def _run(cmd: List[str], what: str) -> None:
+        try:
+            subprocess.run(cmd, check=True, timeout=timeout_s)
+        except subprocess.TimeoutExpired as exc:
+            raise RuntimeError(f"{what}超时（>{timeout_s:.0f}s）") from exc
+        except subprocess.CalledProcessError as exc:
+            raise RuntimeError(f"{what}失败，退出码 {exc.returncode}") from exc
+        except OSError as exc:
+            raise RuntimeError(f"{what}无法执行 ffmpeg: {exc}") from exc
+
     with tempfile.TemporaryDirectory(prefix="sd_h264_") as tmp:
         tmp_path = Path(tmp)
         in_raw = tmp_path / "in.raw"
@@ -75,12 +125,12 @@ def h264_roundtrip(
             "-b:v", f"{int(bitrate_kbps)}k", "-g", str(keyint), "-bf", "0",
             "-pix_fmt", "yuv420p", str(mp4),
         ]
-        subprocess.run(cmd_enc, check=True)
+        _run(cmd_enc, "H.264 编码")
         cmd_dec = [
             "ffmpeg", "-y", "-loglevel", "error", "-i", str(mp4),
             "-f", "rawvideo", "-pix_fmt", "bgr24", str(out_raw),
         ]
-        subprocess.run(cmd_dec, check=True)
+        _run(cmd_dec, "H.264 解码")
         arr = np.fromfile(out_raw, dtype=np.uint8)
         n = len(frames)
         if arr.size != n * h * w * 3:
@@ -106,6 +156,12 @@ def benchmark_compression(
 ) -> Dict[str, Any]:
     if len(left_frames) != len(right_frames) or len(left_frames) < 2:
         raise ValueError("左右帧数量必须一致且不少于 2")
+    h, w = _validate_frames(left_frames, "左帧")
+    rh, rw = _validate_frames(right_frames, "右帧")
+    if (rh, rw) != (h, w):
+        raise ValueError(f"左右帧尺寸必须一致: 左={w}x{h}, 右={rw}x{rh}")
+    if not (isinstance(fps, (int, float)) and fps > 0 and np.isfinite(fps)):
+        raise ValueError(f"fps 必须为正有限数，实际 {fps}")
     settings = list(
         settings
         or [
@@ -116,10 +172,36 @@ def benchmark_compression(
             CompressionSetting("h264_800k", "h264", bitrate_kbps=800),
         ]
     )
+    for setting in settings:
+        if not isinstance(setting, CompressionSetting):
+            raise TypeError(f"settings 元素必须是 CompressionSetting，实际 {type(setting)!r}")
+        if setting.kind not in ("raw", "jpeg", "h264"):
+            raise ValueError(f"未知压缩类型: {setting.kind}")
+        if setting.kind == "jpeg" and not 0 <= int(setting.quality) <= 100:
+            raise ValueError(f"JPEG quality 必须在 0..100，实际 {setting.quality}")
+        if setting.kind == "h264" and not (
+            isinstance(setting.bitrate_kbps, (int, float))
+            and setting.bitrate_kbps > 0
+            and np.isfinite(setting.bitrate_kbps)
+        ):
+            raise ValueError(f"bitrate_kbps 必须为正有限数，实际 {setting.bitrate_kbps}")
     thr = float(texture_threshold if texture_threshold is not None else sgbm_cfg.texture_threshold)
+    if not np.isfinite(thr):
+        raise ValueError(f"texture_threshold 必须为有限数，实际 {thr}")
     router = FuseRouter(lr_max_diff=sgbm_cfg.lr_max_diff, texture_threshold=thr)
     matcher = SGBMMatcher(sgbm_cfg)
     n = len(left_frames)
+    mask_items: List[Tuple[str, np.ndarray]] = []
+    if object_masks:
+        for i, m in enumerate(object_masks):
+            if not isinstance(m, dict) or "name" not in m or "mask" not in m:
+                raise ValueError(f"object_masks[{i}] 必须包含 name 与 mask")
+            mask = np.asarray(m["mask"])
+            if mask.shape != (h, w):
+                raise ValueError(
+                    f"object_masks[{i}].mask 尺寸 {mask.shape} 与帧 {(h, w)} 不一致"
+                )
+            mask_items.append((str(m["name"]), mask.astype(bool, copy=False)))
 
     # 无损参考
     ref_fused = []
@@ -137,16 +219,15 @@ def benchmark_compression(
 
     # 每个物体的参考深度中位数（用于把"深度偏移"换算成相对误差）
     ref_object_depth: Dict[str, float] = {}
-    if object_masks:
-        for m in object_masks:
-            mask = np.asarray(m["mask"], bool)
+    if mask_items:
+        for name, mask in mask_items:
             zs = []
             for f in ref_fused:
-                sel = mask & f.valid
+                sel = mask & f.valid & np.isfinite(f.disp) & (f.disp > 0)
                 if int(sel.sum()) >= 20:
                     zs.append(float(np.median(calib.focal_px * calib.baseline_m / f.disp[sel])))
             if zs:
-                ref_object_depth[str(m["name"])] = float(np.median(zs))
+                ref_object_depth[name] = float(np.median(zs))
 
     results: List[Dict[str, Any]] = []
     for setting in settings:
@@ -170,9 +251,8 @@ def benchmark_compression(
         weak_errs: List[np.ndarray] = []
         valid_counts: List[int] = []
         object_shifts: Dict[str, List[float]] = {}
-        if object_masks:
-            for m in object_masks:
-                object_shifts[str(m["name"])] = []
+        for name, _mask in mask_items:
+            object_shifts[name] = []
 
         for i in range(n):
             res = matcher.compute(left_dec[i], right_dec[i])
@@ -187,13 +267,20 @@ def benchmark_compression(
                 if np.any(weak):
                     weak_errs.append(np.abs(res.disp[weak] - ref_sgbm[i].disp[weak]))
             if object_masks:
-                for m in object_masks:
-                    mask = np.asarray(m["mask"], bool)
-                    both = mask & fused.valid & ref_fused[i].valid
+                for name, mask in mask_items:
+                    both = (
+                        mask
+                        & fused.valid
+                        & ref_fused[i].valid
+                        & np.isfinite(fused.disp)
+                        & (fused.disp > 0)
+                        & np.isfinite(ref_fused[i].disp)
+                        & (ref_fused[i].disp > 0)
+                    )
                     if int(both.sum()) >= 20:
                         z1 = calib.focal_px * calib.baseline_m / fused.disp[both]
                         z2 = calib.focal_px * calib.baseline_m / ref_fused[i].disp[both]
-                        object_shifts[str(m["name"])].append(float(np.median(z1) - np.median(z2)))
+                        object_shifts[name].append(float(np.median(z1) - np.median(z2)))
 
         all_err = np.concatenate(disp_errs) if disp_errs else np.array([])
         all_weak = np.concatenate(weak_errs) if weak_errs else np.array([])
@@ -238,11 +325,29 @@ def benchmark_compression(
         "settings": results,
         "frames": n,
         "fps": fps,
-        "object_masks": [str(m["name"]) for m in object_masks] if object_masks else [],
+        "object_masks": [name for name, _mask in mask_items] if object_masks else [],
     }
 
 
 def write_compression_json(path: str | Path, result: Dict[str, Any]) -> None:
     p = Path(path)
     p.parent.mkdir(parents=True, exist_ok=True)
-    p.write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
+    text = json.dumps(result, ensure_ascii=False, indent=2)
+    tmp_name: Optional[str] = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            "w", encoding="utf-8", dir=str(p.parent),
+            prefix=f".{p.name}.", suffix=".tmp", delete=False,
+        ) as fh:
+            tmp_name = fh.name
+            fh.write(text)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp_name, p)
+        tmp_name = None
+    finally:
+        if tmp_name is not None:
+            try:
+                os.unlink(tmp_name)
+            except OSError:
+                pass

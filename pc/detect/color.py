@@ -139,14 +139,24 @@ class ColorBlobDetector:
         self.class_name = class_name
 
     def detect(self, bgr: np.ndarray) -> List[Detection]:
+        if not isinstance(bgr, np.ndarray):
+            raise TypeError("bgr 必须是 numpy.ndarray")
+        if bgr.ndim != 3 or bgr.shape[2] not in (3, 4):
+            raise ValueError(
+                f"bgr 需为 HxWx3 BGR 或 HxWx4 BGRA 图像，收到 shape={bgr.shape}"
+            )
+        if bgr.dtype not in (np.uint8, np.float32):
+            raise ValueError(f"bgr dtype 仅支持 uint8 或 float32，收到 {bgr.dtype}")
+        h, w = bgr.shape[:2]
+        if h == 0 or w == 0:
+            return []
         if bgr.dtype != np.uint8:
             # 非 8U 输入的 HSV 值域不同（例如 float32 的 H 为 0..360），走原实现保证逐项一致。
             return self._detect_reference(bgr)
-        h, w = bgr.shape[:2]
-        hsv = cv2.cvtColor(bgr, cv2.COLOR_BGR2HSV)
         if h < 8 or w < 8:
             # 连通域必须同时满足 bw>=8 且 bh>=8；宽或高不足 8 时参考实现必然无检测。
             return []
+        hsv = cv2.cvtColor(bgr, cv2.COLOR_BGR2HSV)
         min_area = self.min_area_ratio * w * h
         candidates: List[Tuple[float, float, float, float, float]] = []
         for mask in _bin_masks(hsv, self.sat_min, self.val_min):

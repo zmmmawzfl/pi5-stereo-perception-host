@@ -19,9 +19,25 @@ def clamp(value: float, low: float, high: float) -> float:
 
 def clamp_twist(linear: float, angular: float, max_linear: float,
                 max_angular: float) -> Tuple[float, float]:
-    """限幅，避免 bench/底盘收到超速指令。"""
-    return (clamp(float(linear), -max_linear, max_linear),
-            clamp(float(angular), -max_angular, max_angular))
+    """限幅，避免 bench/底盘收到超速指令。
+
+    非有限速度（NaN/inf）按 0 处理，避免 Python min/max 比较语义把 NaN
+    夹成上限（满速）；上限本身必须是有限非负数，否则抛 ValueError。
+    """
+    lim_linear = float(max_linear)
+    lim_angular = float(max_angular)
+    if not math.isfinite(lim_linear) or lim_linear < 0.0:
+        raise ValueError(f"max_linear 必须是有限非负数，收到 {max_linear!r}")
+    if not math.isfinite(lim_angular) or lim_angular < 0.0:
+        raise ValueError(f"max_angular 必须是有限非负数，收到 {max_angular!r}")
+    lin = float(linear)
+    ang = float(angular)
+    if not math.isfinite(lin):
+        lin = 0.0
+    if not math.isfinite(ang):
+        ang = 0.0
+    return (clamp(lin, -lim_linear, lim_linear),
+            clamp(ang, -lim_angular, lim_angular))
 
 
 def wrap_angle(angle: float) -> float:
@@ -56,4 +72,3 @@ def watchdog_stale(now: float, last_cmd: Optional[float], timeout_s: float) -> b
     if timeout_s <= 0.0:
         return False
     return last_cmd is None or (now - last_cmd) > timeout_s
-

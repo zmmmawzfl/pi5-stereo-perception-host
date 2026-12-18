@@ -37,7 +37,6 @@ def colored_pointcloud(
     h, w = fused.disp.shape
     f = calib.focal_px
     cx, cy = calib.cx, calib.cy
-    ys, xs = np.broadcast_arrays(*np.ogrid[0:h:stride, 0:w:stride])
     disp = fused.disp[::stride, ::stride]
     valid = fused.valid[::stride, ::stride] & (disp > 0)
     Z = f * calib.baseline_m / disp[valid]
@@ -46,10 +45,45 @@ def colored_pointcloud(
     keep = np.zeros_like(valid)
     keep[valid] = near
     Z = Z[near]
-    X = (xs[keep] - cx) * Z / f
-    Y = (ys[keep] - cy) * Z / f
+    hp, wp = keep.shape
+    # 快速路径：一次 flatnonzero 同时得到采样网格的行/列，颜色按采样网格的
+    # 线性索引 take（连续 gather，比 3D 布尔索引快数倍）。与旧表达式
+    # xs[keep]/ys[keep]、left[::stride, ::stride][keep] 的顺序和数值逐位一致；
+    # 非连续/非常规形状输入回退旧路径以保持原有行为与异常。
+    # 要求左图与视差图尺寸逐像素相同（ceil 尺寸相同但宽度不同时，旧
+    # left[::stride, ::stride] 的线性索引与快速路径不同，必须回退）。
+    fast = (
+        stride > 0
+        and left_bgr.ndim == 3
+        and left_bgr.shape[2] == 3
+        and left_bgr.shape[0] == h
+        and left_bgr.shape[1] == w
+        and left_bgr.flags["C_CONTIGUOUS"]
+    )
+    if fast:
+        flat = np.flatnonzero(keep)
+        if not flat.size:
+            ys = xs = np.empty(0, dtype=np.int64)
+            colors = left_bgr.reshape(-1, 3).take(flat, axis=0)
+        elif stride == 1:
+            ys = flat // w
+            xs = flat - ys * w
+            colors = left_bgr.reshape(-1, 3).take(flat, axis=0)
+        else:
+            ys_s, xs_s = np.divmod(flat, wp)
+            ys = ys_s * stride
+            xs = xs_s * stride
+            colors = left_bgr.reshape(-1, 3).take(
+                ys_s * (stride * w) + xs, axis=0
+            )
+        X = (xs - cx) * Z / f
+        Y = (ys - cy) * Z / f
+    else:
+        ys, xs = np.broadcast_arrays(*np.ogrid[0:h:stride, 0:w:stride])
+        X = (xs[keep] - cx) * Z / f
+        Y = (ys[keep] - cy) * Z / f
+        colors = left_bgr[::stride, ::stride][keep].reshape(-1, 3)
     points = np.stack((X, Y, Z), axis=1, dtype=np.float32)
-    colors = left_bgr[::stride, ::stride][keep].reshape(-1, 3)
     if voxel_size_m and voxel_size_m > 0:
         points, colors = voxel_downsample(points, colors, voxel_size_m)
     return points, colors
@@ -69,11 +103,15 @@ def voxel_downsample(
     if pts.ndim != 2 or pts.shape[1] != 3 or cols.shape != pts.shape:
         raise ValueError(f"points/colors 形状不匹配: {pts.shape} vs {cols.shape}")
 
+    n = len(pts)
     keys = pts / float(voxel_size_m)
     np.floor(keys, out=keys)
-    new_group = np.empty(len(pts), dtype=bool)
+    new_group = np.empty(n, dtype=bool)
     new_group[0] = True
-    if keys.min() >= -512 and keys.max() < 512:
+    lo = keys.min()
+    hi = keys.max()
+    fallback = False
+    if lo >= -512 and hi < 512:
         # 每轴 1024 个连续整数：(x*1024+y)*1024+z 不溢出 int32、无碰撞，
         # 高位每加 1 都大于全部低位的跨度，含负索引也与 (x,y,z) 字典序相同。
         keys = keys.astype(np.int32)
@@ -81,20 +119,69 @@ def voxel_downsample(
         order = np.argsort(packed, kind="stable")  # 同体素内保留原顺序，关系到 float32 累加
         sorted_keys = packed[order]
         np.not_equal(sorted_keys[1:], sorted_keys[:-1], out=new_group[1:])
+    elif lo >= -(1 << 20) and hi < (1 << 20):
+        # 5 mm 点云的 z 体素索引能到 ~1200，[-512, 512) 装不下，但仍在
+        # ±2^20 内：每轴 21 bit 拼进 int64，无碰撞且与 (x,y,z) 字典序一致，
+        # 可以继续用 radix 稳定排序，不必退到 int64 lexsort。
+        base = 1 << 21
+        keys = keys.astype(np.int64)
+        packed = (keys[:, 0] * base + keys[:, 1]) * base + keys[:, 2]
+        order = np.argsort(packed, kind="stable")
+        sorted_keys = packed[order]
+        np.not_equal(sorted_keys[1:], sorted_keys[:-1], out=new_group[1:])
     else:
         # 大范围、NaN/Inf 等仍使用原 int64 转换、排序及异常语义。
+        fallback = True
         keys = keys.astype(np.int64)
         order = np.lexsort((keys[:, 2], keys[:, 1], keys[:, 0]))
         sorted_keys = keys[order]
         new_group[1:] = np.any(sorted_keys[1:] != sorted_keys[:-1], axis=1)
     starts = np.flatnonzero(new_group)
-    counts = np.diff(np.append(starts, len(pts))).astype(np.float64)
-
-    psum = np.add.reduceat(pts.take(order, axis=0), starts, axis=0).astype(np.float64)
-    csum = np.add.reduceat(cols.take(order, axis=0), starts, axis=0, dtype=np.float64)
-
-    out_points = (psum / counts[:, None]).astype(np.float32)
-    out_colors = np.clip(np.rint(csum / counts[:, None]), 0, 255).astype(np.uint8)
+    ng = len(starts)
+    # 组大小：只算差值，避免 append+diff 的额外整块拷贝。
+    counts = np.empty(ng, dtype=np.int64)
+    counts[:-1] = starts[1:] - starts[:-1]
+    counts[-1] = n - starts[-1]
+    po = pts.take(order, axis=0)
+    co = cols.take(order, axis=0)
+    if n < 50000:
+        # 小点云按原路径逐体素 reduceat；新路径的固定开销在这里不划算。
+        counts_f = counts.astype(np.float64)
+        psum = np.add.reduceat(po, starts, axis=0).astype(np.float64)
+        csum = np.add.reduceat(co, starts, axis=0, dtype=np.float64)
+        out_points = (psum / counts_f[:, None]).astype(np.float32)
+        out_colors = np.clip(np.rint(csum / counts_f[:, None]), 0, 255).astype(np.uint8)
+        return out_points, out_colors
+    # 多数体素只有一个点（5 mm 实测 ~84%）：单点组直接取排序后的原值/原色，
+    # 只对多点组做连续 gather + reduceat；单点组结果与原值逐位相同。
+    multi = counts != 1
+    if not multi.any():
+        # 非 fallback 档位（键范围有限）保证输入无 NaN，无需扫描；fallback 档位
+        # 里旧路径对单点组也做 reduceat(f32)→float64→/1.0→float32，有限值/-0/Inf
+        # 逐位不变，但 signaling NaN 会被 quiet，含 NaN 时照做以保持逐字节一致。
+        if fallback and np.isnan(po).any():
+            po = (po.astype(np.float64) / 1.0).astype(np.float32)
+        return po, co
+    out_points = po.take(starts, axis=0)
+    out_colors = co.take(starts, axis=0)
+    if fallback and np.isnan(out_points).any():
+        # 同 all-single：单点组里的 signaling NaN 在旧路径会经 float64 被 quiet。
+        out_points = (out_points.astype(np.float64) / 1.0).astype(np.float32)
+    idx_m = np.flatnonzero(multi)
+    cnt_m = counts[idx_m]
+    elem_m = np.repeat(multi, counts)
+    mp = np.flatnonzero(elem_m)
+    # 多点组在排序数组里连续；用整型位置 take（而非布尔掩码索引）更快。
+    pm = po.take(mp, axis=0)
+    cm = co.take(mp, axis=0)
+    starts_el = np.cumsum(cnt_m) - cnt_m
+    counts_m = cnt_m[:, None].astype(np.float64)
+    psum_m = np.add.reduceat(pm, starts_el, axis=0).astype(np.float64)
+    out_points[idx_m] = (psum_m / counts_m).astype(np.float32)
+    csum_m = np.add.reduceat(cm, starts_el, axis=0, dtype=np.float64)
+    out_colors[idx_m] = np.clip(
+        np.rint(csum_m / counts_m), 0, 255
+    ).astype(np.uint8)
     return out_points, out_colors
 
 
@@ -169,11 +256,15 @@ def exclude_points_in_boxes(
         return pts.copy(), cols.copy()
     z = pts[:, 2].astype(np.float64, copy=False)
     front = z > 1e-6
-    u = np.full(len(pts), -1.0, dtype=np.float64)
-    v = np.full(len(pts), -1.0, dtype=np.float64)
+    # 先对全体点算 u/v（整块连续运算；旧写法对 front 子集做布尔 gather/scatter，
+    # 172k 点时反而慢 3 倍），再把非 front 点覆盖回旧语义的 -1.0。
+    # 乘法仍保持 float32（focal_px 为 Python float，NEP50 下与 float32 数组相乘
+    # 仍为 float32）、除法与加法为 float64，与旧表达式逐位一致。
     with np.errstate(divide="ignore", invalid="ignore"):
-        u[front] = calib.focal_px * pts[front, 0] / z[front] + calib.cx
-        v[front] = calib.focal_px * pts[front, 1] / z[front] + calib.cy
+        u = calib.focal_px * pts[:, 0] / z + calib.cx
+        v = calib.focal_px * pts[:, 1] / z + calib.cy
+    u[~front] = -1.0
+    v[~front] = -1.0
     keep = np.ones(len(pts), dtype=bool)
     m = float(margin_px)
     for box in boxes_xyxy:
@@ -182,7 +273,12 @@ def exclude_points_in_boxes(
         y1, y2 = min(y1, y2), max(y1, y2)
         inside = front & (u >= x1 - m) & (u <= x2 + m) & (v >= y1 - m) & (v <= y2 + m)
         keep &= ~inside
-    return pts[keep].copy(), cols[keep].copy()
+    # 框没删点（常见）时整块拷贝即可；否则 flatnonzero + take 比布尔行索引快，
+    # 且同样返回新的独立数组（不再多做一次 .copy()）。
+    idx = np.flatnonzero(keep)
+    if len(idx) == len(pts):
+        return pts.copy(), cols.copy()
+    return pts.take(idx, axis=0), cols.take(idx, axis=0)
 
 
 def write_ply(path: str | Path, points: np.ndarray, colors: np.ndarray) -> Path:

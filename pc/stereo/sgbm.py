@@ -260,9 +260,19 @@ class SGBMMatcher:
         return np.rint(up.astype(np.float32, copy=False) * factor).astype(np.int16)
 
     def _restore(
-        self, small: np.ndarray, small_valid: np.ndarray, geo: _Geometry
+        self,
+        small: np.ndarray,
+        small_valid: np.ndarray,
+        geo: _Geometry,
+        *,
+        prevalidated: bool = False,
     ) -> Tuple[np.ndarray, np.ndarray]:
-        """把工作分辨率视差还原到原图坐标；无效像素统一为 0。"""
+        """把工作分辨率视差还原到原图坐标；无效像素统一为 0。
+
+        prevalidated=True 表示 small 已是 C 连续 float32、small_valid 已是 bool，
+        且调用方已把无效像素置 0；仅当无需 resize（形状已等于目标 ROI 尺寸）时
+        跳过重复的 isfinite/>0 全图扫描与清零，输出与默认校验路径逐位一致。
+        """
         size = (geo.cw, geo.ch)
         if small.shape[::-1] != size:
             disp = cv2.resize(small.astype(np.float32, copy=False), size, interpolation=cv2.INTER_LINEAR)
@@ -275,8 +285,9 @@ class SGBMMatcher:
             # 原地屏蔽无效值，调用方之后不再使用 small/small_valid。
             disp = small if small.dtype == np.float32 and small.flags.c_contiguous else small.astype(np.float32, order="C")
             valid = small_valid if small_valid.dtype == bool and small_valid.flags.c_contiguous else small_valid.astype(bool, order="C")
-        valid &= np.isfinite(disp) & (disp > 0.0)
-        disp[~valid] = 0.0
+        if not (prevalidated and small.shape[::-1] == size):
+            valid &= np.isfinite(disp) & (disp > 0.0)
+            disp[~valid] = 0.0
 
         if (geo.x0, geo.y0, geo.cw, geo.ch) == (0, 0, geo.full_w, geo.full_h):
             return disp, valid
@@ -303,8 +314,16 @@ class SGBMMatcher:
         work_l, work_r = self._prepare(gl, gr, geo)
         work_w, work_h = int(work_l.shape[1]), int(work_l.shape[0])
         raw_l = self.matcher.compute(work_l, work_r)
-        disp_small = np.divide(raw_l, 16.0, dtype=np.float32)
-        valid_small = np.isfinite(disp_small) & (disp_small > 0.0)
+        raw_l_i16 = raw_l.dtype == np.int16
+        if raw_l_i16:
+            # 1/16 是 2 的幂，float32 下 astype+乘与 divide(..., 16) 逐位一致；
+            # 先保留无效像素的原始值，确保 WLS 的 cur_max 与旧路径语义一致。
+            disp_small = raw_l.astype(np.float32)
+            disp_small *= np.float32(1.0 / 16.0)
+            valid_small = raw_l > 0
+        else:
+            disp_small = np.divide(raw_l, 16.0, dtype=np.float32)
+            valid_small = np.isfinite(disp_small) & (disp_small > 0.0)
         meta = {"raw_scale": 16.0, "used_wls": False, "scale": self.scale,
                 "roi": self.cfg.roi_xywh, "work_size": [work_w, work_h],
                 "lr_scale": self.lr_scale}
@@ -368,21 +387,54 @@ class SGBMMatcher:
                 disp_small, valid_small, self.cfg.median_ksize
             )
 
-        disp, valid = self._restore(disp_small, valid_small, geo)
+        # 仅在 int16 快路径、未被 WLS/median 改写且无需 resize 时预清零并跳过
+        # _restore 的重复校验；其余路径保持原有行为以避免改变插值/边界语义。
+        work_shape = (geo.cw, geo.ch)
+        if (
+            raw_l_i16
+            and not meta["used_wls"]
+            and self.postprocess != "median"
+            and disp_small.shape[::-1] == work_shape
+        ):
+            np.copyto(disp_small, 0.0, where=~valid_small)
+            disp, valid = self._restore(
+                disp_small, valid_small, geo, prevalidated=True
+            )
+        else:
+            disp, valid = self._restore(disp_small, valid_small, geo)
 
         right_disp: Optional[np.ndarray] = None
         right_valid: Optional[np.ndarray] = None
         if raw_r is not None:
             # 右目参考视差为负值（匹配点在右侧），取绝对值方便比较
-            rd = np.negative(raw_r, dtype=np.float32)
-            rd /= 16.0
+            raw_r_i16 = raw_r.dtype == np.int16
+            if raw_r_i16:
+                rd = raw_r.astype(np.float32)
+                rd *= np.float32(-1.0 / 16.0)
+            else:
+                rd = np.negative(raw_r, dtype=np.float32)
+                rd /= 16.0
             if lr_info is not None:
                 # raw_r 是 LR 图像素单位（1/16 px）；先乘 work_w/lr_w 换回 work
                 # 像素单位，再按与左目一致的 work 像素量程 num_disparities 判有效，
                 # 随后 _restore 走与左目完全相同的上采样/除 scale 路径还原到原图。
                 rd *= float(work_w) / float(lr_info[0])
-            rv = (raw_r < 0) & (rd > 0) & (rd < self.cfg.num_disparities)
-            right_disp, right_valid = self._restore(rd, rv, geo)
+                rv = (raw_r < 0) & (rd > 0) & (rd < self.cfg.num_disparities)
+            elif raw_r_i16:
+                # raw_r<0 时 rd=-raw_r/16 恒 >0；rd<num_disparities 等价于
+                # raw_r > -16*num_disparities，避免整图 float 比较/除法。
+                rv = (raw_r < 0) & (raw_r > -16 * int(self.cfg.num_disparities))
+            else:
+                rv = (raw_r < 0) & (rd > 0) & (rd < self.cfg.num_disparities)
+            if rd.shape[::-1] == work_shape:
+                # 无 resize 时先清零无效值再走 prevalidated 快路径；有 resize 时
+                # 必须保留原值供 INTER_LINEAR 插值并交给 _restore 事后校验。
+                np.copyto(rd, 0.0, where=~rv)
+                right_disp, right_valid = self._restore(
+                    rd, rv, geo, prevalidated=True
+                )
+            else:
+                right_disp, right_valid = self._restore(rd, rv, geo)
 
         latency = (time.perf_counter() - t0) * 1000.0
         meta["num_disparities"] = self.cfg.num_disparities

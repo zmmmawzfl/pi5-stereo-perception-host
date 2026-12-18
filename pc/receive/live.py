@@ -10,7 +10,9 @@ from __future__ import annotations
 import argparse
 import collections
 import json
+import queue
 import sys
+import threading
 import time
 from pathlib import Path
 from typing import Optional
@@ -33,6 +35,121 @@ from shared.stats import summarize
 # 低照度只做告警，不改帧率/曝光。8/255 约为室内正常画面的 1/10，
 # 0.35 lux 白墙实测约 2.7，会稳定落在告警区。
 LOW_LIGHT_MEAN = 8.0
+
+
+class _OverlaySaver:
+    """每 N 帧的 overlay/source PNG 落盘放到独立线程。
+
+    draw_objects + source_map + 两次 PNG 编码在 Pi 上约 25 ms，留在结果消费
+    线程里会每 30 帧抖一次 age；这里用深度 2 的队列异步写，队列满时阻塞提交
+    方以保持落盘顺序、不丢文件。关闭时排空队列。
+    """
+
+    def __init__(self, out: Path, queue_depth: int = 2) -> None:
+        self._out = Path(out)
+        self._queue: queue.Queue = queue.Queue(maxsize=max(1, int(queue_depth)))
+        self._thread = threading.Thread(
+            target=self._run, name="overlay-saver", daemon=True)
+        self._error: Optional[BaseException] = None
+        self._thread.start()
+
+    def submit(self, frame: int, result, calib) -> None:
+        self._queue.put((frame, result, calib))
+
+    def close(self) -> None:
+        self._queue.put(None)
+        self._thread.join()
+
+    def _run(self) -> None:
+        while True:
+            job = self._queue.get()
+            if job is None:
+                return
+            if self._error is not None:
+                continue  # 已失败：继续排空，避免 submit/close 卡死
+            frame, result, calib = job
+            try:
+                cv2.imwrite(str(self._out / f"overlay_{frame:05d}.png"),
+                            draw_objects(result.rectified_left, result.objects, calib))
+                cv2.imwrite(str(self._out / f"source_{frame:05d}.png"),
+                            source_map(result.fused))
+            except BaseException as exc:  # 保存失败只报错，不拖垮 live
+                self._error = exc
+                print(f"[live] 保存 overlay 失败: {exc}", file=sys.stderr, flush=True)
+
+
+def _pump(feed, pool, handle, limit: int, on_first=None) -> None:
+    """主线程取帧并提交，独立线程按完成顺序处理结果。
+
+    旧主循环阻塞在 'for item in feed' 取下一帧，期间已完成的结果只能等下一
+    帧到达才被 handle，输入抖动会直接抬高 age_ms。这里把结果消费放到独立线
+    程：pipeline 一出结果就立刻 handle，主线程继续取帧/提交。在飞帧数仍用
+    信号量限制在 limit（旧值 max(2, workers)），输出顺序仍按 pool 完成顺序，
+    和旧实现一致。
+    """
+    limit = max(1, int(limit))
+    sem = threading.Semaphore(limit)
+    stop = threading.Event()
+    error: list[Optional[BaseException]] = [None]
+
+    def consume() -> None:
+        while not stop.is_set():
+            try:
+                outcome = pool.get(timeout_s=0.02)
+            except BaseException as exc:
+                error[0] = exc
+                sem.release()
+                return
+            if outcome is None:
+                continue
+            if stop.is_set():
+                return
+            try:
+                handle(outcome)
+            except BaseException as exc:
+                error[0] = exc
+                sem.release()
+                return
+            sem.release()
+
+    consumer = threading.Thread(target=consume, name="live-handler", daemon=True)
+    consumer.start()
+    first = True
+    normal_end = False
+    try:
+        iterator = iter(feed)
+        while True:
+            # 先等到空位再从 feed 取下一帧（与旧主循环取帧时机一致）。若先取帧
+            # 再等空位，这帧会被攥在手里，期间输入线程继续解码并丢旧帧，等到的
+            # 反而是更旧的帧，age 明显变差（实测 p50 多 400 ms 以上）。
+            sem.acquire()
+            if error[0] is not None:
+                sem.release()
+                break
+            try:
+                item = next(iterator)
+            except StopIteration:
+                sem.release()
+                normal_end = True
+                break
+            except BaseException:
+                sem.release()
+                raise
+            if first and on_first is not None:
+                on_first(item)
+            first = False
+            pool.submit(item)
+        if normal_end:
+            # feed 正常结束：拿满 limit 个许可即所有在飞结果都已 handle。
+            for _ in range(limit):
+                sem.acquire()
+                if error[0] is not None:
+                    break
+    finally:
+        stop.set()
+        consumer.join(timeout=10.0)
+    if error[0] is not None:
+        raise error[0]
 
 
 def main(argv: Optional[list[str]] = None) -> int:
@@ -126,6 +243,7 @@ def main(argv: Optional[list[str]] = None) -> int:
             queue_depth=2,
         ).start()
     pool = PipelinePool(pipelines, queue_depth=1).start()
+    overlay_saver = _OverlaySaver(out) if args.save_every else None
 
     frames = 0
     low_light_frames = 0
@@ -224,10 +342,8 @@ def main(argv: Optional[list[str]] = None) -> int:
                     "low_light": low_light,
                 },
             )
-        if args.save_every and frames % args.save_every == 0:
-            cv2.imwrite(str(out / f"overlay_{frames:05d}.png"),
-                        draw_objects(result.rectified_left, result.objects, calib))
-            cv2.imwrite(str(out / f"source_{frames:05d}.png"), source_map(result.fused))
+        if overlay_saver is not None and frames % args.save_every == 0:
+            overlay_saver.submit(frames, result, calib)
         if frames % 30 == 0:
             print(
                 f"[live] pair={item.pair_id} worker={outcome.worker} "
@@ -235,25 +351,21 @@ def main(argv: Optional[list[str]] = None) -> int:
                 flush=True,
             )
 
-    pending = 0
+    def mark_first(_item) -> None:
+        nonlocal t_start
+        if t_start is None:
+            t_start = time.time()
+
     try:
-        for item in feed:
-            if t_start is None:
-                t_start = time.time()
-            pool.submit(item)
-            pending += 1
-            while pending >= max(2, workers):
-                handle(pool.get())
-                pending -= 1
-        while pending:
-            handle(pool.get())
-            pending -= 1
+        _pump(feed, pool, handle, max(2, workers), on_first=mark_first)
     except KeyboardInterrupt:
         print("\n[live] 中断", flush=True)
     finally:
         pool.close()
         if cloud_worker is not None:
             cloud_worker.close()
+        if overlay_saver is not None:
+            overlay_saver.close()
         objects_fh.close()
         if preview_worker is not None:
             preview_worker.close()

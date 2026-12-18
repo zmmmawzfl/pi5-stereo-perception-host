@@ -89,8 +89,19 @@ class PipelinePool:
             raise RuntimeError("PipelinePool 已关闭")
         self._inputs.put(pair)
 
-    def get(self) -> PoolItem:
-        item = self._output.get()
+    def get(self, timeout_s: Optional[float] = None) -> Optional[PoolItem]:
+        """取一个结果；timeout_s 给定时超时返回 None（默认阻塞）。
+
+        超时接口给独立结果消费线程用：它需要周期性醒来检查停止标志，
+        而阻塞取结果在有帧到达时会立即被唤醒，不增加帧延迟。
+        """
+        if timeout_s is None:
+            item = self._output.get()
+        else:
+            try:
+                item = self._output.get(timeout=max(0.0, float(timeout_s)))
+            except queue.Empty:
+                return None
         if isinstance(item, BaseException):
             raise item
         return item
@@ -156,16 +167,23 @@ class CloudWorker:
     def submit(self, key: int, result: Any) -> None:
         if self._closed:
             return
-        while True:
-            try:
-                self._input.put((key, result), timeout=0.05)
-                return
-            except queue.Full:
-                try:
-                    self._input.get_nowait()
-                    self._dropped += 1
-                except queue.Empty:
-                    pass
+        # 不阻塞调用方（live 的结果消费线程）：队列满时立即丢最旧的待算帧。
+        # 旧实现在满队列上 put(timeout=0.05) 最多会卡住提交方 50 ms，云慢时
+        # 直接把结果消费拖住；丢旧留新与 PreviewWorker 的策略一致。
+        try:
+            self._input.put_nowait((key, result))
+            return
+        except queue.Full:
+            pass
+        try:
+            self._input.get_nowait()
+            self._dropped += 1
+        except queue.Empty:
+            pass
+        try:
+            self._input.put_nowait((key, result))
+        except queue.Full:  # pragma: no cover - 单消费者下几乎不会发生
+            self._dropped += 1
 
     def get(self, key: int, timeout_s: float = 0.0) -> Optional[Tuple[Any, Any]]:
         deadline = time.monotonic() + max(0.0, timeout_s)

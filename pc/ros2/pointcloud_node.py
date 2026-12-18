@@ -54,9 +54,14 @@ def _ros_byte_array(data: np.ndarray) -> array:
 
 def _pack_pointcloud2(PointCloud2, PointField, points: np.ndarray, colors: np.ndarray,
                       frame_id: str, stamp, cloud_colors: str = "separate") -> object:
-    """把 (N,3) float32 点 + (N,3) BGR uint8 打包成 PointCloud2。"""
-    pts = np.asarray(points, dtype=np.float32).reshape(-1, 3)
-    cols = np.asarray(colors, dtype=np.uint8).reshape(-1, 3)
+    """把 (N,3) float32 点 + (N,3) BGR uint8 打包成 PointCloud2。
+
+    16 字节记录 x/y/z + 4 字节颜色/填充：直接按 (N,16) 字节缓冲写入，x/y/z
+    用 uint32 视图整块复制、颜色拼成一个 uint32，少 6 遍结构化字段的跨步
+    赋值；小端主机上与旧 <f4 布局逐字节一致（测试覆盖大端输入/NaN payload）。
+    """
+    pts = np.ascontiguousarray(points, dtype=np.float32).reshape(-1, 3)
+    cols = np.ascontiguousarray(colors, dtype=np.uint8).reshape(-1, 3)
     n = len(pts)
     msg = PointCloud2()
     msg.header.stamp = stamp
@@ -69,7 +74,6 @@ def _pack_pointcloud2(PointCloud2, PointField, points: np.ndarray, colors: np.nd
         PointField(name="z", offset=8, datatype=PointField.FLOAT32, count=1),
     ]
     if cloud_colors == "separate":
-        first, last = "r", "b"
         fields.extend([
             PointField(name="r", offset=12, datatype=PointField.UINT8, count=1),
             PointField(name="g", offset=13, datatype=PointField.UINT8, count=1),
@@ -77,7 +81,6 @@ def _pack_pointcloud2(PointCloud2, PointField, points: np.ndarray, colors: np.nd
         ])
     elif cloud_colors == "packed-rgb":
         # 小端 uint32 0x00RRGGBB：记录中的四个字节为 B、G、R、0。
-        first, last = "b", "r"
         fields.append(PointField(name="rgb", offset=12, datatype=PointField.UINT32, count=1))
     else:
         raise ValueError(f"不支持的点云颜色格式 {cloud_colors!r}")
@@ -87,14 +90,38 @@ def _pack_pointcloud2(PointCloud2, PointField, points: np.ndarray, colors: np.nd
     msg.row_step = msg.point_step * n
     msg.is_dense = True
     if n:
-        data = np.zeros(n, dtype=[("x", "<f4"), ("y", "<f4"), ("z", "<f4"),
-                                  (first, "u1"), ("g", "u1"), (last, "u1"), ("pad", "u1")])
-        data["x"], data["y"], data["z"] = pts[:, 0], pts[:, 1], pts[:, 2]
-        # 输入始终是 BGR；写入同名颜色，只由记录布局决定字节顺序。
-        data["r"], data["g"], data["b"] = cols[:, 2], cols[:, 1], cols[:, 0]
-        msg.data = _ros_byte_array(data)
+        # 直接在自己的 array('B') 缓冲上按记录写字节：省掉 numpy 临时缓冲 +
+        # frombytes 的整块拷贝。xyz 显式按小端 <f4 写（小端主机上 astype 零拷贝，
+        # 大端主机也保证与旧 <f4 布局逐字节一致），颜色写入记录第 12..14 字节、
+        # 第 15 字节保持 0：
+        #   separate  → bytes[12:15] = r,g,b（输入 BGR 反转）
+        #   packed-rgb→ bytes[12:15] = B,G,R（小端 u32 0x00RRGGBB）
+        payload = array("B", [0]) * (n * 16)
+        raw = np.frombuffer(payload, dtype=np.uint8).reshape(n, 16)
+        raw[:, :12] = pts.astype("<f4", copy=False).view(np.uint8).reshape(n, 12)
+        if cloud_colors == "separate":
+            raw[:, 12:15] = cols[:, ::-1]
+        else:
+            raw[:, 12:15] = cols
+        msg.data = payload
     else:
         msg.data = array("B")
+    return msg
+
+
+def _clone_pointcloud2(PointCloud2, src) -> object:
+    """复制已打包的 PointCloud2（data 独立拷贝），用于避障点云复用全景点云。"""
+    msg = PointCloud2()
+    msg.header.stamp = src.header.stamp
+    msg.header.frame_id = src.header.frame_id
+    msg.height = src.height
+    msg.width = src.width
+    msg.fields = list(src.fields)
+    msg.is_bigendian = src.is_bigendian
+    msg.point_step = src.point_step
+    msg.row_step = src.row_step
+    msg.is_dense = src.is_dense
+    msg.data = src.data[:]
     return msg
 
 
@@ -175,9 +202,23 @@ def _pack_image(Image, img: np.ndarray, encoding: str, frame_id: str, stamp) -> 
         msg.height, msg.width = img.shape[:2]
         msg.encoding = "16UC1"
         msg.step = int(img.shape[1] * 2)
-        mm = np.nan_to_num(img, nan=0.0, posinf=0.0, neginf=0.0)
-        mm = np.clip(mm * 1000.0, 0, 65535).astype(np.uint16)
-        msg.data = _ros_byte_array(np.ascontiguousarray(mm))
+        if (img.dtype == np.float32 and img.ndim == 2 and img.size
+                and img.flags["C_CONTIGUOUS"]):
+            # 常见路径（depth 为本机 float32 连续数组）：直接写进自己的
+            # array('B') 的 uint16 视图，省掉 u16 临时数组与一次整块拷贝；
+            # 截断/裁剪/NaN 语义与原 nan_to_num→clip→astype 逐字节一致。
+            payload = array("B", [0]) * (img.size * 2)
+            view = np.frombuffer(payload, dtype=np.uint16).reshape(img.shape)
+            mm = img.copy()
+            np.nan_to_num(mm, copy=False, nan=0.0, posinf=0.0, neginf=0.0)
+            mm *= 1000.0
+            np.clip(mm, 0.0, 65535.0, out=mm)
+            np.copyto(view, mm, casting="unsafe")
+            msg.data = payload
+        else:
+            mm = np.nan_to_num(img, nan=0.0, posinf=0.0, neginf=0.0)
+            mm = np.clip(mm * 1000.0, 0, 65535).astype(np.uint16)
+            msg.data = _ros_byte_array(np.ascontiguousarray(mm))
     elif encoding == "mono8":
         if img.ndim != 2:
             raise ValueError(f"mono8 需要二维图像，收到 {img.shape}")
@@ -337,18 +378,25 @@ def run(args: argparse.Namespace) -> int:
             result, calib, stride=stride,
             max_depth_m=cfg.pointcloud.max_depth_m, voxel_size_m=voxel,
         )
-        cloud_pub.publish(_pack_pointcloud2(
+        cloud_msg = _pack_pointcloud2(
             PointCloud2, PointField, points, colors, frame_id, stamp, cloud_colors=cloud_colors,
-        ))
+        )
+        cloud_pub.publish(cloud_msg)
         if obstacle_pub is not None:
             bad_boxes = [o.bbox_2d for o in result.objects if not o.reliable]
-            obstacle_points, obstacle_colors = exclude_points_in_boxes(
-                points, colors, calib, bad_boxes, cfg.pointcloud.obstacle_box_margin_px,
-            )
-            obstacle_pub.publish(_pack_pointcloud2(
-                PointCloud2, PointField, obstacle_points, obstacle_colors, frame_id, stamp,
-                cloud_colors=cloud_colors,
-            ))
+            if bad_boxes:
+                obstacle_points, obstacle_colors = exclude_points_in_boxes(
+                    points, colors, calib, bad_boxes, cfg.pointcloud.obstacle_box_margin_px,
+                )
+                obstacle_msg = _pack_pointcloud2(
+                    PointCloud2, PointField, obstacle_points, obstacle_colors, frame_id, stamp,
+                    cloud_colors=cloud_colors,
+                )
+            else:
+                # 没有不可靠框时 exclude 不改变点/色，避障云与全景点云逐字节相同：
+                # 直接复制已打包的 payload（约 2 ms），不再重复打包（约 12 ms）。
+                obstacle_msg = _clone_pointcloud2(PointCloud2, cloud_msg)
+            obstacle_pub.publish(obstacle_msg)
         if object_cloud_pub is not None:
             parts, part_colors, part_ids = [], [], []
             for oid, obj in enumerate(result.objects):

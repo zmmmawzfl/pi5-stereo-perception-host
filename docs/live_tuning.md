@@ -197,6 +197,15 @@ ssh -N -L 127.0.0.1:8080:127.0.0.1:8080 <USER>@<HOST_IP>
 - 优化集中在逐位等价实现：对象聚合地面 RANSAC、彩色检测、LR/融合、亚像素与时域滤波；`sgbm.lr_scale` 为默认关闭的可选实验项，开启后覆盖/点云下降，不建议默认启用。
 - 在线（Pi 推流、3 路、七格预览）尚未用新代码复测，下面仍保留 2026-12-13 的在线实测数字。
 
+## 2026-12-18 第二轮优化
+
+- 固定 30 对录制帧（Mac M2，`--opencv-threads 2`，改前 `d187208` 与改后同一代码树交替 3 轮）：process p50 31.08→27.79 ms，p95 32.87→29.28 ms，mean 31.02→27.85 ms，32.24→35.91 FPS；30/30 `check.frames` 逐项一致。
+- 阶段 p50 变化（ms）：sgbm 16.45→15.88、subpixel 3.90→3.04、temporal 2.08→1.80、aggregate 5.16→3.81，其余阶段基本不变（rectify 0.40、fuse 1.48→1.50、detect 0.87、depth 0.29）。
+- 本轮改动：对象聚合 RANSAC 三元组状态缓存/惰性地面点云/精确分位数快路径；SGBM 包装层 int16 快路径与 `_restore` 预校验；subpixel 单次三段 remap 与 temporal scratch/copyto；`colored_pointcloud` 颜色 gather、体素函数分档稳定排序、`exclude_points_in_boxes`、PointCloud2/图像打包、live 异步结果消费/落盘、ROS obstacle cloud 复用。
+- 点云发布：Mac `cloud_from_result` 5 mm/stride1 p50 52.20→19.21 ms（5 帧×3 轮，输出哈希 15/15 一致）；`exclude_points_in_boxes` 5.85→2.45 ms；Pi ROS publish 预算默认 48.8–53.2→41.1–44.7 ms，坏框 63.5→47.9 ms。
+- 被否决（不改默认）：scale=0.6/0.8 等降分辨率档、去掉右目 SGBM/LR、`roi_m` 裁剪、右目视差时间复用（仅静态可选档）；photometric 检查不能等价替代 LR。
+- 本轮仍保持 30 fps、默认 3 路、5 mm 点云、输出语义与精度；在线 Pi 推流尚未用最终代码复测。
+
 ## 还没解决
 
 - 30 fps 已在有线、3 路、七格异步预览下验收；Host 解码后→结果 p95 age 103 ms，低于 4 帧预算 133 ms。

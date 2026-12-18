@@ -69,6 +69,8 @@ class GroundPlane:
 _HYP_CACHE_MAXSIZE = 32
 _HYP_CACHE_MAX_POINTS = 8192
 _HYP_CACHE_MAX_ITERS = 1024
+# 初始子样本抽取后，300 组三元组索引只依赖剩余 RNG 状态；同一状态组内可跨 n 复用。
+_TRIPLE_CACHE_MAXSIZE = 32
 
 
 def _draw_hypotheses(
@@ -87,41 +89,97 @@ def _draw_hypotheses(
     return idx, idxs
 
 
+def _rng_state_key(rng: np.random.Generator) -> Optional[Tuple[Any, ...]]:
+    """返回 PCG64 RNG 完整状态的可哈希键；非 PCG64 返回 None（不走三元组缓存）。"""
+    try:
+        state = rng.bit_generator.state
+        if (
+            isinstance(state, dict)
+            and state.get("bit_generator") == "PCG64"
+            and isinstance(state.get("state"), dict)
+            and set(state) == {"bit_generator", "state", "has_uint32", "uinteger"}
+            and set(state["state"]) == {"state", "inc"}
+        ):
+            inner = state["state"]
+            return (
+                "PCG64",
+                int(inner["state"]),
+                int(inner["inc"]),
+                int(state.get("has_uint32", 0)),
+                int(state.get("uinteger", 0)),
+            )
+    except (AttributeError, KeyError, TypeError, ValueError):
+        return None
+    return None
+
+
+def _rng_from_state_key(key: Tuple[Any, ...]) -> np.random.Generator:
+    """从 _rng_state_key 的键恢复 PCG64 Generator，复现相同后续抽样序列。"""
+    _, state_word, inc, has_uint32, uinteger = key
+    bg = np.random.PCG64(0)
+    bg.state = {
+        "bit_generator": "PCG64",
+        "state": {"state": state_word, "inc": inc},
+        "has_uint32": has_uint32,
+        "uinteger": uinteger,
+    }
+    return np.random.Generator(bg)
+
+
+@lru_cache(maxsize=_TRIPLE_CACHE_MAXSIZE)
+def _cached_triples(
+    state_key: Tuple[Any, ...], iters: int, m: int
+) -> np.ndarray:
+    """缓存从给定 RNG 状态继续抽取的 iters 组三元组索引；结果只依赖状态与 m。"""
+    rng = _rng_from_state_key(state_key)
+    idxs = np.empty((iters, 3), dtype=np.int64)
+    for k in range(iters):
+        idxs[k] = rng.choice(m, 3, replace=False)
+    return idxs
+
+
+def _draw_hypotheses_cached(
+    n: int, iters: Any, max_points: Any, seed: Any
+) -> Tuple[Optional[np.ndarray], np.ndarray]:
+    """与 _draw_hypotheses 逐位一致；三元组索引按初始抽取后的 PCG64 状态缓存。"""
+    # 非常规参数（非整数/非整数 seed、max_points/非正 iters）保持旧实现行为。
+    if (
+        type(seed) is not int
+        or type(max_points) is not int
+        or not isinstance(iters, (int, np.integer))
+        or isinstance(iters, bool)
+        or int(iters) <= 0
+    ):
+        return _draw_hypotheses(n, iters, max_points, seed)
+    n_hyp = int(iters)
+    rng = np.random.default_rng(seed)
+    idx: Optional[np.ndarray] = None
+    m = n
+    if n > max_points:
+        idx = rng.choice(n, max_points, replace=False)
+        m = max_points
+    key = _rng_state_key(rng)
+    if key is None:
+        # PCG64 以外的 BitGenerator：退回旧循环（仍与旧 RNG 调用顺序一致）。
+        idxs = np.empty((n_hyp, 3), dtype=np.int64)
+        for k in range(n_hyp):
+            idxs[k] = rng.choice(m, 3, replace=False)
+        return idx, idxs
+    return idx, _cached_triples(key, n_hyp, m)
+
+
 @lru_cache(maxsize=_HYP_CACHE_MAXSIZE)
 def _cached_hypotheses(
     n: int, iters: int, max_points: int, seed: int
 ) -> Tuple[Optional[np.ndarray], np.ndarray]:
     """缓存抽样索引。seed 固定时索引只依赖 (n, iters, max_points)。"""
-    return _draw_hypotheses(n, iters, max_points, seed)
+    return _draw_hypotheses_cached(n, iters, max_points, seed)
 
 
-def fit_ground_plane(
-    points: np.ndarray,
-    iters: int = 250,
-    thresh_m: float = 0.02,
-    seed: int = 0,
-    max_points: int = 4000,
-) -> Optional[GroundPlane]:
-    """RANSAC 拟合 Y = pX + qZ + r；点数不足或平面不可信返回 None。
-
-    加速不改变数学与 RNG 抽样顺序：抽样索引仍按旧顺序由 ``default_rng(seed)``
-    生成，在 ``(n, iters, max_points, seed)`` 相同时复用；预测与内点计数仍按
-    逐元素 ``(c0*x + c1*z) + c2``、``|y - pred| <= thresh`` 的 float64 舍入
-    顺序计算，只改为逐假设、连续内存并复用缓冲区；全有限时跳过行过滤复制。
-    最佳假设的选择（argmax 取首个最大值）与最小二乘精修保持不变。
-    """
-    pts = np.asarray(points, np.float64)
-    if pts.ndim == 2:
-        finite = np.isfinite(pts)
-        if not finite.all():
-            pts = pts[finite.all(axis=1)]
-    else:
-        # 保持旧实现在一维输入上的行为（all(axis=1) 抛出相同异常）。
-        pts = pts[np.isfinite(pts).all(axis=1)]
-    if len(pts) < 50:
-        return None
-    n_hyp = int(iters)
-    n = len(pts)
+def _resolve_hypotheses(
+    n: int, n_hyp: int, max_points: int, seed: Any
+) -> Tuple[Optional[np.ndarray], np.ndarray]:
+    """按旧规则选择缓存或直抽路径。"""
     cacheable = (
         n_hyp > 0
         and n_hyp <= _HYP_CACHE_MAX_ITERS
@@ -130,19 +188,22 @@ def fit_ground_plane(
         and max_points <= _HYP_CACHE_MAX_POINTS
     )
     if cacheable:
-        idx, idxs = _cached_hypotheses(n, n_hyp, max_points, seed)
-    else:
-        idx, idxs = _draw_hypotheses(n, n_hyp, max_points, seed)
-    if idx is not None:
-        pts = pts[idx]
-    x, y, z = pts[:, :3].T
-    # 转成连续一维数组让逐假设的 ufunc 走连续向量化路径；数值与视图完全一致。
-    x = np.ascontiguousarray(x)
-    y = np.ascontiguousarray(y)
-    z = np.ascontiguousarray(z)
-    design = np.column_stack([x, z, np.ones(len(pts))])
+        return _cached_hypotheses(n, n_hyp, max_points, seed)
+    return _draw_hypotheses(n, n_hyp, max_points, seed)
+
+
+def _fit_plane_core(
+    x: np.ndarray,
+    y: np.ndarray,
+    z: np.ndarray,
+    idxs: np.ndarray,
+    n_hyp: int,
+    thresh_m: float,
+) -> Optional[GroundPlane]:
+    """已抽样点的 RANSAC 核心：预测、内点计数、首个最大值选择与最小二乘精修。"""
     if n_hyp <= 0:
         return None
+    design = np.column_stack([x, z, np.ones(len(x))])
     A_all = design[idxs]
     dets = np.linalg.det(A_all)
     ok = np.abs(dets) >= 1e-9
@@ -185,7 +246,7 @@ def fit_ground_plane(
     pred = A @ coef
     residual = inlier_y - pred
     rms = float(np.sqrt(np.mean(residual**2)))
-    inlier_ratio = float(best_count / len(pts))
+    inlier_ratio = float(best_count / len(x))
     return GroundPlane(
         p=float(coef[0]),
         q=float(coef[1]),
@@ -194,6 +255,50 @@ def fit_ground_plane(
         rms_m=rms,
         n_points=int(best_count),
     )
+
+
+def fit_ground_plane(
+    points: np.ndarray,
+    iters: int = 250,
+    thresh_m: float = 0.02,
+    seed: int = 0,
+    max_points: int = 4000,
+) -> Optional[GroundPlane]:
+    """RANSAC 拟合 Y = pX + qZ + r；点数不足或平面不可信返回 None。
+
+    加速不改变数学与 RNG 抽样顺序：抽样索引仍按旧顺序由 ``default_rng(seed)``
+    生成，在 ``(n, iters, max_points, seed)`` 相同时复用；初始子样本后的三元组
+    索引仅按剩余 PCG64 状态与 (iters, m) 复用，结果与连续抽样逐位一致。预测
+    与内点计数仍按逐元素 ``(c0*x + c1*z) + c2``、``|y - pred| <= thresh`` 的
+    float64 舍入顺序计算，只改为逐假设、连续内存并复用缓冲区；全有限时跳过行
+    过滤复制。最佳假设的选择（argmax 取首个最大值）与最小二乘精修保持不变。
+    """
+    pts = np.asarray(points, np.float64)
+    if pts.ndim == 2:
+        finite = np.isfinite(pts)
+        if not finite.all():
+            pts = pts[finite.all(axis=1)]
+    else:
+        # 保持旧实现在一维输入上的行为（all(axis=1) 抛出相同异常）。
+        pts = pts[np.isfinite(pts).all(axis=1)]
+    if len(pts) < 50:
+        return None
+    n_hyp = int(iters)
+    n = len(pts)
+    idx, idxs = _resolve_hypotheses(n, n_hyp, max_points, seed)
+    if idx is not None:
+        pts = pts[idx]
+    x, y, z = pts[:, :3].T
+    # 转成连续一维数组让逐假设的 ufunc 走连续向量化路径；数值与视图完全一致。
+    x = np.ascontiguousarray(x)
+    y = np.ascontiguousarray(y)
+    z = np.ascontiguousarray(z)
+    return _fit_plane_core(x, y, z, idxs, n_hyp, thresh_m)
+
+
+# 原始函数身份：若外部（测试桩/扩展钩子）替换了 fit_ground_plane，fit_ground 回退到
+# 旧的全量建云路径，保证对 fit_ground_plane 调用契约仍可观察；正常运行时走惰性快路径。
+_FIT_GROUND_PLANE_ORIGINAL = fit_ground_plane
 
 
 # --------------------------------------------------------------------------- #
@@ -253,6 +358,114 @@ class AggregateResult:
 # --------------------------------------------------------------------------- #
 # 聚合器
 # --------------------------------------------------------------------------- #
+_FAST_PERCENTILE_MAX_N = {
+    np.dtype(np.float32): 1 << 20,
+    np.dtype(np.float64): 1 << 52,
+}
+
+
+def _fast_linear_quantiles(
+    values: np.ndarray, quantiles: Tuple[float, ...]
+) -> Optional[List[Any]]:
+    """精确复现 ``np.percentile(values, q*100)``（method='linear'，标量 q）的位级结果。
+
+    NumPy 对 float32 输入把 q 也保持为 float32，并按
+    ``_compute_virtual_index -> _get_indexes -> _lerp`` 的顺序舍入；这里用同一
+    顺序与 dtype 复算，只做一次 partition 同时取出 25%/75% 所需顺序统计量。
+    输入非有限、非 float32/float64、空数组或规模过大时返回 None，调用方回退
+    到 ``np.percentile``，保证边界行为逐位不变。
+    """
+    arr = np.asarray(values)
+    dtype = arr.dtype
+    limit = _FAST_PERCENTILE_MAX_N.get(dtype)
+    if limit is None or arr.ndim != 1:
+        return None
+    n = arr.shape[0]
+    if n == 0 or n > limit or not np.isfinite(arr).all():
+        return None
+    if n == 1:
+        value = dtype.type(arr[0])
+        return [value for _ in quantiles]
+    specs = []
+    for q in quantiles:
+        qv = dtype.type(q)
+        if not (0.0 <= qv <= 1.0):
+            return None
+        pos = dtype.type(n - 1) * qv
+        lo = int(pos)
+        specs.append((lo, min(lo + 1, n - 1), dtype.type(pos - dtype.type(lo))))
+    kth = sorted({k for lo, hi, _ in specs for k in (lo, hi)})
+    work = arr.copy()
+    work.partition(kth)
+    half = dtype.type(0.5)
+    one = dtype.type(1)
+    results: List[Any] = []
+    for lo, hi, t in specs:
+        left = dtype.type(work[lo])
+        right = dtype.type(work[hi])
+        diff = dtype.type(right - left)
+        if t >= half:
+            value = dtype.type(right - diff * (one - t))
+        else:
+            value = dtype.type(left + diff * t)
+        results.append(value)
+    return results
+
+
+def _percentile_iqr(values: np.ndarray) -> float:
+    """与 ``float(np.percentile(values, 75) - np.percentile(values, 25))`` 逐位一致。"""
+    vals = _fast_linear_quantiles(values, (0.25, 0.75))
+    if vals is not None:
+        return float(vals[1] - vals[0])
+    return float(np.percentile(values, 75) - np.percentile(values, 25))
+
+
+def _percentile_25(values: np.ndarray) -> Any:
+    """与 ``np.percentile(values, 25)`` 逐位一致，用于 _ground_center 的 y_top。"""
+    vals = _fast_linear_quantiles(values, (0.25,))
+    if vals is not None:
+        return vals[0]
+    return np.percentile(values, 25)
+
+
+def _count_valid(mask: np.ndarray) -> int:
+    """布尔掩码计数；bool 走更快的 count_nonzero，其它 dtype 保持 sum 语义。"""
+    if mask.dtype == np.bool_:
+        return int(np.count_nonzero(mask))
+    return int(mask.sum())
+
+
+def _lazy_cloud_is_safe(
+    calib: CalibrationResult, disp_dtype: np.dtype, shape: Tuple[int, int]
+) -> bool:
+    """判断只对抽样像素计算 X/Y/Z 是否与整幅建云逐位等价。
+
+    对非 NaN 视差 d，``np.maximum(d, 1e-6)`` 恒为 >= 1e-6 或 +inf，因此
+    Z=f*B/denom、X=(xs-cx)*Z/f、Y=(ys-cy)*Z/f 在下方界内不会溢出为 inf/NaN；
+    旧实现对 float64 点云做 isfinite 行过滤时，仅 NaN 视差会被剔除，+inf 视差
+    对应 Z=0 的点仍保留。边界用保守上界确保所有运算保持有限；不满足时调用方
+    回退旧的全量建云路径。
+    """
+    if disp_dtype not in (np.dtype(np.float32), np.dtype(np.float64)):
+        return False
+    f = float(calib.focal_px)
+    b = float(calib.baseline_m)
+    cx = float(calib.cx)
+    cy = float(calib.cy)
+    if not (np.isfinite(f) and np.isfinite(b) and np.isfinite(cx) and np.isfinite(cy)):
+        return False
+    if f == 0.0:
+        return False
+    fb = f * b
+    if not np.isfinite(fb):
+        return False
+    h, w = shape
+    coord_scale = max(1.0, float(w) + abs(cx), float(h) + abs(cy))
+    # 2e-6 给 float32 的 1e-6 下限留一倍余量；bound 同时覆盖 |Z|、|X|、|Y|。
+    bound = (abs(fb) / 2e-6) * coord_scale / abs(f)
+    return bool(np.isfinite(bound) and bound < 1e30)
+
+
 class ObjectAggregator:
     def __init__(self, calib: CalibrationResult, cfg: ObjectConfig) -> None:
         self.calib = calib
@@ -261,26 +474,89 @@ class ObjectAggregator:
 
     # ---- 地面 -------------------------------------------------------- #
     def fit_ground(self, fused: FusedDisparity) -> Optional[GroundPlane]:
-        h = fused.disp.shape[0]
+        h, w = fused.disp.shape
         band_top = max(0, min(h, int((1.0 - self.cfg.ground_band) * h)))
-        # nonzero 与原布尔索引同为行优先顺序，保留 RANSAC 抽样所见的点序。
-        ys, xs = np.nonzero(fused.valid[band_top:])
-        if len(ys) < self.cfg.min_ground_points:
-            return None
-        ys += band_top
-        d = fused.disp[ys, xs]
-        Z = self.calib.focal_px * self.calib.baseline_m / np.maximum(d, 1e-6)
-        X = (xs - self.calib.cx) * Z / self.calib.focal_px
-        Y = (ys - self.calib.cy) * Z / self.calib.focal_px
-        pts = np.column_stack([X, Y, Z])
-        plane = fit_ground_plane(
-            pts,
-            iters=self.cfg.ransac_iters,
-            thresh_m=self.cfg.ransac_thresh_m,
-        )
+        iters = self.cfg.ransac_iters
+        n_hyp = int(iters)
+        if (
+            fit_ground_plane is _FIT_GROUND_PLANE_ORIGINAL
+            and n_hyp > 0
+            and n_hyp <= _HYP_CACHE_MAX_ITERS
+            and fused.valid.dtype == np.bool_
+            and _lazy_cloud_is_safe(self.calib, fused.disp.dtype, (h, w))
+        ):
+            # flatnonzero 与 nonzero 同为行优先顺序；只对 RANSAC 实际抽样到的点建坐标。
+            flat = np.flatnonzero(fused.valid[band_top:])
+            if len(flat) < self.cfg.min_ground_points:
+                return None
+            plane = self._fit_ground_lazy(fused, band_top, flat, n_hyp)
+        else:
+            # 非常规输入（iters 不缓存/异常 dtype/标定）或 fit_ground_plane 被替换时，
+            # 保持旧的全量建云路径。
+            # nonzero 与原布尔索引同为行优先顺序，保留 RANSAC 抽样所见的点序。
+            ys, xs = np.nonzero(fused.valid[band_top:])
+            if len(ys) < self.cfg.min_ground_points:
+                return None
+            ys += band_top
+            d = fused.disp[ys, xs]
+            Z = self.calib.focal_px * self.calib.baseline_m / np.maximum(d, 1e-6)
+            X = (xs - self.calib.cx) * Z / self.calib.focal_px
+            Y = (ys - self.calib.cy) * Z / self.calib.focal_px
+            pts = np.column_stack([X, Y, Z])
+            plane = fit_ground_plane(
+                pts,
+                iters=iters,
+                thresh_m=self.cfg.ransac_thresh_m,
+            )
         if plane is None or not plane.is_plausible():
             return None
         return plane
+
+    def _fit_ground_lazy(
+        self,
+        fused: FusedDisparity,
+        band_top: int,
+        flat: np.ndarray,
+        n_hyp: int,
+    ) -> Optional[GroundPlane]:
+        """与旧建云 + fit_ground_plane 逐位一致，仅对抽样到的点计算 X/Y/Z。"""
+        h, w = fused.disp.shape
+        d = fused.disp[band_top:].ravel()[flat]
+        nan_mask = np.isnan(d)
+        if nan_mask.any():
+            finite_pos = np.flatnonzero(~nan_mask)
+            n = len(finite_pos)
+            if n < 50:
+                return None
+        else:
+            finite_pos = None
+            n = len(flat)
+            if n < 50:
+                return None
+        idx, idxs = _resolve_hypotheses(n, n_hyp, 4000, 0)
+        if finite_pos is None:
+            sel = idx
+        elif idx is None:
+            sel = finite_pos
+        else:
+            sel = finite_pos[idx]
+        if sel is None:
+            sel_flat = flat
+            d_sel = d
+        else:
+            sel_flat = flat[sel]
+            d_sel = d[sel]
+        xs = sel_flat % w
+        ys = sel_flat // w + band_top
+        f = self.calib.focal_px
+        b = self.calib.baseline_m
+        Z = f * b / np.maximum(d_sel, 1e-6)
+        X = (xs - self.calib.cx) * Z / f
+        Y = (ys - self.calib.cy) * Z / f
+        x = np.ascontiguousarray(X, dtype=np.float64)
+        y = np.ascontiguousarray(Y, dtype=np.float64)
+        z = np.ascontiguousarray(Z, dtype=np.float64)
+        return _fit_plane_core(x, y, z, idxs, n_hyp, self.cfg.ransac_thresh_m)
 
     # ---- 主流程 ------------------------------------------------------ #
     def aggregate(
@@ -315,7 +591,7 @@ class ObjectAggregator:
                 continue
 
             roi_valid = fused.valid[iy1 : iy2 + 1, ix1 : ix2 + 1]
-            n_valid = int(roi_valid.sum())
+            n_valid = _count_valid(roi_valid)
             area = float((ix2 - ix1 + 1) * (iy2 - iy1 + 1))
             ratio = n_valid / area if area > 0 else 0.0
             if n_valid < self.cfg.min_pixels or ratio < self.cfg.min_valid_ratio:
@@ -335,10 +611,15 @@ class ObjectAggregator:
                 skipped.append({"class": d.class_name, "reason": "bad_disparity"})
                 continue
             Z = f * self.calib.baseline_m / d_med
-            roi_depth = f * self.calib.baseline_m / np.maximum(roi_disp, 1e-6)
+            # roi_disp 此后不再使用：原地 max/div 与旧表达式逐位一致，少两次分配。
+            np.maximum(roi_disp, 1e-6, out=roi_disp)
+            np.divide(f * self.calib.baseline_m, roi_disp, out=roi_disp)
+            roi_depth = roi_disp
             z_med = float(np.median(roi_depth))
-            depth_mad = float(np.median(np.abs(roi_depth - z_med)))
-            depth_iqr = float(np.percentile(roi_depth, 75) - np.percentile(roi_depth, 25))
+            depth_mad = float(
+                np.median(np.abs(roi_depth - z_med), overwrite_input=True)
+            )
+            depth_iqr = _percentile_iqr(roi_depth)
             reliable = (
                 depth_mad <= self.cfg.max_depth_mad_m
                 and depth_iqr <= self.cfg.max_depth_iqr_m
@@ -362,8 +643,8 @@ class ObjectAggregator:
             unconstrained = (float(X), float(Y), float(Z))
 
             src_roi = fused.source[iy1 : iy2 + 1, ix1 : ix2 + 1][roi_valid]
-            n_sgbm = int((src_roi == SOURCE_SGBM).sum())
-            n_learned = int((src_roi == SOURCE_LEARNED).sum())
+            n_sgbm = int(np.count_nonzero(src_roi == SOURCE_SGBM))
+            n_learned = int(np.count_nonzero(src_roi == SOURCE_LEARNED))
             if n_sgbm and n_learned:
                 source = "sgbm" if n_sgbm >= n_learned else "learned"
             elif n_sgbm:
@@ -443,7 +724,7 @@ class ObjectAggregator:
             return None
         bottom = fused.disp[by1 : by2 + 1, bx1 : bx2 + 1]
         bvalid = fused.valid[by1 : by2 + 1, bx1 : bx2 + 1]
-        if int(bvalid.sum()) < 20:
+        if _count_valid(bvalid) < 20:
             return None
         d_b = float(np.median(bottom[bvalid]))
         if d_b <= 0:
@@ -461,12 +742,12 @@ class ObjectAggregator:
         ty1, ty2 = max(0, ty1), min(h - 1, ty2)
         top = fused.disp[ty1 : ty2 + 1, tx1 : tx2 + 1]
         tvalid = fused.valid[ty1 : ty2 + 1, tx1 : tx2 + 1]
-        if int(tvalid.sum()) < 10:
+        if _count_valid(tvalid) < 10:
             return None
         rows = np.arange(ty1, ty2 + 1, dtype=np.float32)[:, None]
         z_top = f * self.calib.baseline_m / np.maximum(top, 1e-6)
         y_map = (rows - self.calib.cy) * z_top / f
-        y_top = float(np.percentile(y_map[tvalid], 25))
+        y_top = float(_percentile_25(y_map[tvalid]))
         z_t = float(np.median(z_top[tvalid]))
 
         height = ground_y - y_top

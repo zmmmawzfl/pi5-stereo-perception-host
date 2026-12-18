@@ -16,6 +16,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Optional
 
+import cv2
 import numpy as np
 
 
@@ -120,7 +121,15 @@ class TemporalDisparityFilter:
         if pair_id is not None:
             self._last_pair_id = int(pair_id)
 
-        cur_valid = valid & (disp > 0) & np.isfinite(disp)
+        # 用复用缓冲承载中间掩码：结果 cur_valid 必须是本帧私有数组（会作为返回值
+        # 或在其上写 hold），临时掩码不暴露给调用方。
+        cur_valid = np.empty(disp.shape, dtype=bool)
+        mask_a = self._buf("prev_ok", disp.shape, bool)
+        mask_b = self._buf("both", disp.shape, bool)
+        np.greater(disp, 0, out=mask_a)
+        np.isfinite(disp, out=mask_b)
+        np.logical_and(valid, mask_a, out=cur_valid)
+        np.logical_and(cur_valid, mask_b, out=cur_valid)
         cur_disp = np.where(cur_valid, disp, 0.0).astype(np.float32)
         self._frames += 1
         warm = self._frames >= self.warmup_frames
@@ -152,7 +161,7 @@ class TemporalDisparityFilter:
                 and hold.shape == cur_disp.shape
             ):
                 filled, smoothed, changed, out_disp, out_valid, out_source = (
-                    self._update_steady(cur_disp, cur_valid, source, prev_disp, prev_valid, prev_source)
+                    self._update_steady(cur_disp, cur_valid, source, prev_disp, prev_source)
                 )
             else:
                 # 形状跨帧变化时保留原实现（含其广播/报错语义）。
@@ -220,7 +229,6 @@ class TemporalDisparityFilter:
         cur_valid: np.ndarray,
         source: Optional[np.ndarray],
         prev_disp: np.ndarray,
-        prev_valid: np.ndarray,
         prev_source: Optional[np.ndarray],
     ):
         shape = cur_disp.shape
@@ -229,30 +237,44 @@ class TemporalDisparityFilter:
         one_minus_alpha = 1.0 - alpha
         hold = self._hold
 
-        # prev_ok = prev_valid & (prev_disp > 0)；both = cur_valid & prev_ok。
+        # 状态不变量：out_disp 只在 cur_valid 或 hold（要求 prev_disp > 0 且
+        # prev_valid）处为正，因此 out_disp > 0 必然 out_valid；旧的
+        # prev_valid & (prev_disp > 0) 等价于 prev_disp > 0（省一遍 AND）。
+        # both = cur_valid & prev_ok。
         prev_ok = self._buf("prev_ok", shape, bool)
         np.greater(prev_disp, 0, out=prev_ok)
-        np.logical_and(prev_valid, prev_ok, out=prev_ok)
         both = self._buf("both", shape, bool)
         np.logical_and(cur_valid, prev_ok, out=both)
 
         delta = self._buf("delta", shape, np.float32)
-        np.subtract(cur_disp, prev_disp, out=delta)
-        np.abs(delta, out=delta)
+        if shape and n:
+            # 有限/特殊值上 cv2.absdiff 与 abs(a-b) 逐位一致（含 NaN payload、±0）；
+            # 空数组 cv2 返回 None，0-d 保持 NumPy 路径。
+            cv2.absdiff(cur_disp, prev_disp, dst=delta)
+        else:
+            np.subtract(cur_disp, prev_disp, out=delta)
+            np.abs(delta, out=delta)
 
+        # both 内像素的 delta 有限：smooth = both & (delta <= jump_reset)；
+        # 只有 jump_reset 为 NaN 时旧语义为 smooth == both，单独分支处理。
+        jump = self.jump_reset_px
         jm = self._buf("mask_a", shape, bool)
-        np.greater(delta, self.jump_reset_px, out=jm)
-        jump = self._buf("jump", shape, bool)
-        np.logical_and(both, jm, out=jump)
-        smooth = self._buf("smooth", shape, bool)
-        # both & ~(both & jm) == both ^ (both & jm)
-        np.logical_xor(both, jump, out=smooth)
+        if jump != jump:
+            smooth = both
+            smoothed = int(np.count_nonzero(both))
+            changed = 0
+        else:
+            np.less_equal(delta, jump, out=jm)
+            smooth = self._buf("smooth", shape, bool)
+            np.logical_and(both, jm, out=smooth)
+            smoothed = int(np.count_nonzero(smooth))
+            # both = jump ⊔ smooth（不交并），无需再单独构造/计数 jump。
+            changed = int(np.count_nonzero(both)) - smoothed
 
         out_disp = cur_disp
         out_valid = cur_valid
         out_source = None if source is None else source.copy()
 
-        smoothed = int(np.count_nonzero(smooth))
         if smoothed:
             if smoothed * 4 >= n:
                 # 平滑像素占多数时，全幅计算再用掩码写回，避免布尔索引 gather/scatter。
@@ -266,30 +288,32 @@ class TemporalDisparityFilter:
                     alpha * out_disp[smooth] + one_minus_alpha * prev_disp[smooth]
                 ).astype(np.float32)
 
-        changed = int(np.count_nonzero(jump))
-
         filled = 0
         if self.hold_frames > 0:
-            holes = jm  # 复用已消费的 mask 缓冲
-            np.logical_not(cur_valid, out=holes)
-            can_hold = both  # 复用已消费的 both 缓冲
-            np.logical_and(holes, prev_ok, out=can_hold)
+            # can_hold = prev_ok & ~cur_valid & (hold < hold_frames)
+            # prev_ok & ~cur_valid == prev_ok ^ both（both 是 prev_ok 的子集），
+            # 省掉 ~cur_valid 与一次 AND；结果写回已消费的 both 缓冲。
+            np.logical_xor(prev_ok, both, out=both)
             np.less(hold, self.hold_frames, out=prev_ok)
-            np.logical_and(can_hold, prev_ok, out=can_hold)
+            np.logical_and(both, prev_ok, out=both)
+            can_hold = both
             filled = int(np.count_nonzero(can_hold))
             if filled:
-                out_disp[can_hold] = prev_disp[can_hold]
-                out_valid[can_hold] = True
+                # 少量补洞时布尔索引 scatter 反而比全幅 where/logical_or 慢，且
+                # in-place copyto 省掉全幅新数组；out_disp/out_source 是本帧私有数组，
+                # 与内部 prev 状态及输入均不共享内存。
+                np.copyto(out_disp, prev_disp, where=can_hold)
+                np.logical_or(out_valid, can_hold, out=out_valid)
                 if out_source is not None and prev_source is not None:
-                    out_source[can_hold] = prev_source[can_hold]
+                    np.copyto(out_source, prev_source, where=can_hold)
                 if filled * 4 < n:
                     old = hold[can_hold].copy()
                     hold.fill(0)
                     hold[can_hold] = old + 1
                 else:
                     hold[can_hold] += 1
-                    np.logical_not(can_hold, out=jm)
-                    hold[jm] = 0
+                    np.logical_not(can_hold, out=prev_ok)
+                    hold[prev_ok] = 0
             else:
                 hold.fill(0)
         else:

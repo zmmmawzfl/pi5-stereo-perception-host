@@ -21,6 +21,15 @@ def _row_mapy(h: int, w: int) -> np.ndarray:
     return mapy
 
 
+@lru_cache(maxsize=8)
+def _row_mapy3(h: int, w: int) -> np.ndarray:
+    """三份 remap 纵向拼在一起的行坐标网格；各行互不依赖，结果与三次 remap 相同。"""
+    ys = np.arange(h, dtype=np.float32)[:, None]
+    mapy = np.broadcast_to(np.tile(ys, (3, 1)), (3 * h, w)).copy(order="C")
+    mapy.flags.writeable = False
+    return mapy
+
+
 def _right_shifts(right_gray: np.ndarray, disp: np.ndarray, deltas: tuple[float, ...]):
     h, w = right_gray.shape
     xs = np.arange(w, dtype=np.float32)[None, :]
@@ -39,6 +48,29 @@ def _shift_right(right_gray: np.ndarray, disp: np.ndarray, delta: float) -> np.n
     return next(_right_shifts(right_gray, disp, (delta,)))
 
 
+def _three_right_shifts(right_f: np.ndarray, d: np.ndarray):
+    """把 -1/0/+1 三次 remap 合并成一次纵向三倍的 remap（每行仍独立插值）。
+
+    d 与 right_f 同形时 base_x = x - d 与旧路径逐元素相同；-1 偏移对应
+    base_x - (-1)（即 base_x + 1），+1 偏移对应 base_x - 1。
+    """
+    h, w = d.shape
+    mapx = np.empty((3 * h, w), dtype=np.float32)
+    mid = mapx[h : 2 * h]
+    xs = np.arange(w, dtype=np.float32)[None, :]
+    np.subtract(xs, d, out=mid)
+    np.add(mid, 1.0, out=mapx[:h])
+    np.subtract(mid, 1.0, out=mapx[2 * h :])
+    warped = cv2.remap(
+        right_f,
+        mapx,
+        _row_mapy3(h, w),
+        cv2.INTER_LINEAR,
+        borderMode=cv2.BORDER_REPLICATE,
+    )
+    return warped[:h], warped[h : 2 * h], warped[2 * h :]
+
+
 def refine_disparity_subpixel(
     left_gray: np.ndarray,
     right_gray: np.ndarray,
@@ -55,6 +87,14 @@ def refine_disparity_subpixel(
 
     left_f = left_gray.astype(np.float32, copy=False)
     right_f = np.ascontiguousarray(right_gray, dtype=np.float32)
+    # 小整数图像转 float32 后所有代价/除法结果有限；NaN/inf 图像保留旧路径的
+    # 逐元素 NumPy 语义（含 NaN payload），只对有限输入启用单次 cv2.absdiff。
+    finite_images = (
+        left_gray.dtype.kind in "uib"
+        and left_gray.dtype.itemsize <= 2
+        and right_gray.dtype.kind in "uib"
+        and right_gray.dtype.itemsize <= 2
+    )
     all_valid = isinstance(valid, np.ndarray) and bool(valid.all())
     if (
         disp.dtype == np.float32
@@ -67,10 +107,23 @@ def refine_disparity_subpixel(
         d = np.where(valid, disp, 0.0).astype(np.float32, copy=False)
 
     costs = []
-    for warped in _right_shifts(right_f, d, (-1.0, 0.0, 1.0)):
-        # warped 是本次 remap 的私有输出；保留原路径允许的 NumPy 广播。
-        sad = np.subtract(left_f, warped, out=warped if left_f.shape == warped.shape else None)
-        np.abs(sad, out=sad)
+    use_stack = d.shape == right_f.shape
+    if use_stack:
+        warp_stream = _three_right_shifts(right_f, d)
+    else:
+        warp_stream = _right_shifts(right_f, d, (-1.0, 0.0, 1.0))
+    for warped in warp_stream:
+        if left_f.shape == warped.shape:
+            if finite_images:
+                # 有限 float32 上 cv2.absdiff(a, b) 与 abs(a - b) 逐位一致，且单遍完成。
+                sad = cv2.absdiff(left_f, warped)
+            else:
+                # warped 是本次 remap 的私有输出；保留原路径允许的 NumPy 广播。
+                sad = np.subtract(left_f, warped, out=warped)
+                np.abs(sad, out=sad)
+        else:
+            sad = np.subtract(left_f, warped)
+            np.abs(sad, out=sad)
         costs.append(cv2.boxFilter(sad, -1, (window, window), normalize=True))
 
     # 复用已消费的代价图：denom = (c_m - 2*c_0) + c_p，offset = 0.5*(c_m-c_p)/denom。
@@ -82,7 +135,28 @@ def refine_disparity_subpixel(
         offset -= c_p
         offset *= 0.5
         offset /= denom
-    if type(max_offset) in (float, int) and max_offset > 0:
+    fast_clip = type(max_offset) in (float, int) and max_offset > 0
+    # 常见路径：d 与代价图同形、valid 为同形 bool 数组。此时把“bad/无效像素清零”
+    # 折叠进一次 np.where，再 clip、加 d，省掉独立的布尔赋值与末尾 where。
+    if (
+        fast_clip
+        and d.shape == offset.shape
+        and isinstance(valid, np.ndarray)
+        and valid.shape == d.shape
+        and valid.dtype.kind == "b"
+    ):
+        if finite_images:
+            ok = denom > 1e-6
+        else:
+            ok = np.isfinite(offset)
+            ok &= denom > 1e-6
+        if not all_valid:
+            ok &= valid
+        offset = np.where(ok, offset, 0.0)
+        np.clip(offset, -max_offset, max_offset, out=offset)
+        np.add(d, offset, out=offset)
+        return offset.astype(np.float32, copy=False)
+    if fast_clip:
         # max_offset 为正（含 +inf）的 Python 标量时 clip 保持 float32 且 clip(0, ...) == 0，
         # 因而可以先合并零化掩码再统一清零，避免两次布尔写。
         bad = ~np.isfinite(offset)

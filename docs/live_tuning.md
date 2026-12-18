@@ -205,6 +205,7 @@ ssh -N -L 127.0.0.1:8080:127.0.0.1:8080 <USER>@<HOST_IP>
 - 点云发布：Mac `cloud_from_result` 5 mm/stride1 p50 52.20→19.21 ms（5 帧×3 轮，输出哈希 15/15 一致）；`exclude_points_in_boxes` 5.85→2.45 ms；Pi ROS publish 预算默认 48.8–53.2→41.1–44.7 ms，坏框 63.5→47.9 ms。
 - 被否决（不改默认）：scale=0.6/0.8 等降分辨率档、去掉右目 SGBM/LR、`roi_m` 裁剪、右目视差时间复用（仅静态可选档）；photometric 检查不能等价替代 LR。
 - 本轮仍保持 30 fps、默认 3 路、5 mm 点云、输出语义与精度；在线 Pi 推流尚未用最终代码复测。
+- 完整改前/改后数据、被否决方案和测试记录见 [延迟优化结果归档](latency_optimization.md)。
 
 ## 还没解决
 

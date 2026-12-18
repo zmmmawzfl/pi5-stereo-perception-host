@@ -101,6 +101,7 @@ docs/         设计、安装、标定、实时档、ROS 2、运行手册
 - [接口与数据契约](docs/interfaces.md)：坐标、消息、JSON、PLY。
 - [运行手册](docs/runbook.md)：最短链路、排障、测量命令。
 - [工具说明](docs/TOOLS.md)：ROR/SOR、运动速度、离线 skew。
+- [延迟优化归档](docs/latency_optimization.md)：2026-12-18 三轮优化的改前/改后数据、被否决方案与测试记录。
 
 ## 已知限制
 

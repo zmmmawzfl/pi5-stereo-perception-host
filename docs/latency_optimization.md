@@ -85,7 +85,7 @@ Pi 上（受后台负载影响，取分项/相对值）：`voxel_downsample` 5 m
 - Host 全量：Mac 507 tests OK（skipped=9）；Pi 507 tests OK（skipped=1）。
 - 输出一致性：30/30 帧 `check.frames` 相同；Mac 点云 15/15 哈希相同；Pi 30 帧真实点云/PointCloud2/深度打包 0 mismatch；各阶段测试覆盖 NaN/sNaN/±Inf/非连续/空图/大端/异常形状等边界。
 - Edge 无改动：Pi `unittest discover` 123 tests OK。
-- 文档检查：双仓工作区 148 refs / 0；Mac 同步 Edge sibling 到 `dc7d5dc` 后 162 refs / 0（含 Mac Edge 未跟踪文档）。
+- 文档检查：含本文档后双仓工作区 163 refs / 0；Mac 同步 Edge sibling 到 `dc7d5dc` 后 177 refs / 0（含 Mac Edge 未跟踪文档）。
 
 ## 5. 被否决/未默认启用的方案
 

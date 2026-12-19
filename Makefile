@@ -4,7 +4,7 @@ CALIB_ROOT ?= data/recordings/calib_board
 BASE_IMAGE ?= python:3.12-slim
 PIP_INDEX_URL ?=
 
-.PHONY: help test deps demo calib check-calib synth-calib check-docs budget checker clean docker-cpu docker-ros2
+.PHONY: help test deps demo calib check-calib synth-calib check-docs budget checker clean docker-cpu docker-ros2 nav2-start nav2-stop
 
 help:
 	@echo "make deps   按平台选 requirements 并安装（Linux CPU / NVIDIA / macOS）"
@@ -18,6 +18,8 @@ help:
 	@echo "make checker 生成 A3 棋盘格 PDF 到 artifacts/calibration"
 	@echo "make docker-cpu  构建纯 CPU 容器（任意 Docker 主机，跨架构一次构建）"
 	@echo "make docker-ros2 构建 ROS 2 Humble 容器（x86 上已验证）"
+	@echo "make nav2-start  一键启动 Mac 侧 Nav2 浏览器演示（tools/start_nav2_demo.sh）"
+	@echo "make nav2-stop   停止 Mac 侧 Nav2 演示进程（tools/stop_nav2_demo.sh）"
 
 deps:
 	@case "$$(uname -s)" in \
@@ -58,6 +60,12 @@ budget:
 
 check-docs:
 	$(PY) -m tools.check_docs
+
+nav2-start:
+	bash tools/start_nav2_demo.sh
+
+nav2-stop:
+	bash tools/stop_nav2_demo.sh
 
 checker:
 	$(PY) -m tools.make_checkerboard --pattern 9x6 --square-mm 30 --page a3 --out artifacts/calibration/board_9x6_30mm_a3

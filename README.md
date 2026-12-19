@@ -69,6 +69,26 @@ python -m pc.receive.live --endpoint tcp://<EDGE_IP>:5555
 
 没有现成标定时，先跑 `make synth-calib` 验证链路，再按 [标定](docs/calibration_capture.md) 采集。
 
+## 一键启动 Nav2 浏览器演示（Mac）
+
+Mac 上需要已安装 ROS 2 Humble（RoboStack 的 `~/micromamba/envs/ros/setup.bash`）和
+`data/calib/stereo_calib_640.npz`。先用 Edge 仓库的 `scripts/start_service.sh` 启动 Pi 推流，然后在
+Mac 仓库运行：
+
+```bash
+./tools/start_nav2_demo.sh
+```
+
+脚本会按高优先级（`nice -n -20`，可用 `caffeinate` 时防休眠）在后台启动
+`pc.ros2.pointcloud_node`、两段静态 TF、`nav2_bench` 和 `tools.nav2_viewer`；PID/日志在
+`/tmp/nav2_demo`。浏览器打开：
+
+- Nav2 viewer：`http://<MAC_IP>:8090/`
+- 实时双目/深度预览：`http://<MAC_IP>:8080/`
+
+停止：`./tools/stop_nav2_demo.sh`（或 `make nav2-stop`）。可用环境变量覆盖
+`PI_ENDPOINT`、`PREVIEW_PORT`、`VIEWER_PORT`、`CONFIG`、`CALIB`、`ROS_SETUP`。
+
 ## 输出
 
 一次 live 会在 `--out` 下写：

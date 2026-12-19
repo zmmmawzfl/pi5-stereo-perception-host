@@ -115,6 +115,21 @@ python3 -m tools.nav2_viewer --host 0.0.0.0 --port 8090
 纯函数不依赖 ROS，测试见 `tests/test_nav2_viewer.py`。仍然只适用于当前 bench：
 `fake_base` + 静态地图 + 零外参，不是真实底盘/AMCL/VIO。
 
+### 一键启动/停止（Mac）
+
+Edge 端先启动 Pi 推流（Edge 仓库 `scripts/start_service.sh`），然后在 Mac 仓库执行：
+
+```bash
+./tools/start_nav2_demo.sh
+```
+
+脚本会检查 `ros2`/`python3`/配置/标定，并用 `nice -n -20`（有 `caffeinate` 时附加防休眠）后台启动
+`pointcloud_node`、`base_link -> camera_left`、`camera_left -> camera_left_optical`、
+`nav2_bench.launch.py` 和 `nav2_viewer`；PID 文件、日志在 `/tmp/nav2_demo`，重复启动会拒绝。
+浏览器打开 `http://<Mac_IP>:8090/`（Nav2）和 `http://<Mac_IP>:8080/`（预览）。
+停止：`./tools/stop_nav2_demo.sh`；也可用 `make nav2-start` / `make nav2-stop`。
+可用环境变量：`PI_ENDPOINT`、`PREVIEW_PORT`、`VIEWER_PORT`、`CONFIG`、`CALIB`、`ROS_SETUP`、`NICE_LEVEL`。
+
 ## 启动节点
 
 前提：Edge 已在 `tcp://<EDGE_IP>:5555` 推 640×480 双目流，`data/calib/stereo_calib_640.npz` 是当前支架的标定。

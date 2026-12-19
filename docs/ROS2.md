@@ -130,6 +130,14 @@ Edge 端先启动 Pi 推流（Edge 仓库 `scripts/start_service.sh`），然后
 停止：`./tools/stop_nav2_demo.sh`；也可用 `make nav2-start` / `make nav2-stop`。
 可用环境变量：`PI_ENDPOINT`、`PREVIEW_PORT`、`VIEWER_PORT`、`CONFIG`、`CALIB`、`ROS_SETUP`、`NICE_LEVEL`。
 
+交互式控制台（持续运行，菜单里可选择启动/停止/重启/查看状态/打开网页/查看日志）：
+
+```bash
+./tools/nav2_demo_menu.sh
+```
+
+按 `q` 退出菜单；退出后后台进程保持运行，需要停止时用菜单里的“停止全部”或 `./tools/stop_nav2_demo.sh`。
+
 ### 预览里的 3D 点云
 
 `pointcloud_node` 的浏览器预览默认现在是三格：校正左图 + 深度 + 3D 点云面板

@@ -1,0 +1,147 @@
+#!/usr/bin/env bash
+# Host/Mac 交互式 Nav2 演示控制台：启动/停止/重启/状态/页面/日志。
+set -u
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$ROOT"
+RUN_DIR="${RUN_DIR:-/tmp/nav2_demo}"
+PREVIEW_PORT="${PREVIEW_PORT:-8080}"
+VIEWER_PORT="${VIEWER_PORT:-8090}"
+PI_ENDPOINT="${PI_ENDPOINT:-tcp://10.42.0.1:5555}"
+
+host_ip() {
+  local ip
+  ip="$(ipconfig getifaddr en0 2>/dev/null || ipconfig getifaddr en1 2>/dev/null || true)"
+  if [ -z "$ip" ]; then ip="$(hostname -I 2>/dev/null | awk '{print $1}' || true)"; fi
+  printf '%s' "${ip:-127.0.0.1}"
+}
+
+api_url() {
+  printf 'http://%s:%s/' "$(host_ip)" "$1"
+}
+
+pause() {
+  printf '\n按回车返回菜单...'
+  read -r _ || true
+}
+
+show_status() {
+  printf '--- 进程状态 ---\n'
+  local found=0
+  if [ -d "$RUN_DIR" ]; then
+    for f in "$RUN_DIR"/*.pid; do
+      [ -e "$f" ] || continue
+      found=1
+      local name pid state
+      name="$(basename "$f" .pid)"
+      pid="$(cat "$f" 2>/dev/null || true)"
+      if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then state=RUNNING; else state=STOPPED; fi
+      printf '  %-26s %-8s pid=%s\n' "$name" "$state" "${pid:-?}"
+    done
+  fi
+  if [ "$found" = 0 ]; then
+    if [ -d "$RUN_DIR" ] && ls "$RUN_DIR"/*.pid >/dev/null 2>&1; then :; else printf '  当前没有 PID 文件（未启动）\n'; fi
+  fi
+  printf '--- 端口监听 ---\n'
+  local any=0
+  for p in "$PREVIEW_PORT" "$VIEWER_PORT"; do
+    if lsof -nP -iTCP:"$p" -sTCP:LISTEN >/dev/null 2>&1; then
+      any=1
+      printf '  端口 %s: LISTEN\n' "$p"
+    else
+      printf '  端口 %s: 未监听\n' "$p"
+    fi
+  done
+  printf '--- 地址 ---\n'
+  printf '  Nav2 viewer : %s\n' "$(api_url "$VIEWER_PORT")"
+  printf '  Preview     : %s\n' "$(api_url "$PREVIEW_PORT")"
+  printf '  Pi endpoint : %s\n' "$PI_ENDPOINT"
+  printf '  日志目录    : %s\n' "$RUN_DIR"
+}
+
+show_logs() {
+  local found=0
+  for f in "$RUN_DIR"/*.log; do
+    [ -e "$f" ] || continue
+    found=1
+    printf '\n=== %s (最近 15 行) ===\n' "$(basename "$f")"
+    tail -n 15 "$f" 2>/dev/null || true
+  done
+  if [ "$found" = 0 ]; then printf '没有日志文件：%s/*.log\n' "$RUN_DIR"; fi
+}
+
+open_pages() {
+  local viewer preview
+  viewer="$(api_url "$VIEWER_PORT")"
+  preview="$(api_url "$PREVIEW_PORT")"
+  if command -v open >/dev/null 2>&1; then
+    open "$viewer" "$preview" >/dev/null 2>&1 || true
+  elif command -v xdg-open >/dev/null 2>&1; then
+    xdg-open "$viewer" >/dev/null 2>&1 || true
+    xdg-open "$preview" >/dev/null 2>&1 || true
+  fi
+  printf '已请求打开：\n  %s\n  %s\n' "$viewer" "$preview"
+}
+
+while true; do
+  clear 2>/dev/null || true
+  printf '==============================================\n'
+  printf '   Stereo Perception / Nav2 演示控制台 (Mac)\n'
+  printf '==============================================\n'
+  printf '仓库: %s\n\n' "$ROOT"
+  show_status
+  printf '\n'
+  printf '  1) 启动全部服务\n'
+  printf '  2) 停止全部服务\n'
+  printf '  3) 重启全部服务\n'
+  printf '  4) 打开 Nav2 页面和预览页面\n'
+  printf '  5) 查看运行状态 / 地址\n'
+  printf '  6) 查看日志（最近 15 行）\n'
+  printf '  7) 显示配置说明\n'
+  printf '  q) 退出菜单（后台进程保持运行）\n\n'
+  printf '请选择: '
+  read -r choice || exit 0
+  case "$choice" in
+    1)
+      if bash "$ROOT/tools/start_nav2_demo.sh"; then printf '\n已启动。\n'; else printf '\n启动失败，请查看日志。\n'; fi
+      pause
+      ;;
+    2)
+      bash "$ROOT/tools/stop_nav2_demo.sh"
+      pause
+      ;;
+    3)
+      bash "$ROOT/tools/stop_nav2_demo.sh"
+      if bash "$ROOT/tools/start_nav2_demo.sh"; then printf '\n已重启。\n'; else printf '\n重启失败，请查看日志。\n'; fi
+      pause
+      ;;
+    4)
+      open_pages
+      pause
+      ;;
+    5)
+      show_status
+      pause
+      ;;
+    6)
+      show_logs
+      pause
+      ;;
+    7)
+      printf '\n脚本: %s/tools/{start,stop}_nav2_demo.sh\n' "$ROOT"
+      printf '可覆盖环境变量: PI_ENDPOINT PREVIEW_PORT VIEWER_PORT CONFIG CALIB ROS_SETUP NICE_LEVEL\n'
+      printf '默认 ROS_SETUP: %s\n' "${ROS_SETUP:-$HOME/micromamba/envs/ros/setup.bash}"
+      printf '默认 CONFIG: %s\n' "${CONFIG:-configs/pc640_live.yaml}"
+      printf '默认 CALIB: %s\n' "${CALIB:-data/calib/stereo_calib_640.npz}"
+      printf 'Pi 端服务需先用 Edge 仓库的 scripts/start_service.sh 启动。\n'
+      pause
+      ;;
+    q|Q)
+      exit 0
+      ;;
+    *)
+      printf '无效选择，请输入 1-7 或 q。\n'
+      pause
+      ;;
+  esac
+done

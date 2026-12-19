@@ -97,6 +97,24 @@ python3 -m tools.check_nav2_costmap --expect-occupied
 
 限制：仍是 `fake_base` + 静态地图；安装外参全零未实测；实时场景含移动人手/杂物，不是固定数据集；局部代价地图只有 3×3 m，1.73 m 墙在窗口边缘之外，主要看到近处物体。真实底盘、AMCL/VIO 仍未验收。
 
+### 浏览器查看 Nav2 bench（nav2_viewer）
+
+在 Mac 已 source ROS 的终端里，先启动 Pi 流、静态 TF、`pc.ros2.pointcloud_node` 和
+`nav2_bench`，再开一个终端运行：
+
+```bash
+cd /Users/chenai/stereo/macos-pc
+python3 -m tools.nav2_viewer --host 0.0.0.0 --port 8090
+```
+
+本机打开 `http://127.0.0.1:8090/`，同网段设备打开 `http://<Mac_IP>:8090/`。
+页面每 100 ms 拉取一次 `/api/state`，显示静态地图、`/local_costmap/costmap`、
+`/stereo/obstacle_points`、`/odom` 位姿、`/plan`、`/local_plan`、`/cmd_vel` 和目标状态；
+页面按钮通过 `POST /api/goal` 给 `navigate_to_pose` 发目标，`POST /api/cancel` 取消，
+并带有 8080 实时双目预览链接。`tools/nav2_viewer.py` 需要 ROS 2 环境（rclpy/nav2_msgs）；
+纯函数不依赖 ROS，测试见 `tests/test_nav2_viewer.py`。仍然只适用于当前 bench：
+`fake_base` + 静态地图 + 零外参，不是真实底盘/AMCL/VIO。
+
 ## 启动节点
 
 前提：Edge 已在 `tcp://<EDGE_IP>:5555` 推 640×480 双目流，`data/calib/stereo_calib_640.npz` 是当前支架的标定。

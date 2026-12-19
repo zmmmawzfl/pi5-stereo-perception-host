@@ -1,7 +1,11 @@
 """tools.make_checkerboard 的尺寸计算。"""
+import io
+import tempfile
 import unittest
+from contextlib import redirect_stderr, redirect_stdout
+from pathlib import Path
 
-from tools.make_checkerboard import PAGES_MM, board_extent_mm, mm_to_px, page_px
+from tools.make_checkerboard import PAGES_MM, board_extent_mm, main, mm_to_px, page_px
 
 
 class TestGeometry(unittest.TestCase):
@@ -30,6 +34,41 @@ class TestGeometry(unittest.TestCase):
     def test_px_roundtrip(self):
         self.assertAlmostEqual(mm_to_px(25.4, 300), 300.0)
         self.assertEqual(page_px("a4", 300), (3508, 2480))
+
+
+class TestCli(unittest.TestCase):
+    def test_invalid_arguments_exit_2(self):
+        cases = [
+            ["--pattern", "9"], ["--pattern", "2x2"],
+            ["--square-mm", "0"], ["--square-mm", "nan"],
+            ["--margin-squares", "-1"], ["--margin-squares", "inf"],
+            ["--dpi", "0"], ["--out", ""], ["--out", "   "],
+        ]
+        for extra in cases:
+            with self.subTest(extra=extra):
+                with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as cm:
+                    main(extra + ["--out", "x"] if extra[0] != "--out" else extra)
+                self.assertEqual(cm.exception.code, 2)
+
+    def test_generates_pdf_and_png(self):
+        with tempfile.TemporaryDirectory() as td, redirect_stdout(io.StringIO()):
+            out = Path(td) / "sub" / "board"
+            code = main(["--dpi", "40", "--out", str(out)])
+            self.assertEqual(code, 0)
+            pdf = out.with_suffix(".pdf")
+            png = out.with_suffix(".png")
+            self.assertTrue(pdf.is_file())
+            self.assertTrue(png.is_file())
+            self.assertTrue(pdf.read_bytes().startswith(b"%PDF-1.4"))
+            self.assertTrue(png.read_bytes().startswith(b"\x89PNG"))
+
+    def test_write_failure_returns_2(self):
+        with tempfile.TemporaryDirectory() as td, redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()) as err:
+            blocker = Path(td) / "blocker"
+            blocker.write_text("x", encoding="utf-8")
+            code = main(["--dpi", "40", "--out", str(blocker / "board")])
+        self.assertEqual(code, 2)
+        self.assertIn("失败", err.getvalue())
 
 
 if __name__ == "__main__":

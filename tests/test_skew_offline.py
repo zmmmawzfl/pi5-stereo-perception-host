@@ -1,15 +1,22 @@
 """tools.skew_offline 的单元测试（不需要相机/录制）。"""
 from __future__ import annotations
 
+import io
+import tempfile
 import unittest
+from contextlib import redirect_stderr, redirect_stdout
 from dataclasses import replace
+from pathlib import Path
 
 import numpy as np
 
+from shared.recording import PairRecorder
 from tests.helpers import make_fake_calib
 from tools.skew_offline import (
     aggregate_rows,
     depth_error_metrics,
+    main,
+    parse_floats,
     skew_shift_map,
     theory_rel_error,
     warp_right_for_skew,
@@ -151,6 +158,103 @@ class AggregateTest(unittest.TestCase):
         self.assertAlmostEqual(r["coverage"], (0.8 * 100 + 0.9 * 100) / 200, places=6)
         self.assertAlmostEqual(r["gt5"], (0.5 * 100 + 0.7 * 300) / 400, places=6)
         self.assertAlmostEqual(r["theory"], 0.03 / 0.11, places=6)
+
+
+class SkewOfflineCliTest(unittest.TestCase):
+    def _base(self, td: str):
+        root = Path(td)
+        return ["--replay-root", str(root / "rec"), "--calib", str(root / "calib.npz"),
+                "--config", str(root / "cfg.json"), "--out", str(root / "out"),
+                "--pairs", "1", "--speeds", "0.1", "--skews-ms", "10",
+                "--zmin", "0.5", "--zmax", "3.0", "--no-progress"]
+
+    def _write_inputs(self, root: Path):
+        calib = make_fake_calib(96, 32, fx=80)
+        calib.save(root / "calib.npz")
+        cfg = {"camera": {"width": 96, "height": 32}, "detect": {"backend": "none"},
+               "sgbm": {"num_disparities": 16, "subpixel": False, "mode": "sgbm"}}
+        (root / "cfg.json").write_text(__import__("json").dumps(cfg), encoding="utf-8")
+        rng = np.random.default_rng(9)
+        with PairRecorder(root / "rec") as rec:
+            for i in range(2):
+                left = rng.integers(0, 256, (32, 96, 3), dtype=np.uint8)
+                rec.add(left, np.roll(left, -4, axis=1), 100 + i, 101 + i)
+
+    def test_parse_floats(self):
+        self.assertEqual(parse_floats("0.1, 0.2"), [0.1, 0.2])
+        self.assertEqual(parse_floats("0.1，0.2"), [0.1, 0.2])
+        self.assertEqual(parse_floats("  "), [])
+        for bad in ("abc", "0.1,nan", "0.1,inf"):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                parse_floats(bad)
+
+    def test_invalid_arguments_exit_2(self):
+        with tempfile.TemporaryDirectory() as td:
+            base = self._base(td)
+            cases = [
+                base + ["--pairs", "0"], base + ["--out", ""],
+                base + ["--zmin", "0"], base + ["--zmin", "3.0"],
+                base + ["--zmin", "2.0", "--zmax", "2.0"],
+                base + ["--zmin", "nan"], base + ["--max-shift-frac", "0"],
+                base + ["--max-shift-frac", "1.5"], base + ["--max-shift-frac", "nan"],
+                base + ["--speeds", ""], base + ["--speeds", "0.1,abc"],
+                base + ["--speeds", "nan"], base + ["--speeds", "-1"],
+                base + ["--skews-ms", ""], base + ["--skews-ms", "-1"],
+            ]
+            for argv in cases:
+                with self.subTest(argv=argv), redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as cm:
+                    main(argv)
+                self.assertEqual(cm.exception.code, 2)
+
+    def test_missing_inputs_and_empty_replay_return_2(self):
+        with tempfile.TemporaryDirectory() as td, redirect_stderr(io.StringIO()) as err:
+            root = Path(td)
+            self.assertEqual(main(self._base(td)), 2)
+            self.assertIn("[skew-offline] 错误", err.getvalue())
+            self._write_inputs(root)
+            missing = self._base(td)
+            missing[1] = str(root / "missing_rec")
+            self.assertEqual(main(missing), 2)
+            self.assertIn("[skew-offline] 错误", err.getvalue())
+            empty = root / "empty"
+            with PairRecorder(empty):
+                pass
+            argv = self._base(td)
+            argv[1] = str(empty)
+            self.assertEqual(main(argv), 2)
+            self.assertIn("没有帧对", err.getvalue())
+            bad_cfg = root / "bad.yaml"
+            bad_cfg.write_text("camera: [oops\n", encoding="utf-8")
+            argv = self._base(td)
+            argv[5] = str(bad_cfg)
+            self.assertEqual(main(argv), 2)
+            self.assertIn("[skew-offline] 错误", err.getvalue())
+
+    def test_write_failure_returns_2(self):
+        with tempfile.TemporaryDirectory() as td, redirect_stderr(io.StringIO()) as err, redirect_stdout(io.StringIO()):
+            root = Path(td)
+            self._write_inputs(root)
+            blocker = root / "blocker"
+            blocker.write_text("x", encoding="utf-8")
+            argv = ["--replay-root", str(root / "rec"), "--calib", str(root / "calib.npz"),
+                    "--config", str(root / "cfg.json"), "--out", str(blocker / "out"),
+                    "--pairs", "1", "--speeds", "0.1", "--skews-ms", "10",
+                    "--zmin", "0.5", "--zmax", "3.0", "--no-progress"]
+            self.assertEqual(main(argv), 2)
+            self.assertIn("写出失败", err.getvalue())
+
+    def test_valid_run_writes_outputs(self):
+        with tempfile.TemporaryDirectory() as td, redirect_stdout(io.StringIO()):
+            root = Path(td)
+            self._write_inputs(root)
+            out = root / "out"
+            argv = self._base(td)
+            self.assertEqual(main(argv), 0)
+            for name in ("summary.csv", "per_pair.csv", "summary.md", "p50_vs_speed.svg", "meta.json"):
+                self.assertTrue((out / name).is_file(), name)
+            meta = __import__("json").loads((out / "meta.json").read_text(encoding="utf-8"))
+            self.assertEqual(meta["pairs_used"], 1)
+            self.assertEqual(meta["speeds_mps"], [0.1])
 
 
 if __name__ == "__main__":

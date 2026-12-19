@@ -1,6 +1,12 @@
 """tools.check_calib 的判定逻辑。"""
+import io
+import json
+import tempfile
 import unittest
+from contextlib import redirect_stderr, redirect_stdout
+from pathlib import Path
 
+import cv2
 import numpy as np
 
 from tools.check_calib import (
@@ -9,6 +15,7 @@ from tools.check_calib import (
     decide,
     duplicate_pairs,
     evaluate_pair,
+    main,
     quad_metrics,
     size_span,
 )
@@ -227,6 +234,85 @@ class TestEndToEnd(unittest.TestCase):
         rec = evaluate_pair(blank, blank, (9, 6), "classic", 1.0, 0)
         self.assertFalse(rec["ok"])
         self.assertEqual(rec["reasons"], ["左目未检出", "右目未检出"])
+
+
+class CheckCalibCliTest(unittest.TestCase):
+    def _blank(self, path: Path) -> None:
+        cv2.imwrite(str(path), np.full((48, 64, 3), 255, np.uint8))
+
+    def test_invalid_arguments_exit_2(self):
+        cases = [
+            [],
+            ["--root", "r", "--left", "l"],
+            ["--root", "r", "--right", "r"],
+            ["--root", "r", "--pattern", "9"],
+            ["--root", "r", "--pattern", "2x2"],
+            ["--root", "r", "--scale", "0"],
+            ["--root", "r", "--scale", "nan"],
+            ["--root", "r", "--square-mm", "0"],
+            ["--root", "r", "--square-mm", "nan"],
+            ["--root", "r", "--min-views", "0"],
+            ["--root", "r", "--max-pairs", "-1"],
+            ["--root", "r", "--rotate", "45"],
+        ]
+        for argv in cases:
+            with self.subTest(argv=argv), redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as cm:
+                main(argv)
+            self.assertEqual(cm.exception.code, 2)
+
+    def test_missing_and_empty_inputs_return_2(self):
+        with tempfile.TemporaryDirectory() as td, redirect_stderr(io.StringIO()) as err:
+            root = Path(td)
+            self.assertEqual(main(["--root", str(root / "nope")]), 2)
+            empty = root / "empty"
+            empty.mkdir()
+            self.assertEqual(main(["--root", str(empty)]), 2)
+            self.assertEqual(main(["--left", str(root / "noleft"), "--right", str(root / "noright")]), 2)
+            self.assertIn("失败", err.getvalue())
+
+    def test_unmatched_left_right_returns_2(self):
+        with tempfile.TemporaryDirectory() as td, redirect_stderr(io.StringIO()) as err:
+            root = Path(td)
+            left, right = root / "left", root / "right"
+            left.mkdir()
+            right.mkdir()
+            self._blank(left / "left_000.png")
+            self._blank(left / "left_001.png")
+            self._blank(right / "right_000.png")
+            self.assertEqual(main(["--left", str(left), "--right", str(right)]), 2)
+            self.assertIn("无法按文件名配对", err.getvalue())
+
+    def test_blank_pairs_return_1_with_report(self):
+        with tempfile.TemporaryDirectory() as td, redirect_stderr(io.StringIO()), redirect_stdout(io.StringIO()) as out:
+            root = Path(td)
+            left, right = root / "left", root / "right"
+            left.mkdir()
+            right.mkdir()
+            self._blank(left / "left_000.png")
+            self._blank(right / "right_000.png")
+            report = root / "report.json"
+            code = main(["--left", str(left), "--right", str(right),
+                         "--detector", "classic", "--out", str(report)])
+            self.assertEqual(code, 1)
+            data = json.loads(report.read_text(encoding="utf-8"))
+            self.assertEqual(data["n_pairs"], 1)
+            self.assertFalse(data["verdict"]["passed"])
+            self.assertIn("结论", out.getvalue())
+
+    def test_report_write_failure_returns_2(self):
+        with tempfile.TemporaryDirectory() as td, redirect_stderr(io.StringIO()) as err, redirect_stdout(io.StringIO()):
+            root = Path(td)
+            left, right = root / "left", root / "right"
+            left.mkdir()
+            right.mkdir()
+            self._blank(left / "left_000.png")
+            self._blank(right / "right_000.png")
+            blocker = root / "blocker"
+            blocker.write_text("x", encoding="utf-8")
+            code = main(["--left", str(left), "--right", str(right),
+                         "--detector", "classic", "--out", str(blocker / "report.json")])
+            self.assertEqual(code, 2)
+            self.assertIn("写出失败", err.getvalue())
 
 
 if __name__ == "__main__":

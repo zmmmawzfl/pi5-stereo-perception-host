@@ -143,7 +143,7 @@ def parse_args(argv: Optional[list[str]] = None) -> argparse.Namespace:
     args = ap.parse_args(argv)
     if not math.isfinite(args.duration) or args.duration <= 0:
         ap.error(f"--duration 必须是有限正数，收到 {args.duration!r}")
-    if not args.cloud_topic or not args.costmap_topic:
+    if not args.cloud_topic.strip() or not args.costmap_topic.strip():
         ap.error("--cloud-topic/--costmap-topic 不能为空")
     return args
 

@@ -1,7 +1,13 @@
 """tools.check_docs 的启发式规则：防止它自己慢慢变成"什么都报"而废掉。"""
+import gc
+import io
 import os
 import sys
+import tempfile
 import unittest
+import warnings
+from contextlib import redirect_stderr, redirect_stdout
+from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -14,6 +20,7 @@ from tools.check_docs import (  # noqa: E402
     check,
     is_runtime,
     looks_like_path,
+    main,
     resolves,
 )
 
@@ -92,6 +99,42 @@ class RepoDocsAreCleanTest(unittest.TestCase):
             os.path.join(EDGE_ROOT, "hardware"),
         ]
         self.assertEqual(0, check([p for p in paths if os.path.exists(p)], False))
+
+
+class CheckDocsCliTest(unittest.TestCase):
+    def test_missing_path_returns_2(self):
+        with tempfile.TemporaryDirectory() as td, redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()) as err:
+            code = main(["--paths", str(Path(td) / "missing.md")])
+        self.assertEqual(code, 2)
+        self.assertIn("路径不存在", err.getvalue())
+
+    def test_empty_paths_is_arg_error(self):
+        with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as cm:
+            main(["--paths"])
+        self.assertEqual(cm.exception.code, 2)
+
+    def test_clean_doc_returns_0_and_broken_doc_returns_1(self):
+        with tempfile.TemporaryDirectory() as td, redirect_stdout(io.StringIO()) as out:
+            root = Path(td)
+            clean = root / "clean.md"
+            clean.write_text("# 标题\n\n没有任何引用。\n", encoding="utf-8")
+            self.assertEqual(main(["--paths", str(clean)]), 0)
+            broken = root / "broken.md"
+            broken.write_text("见 `missing_docs_ref_12345.py`。\n", encoding="utf-8")
+            self.assertEqual(main(["--paths", str(broken)]), 1)
+            self.assertIn("checked", out.getvalue())
+            self.assertIn("missing_docs_ref_12345.py", out.getvalue())
+
+    def test_directory_scan_does_not_leak_open_files(self):
+        with tempfile.TemporaryDirectory() as td, redirect_stdout(io.StringIO()), warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always", ResourceWarning)
+            root = Path(td)
+            (root / "doc.md").write_text("见 `missing_docs_ref_12345.py`。\n", encoding="utf-8")
+            code = main(["--paths", str(root)])
+            gc.collect()
+        self.assertEqual(code, 1)
+        ours = [w for w in caught if "check_docs.py" in str(getattr(w, "filename", ""))]
+        self.assertEqual(ours, [])
 
 
 if __name__ == "__main__":

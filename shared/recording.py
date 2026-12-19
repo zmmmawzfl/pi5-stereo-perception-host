@@ -139,6 +139,7 @@ class PairRecorder:
         self._seqs: Set[int] = set()
         self._next_pair_id = 0
         self._next_seq = 0
+        self.resumed_pairs = 0
 
         if self.root.exists() and not self.root.is_dir():
             raise NotADirectoryError(f"录制路径不是目录: {self.root}")
@@ -217,8 +218,11 @@ class PairRecorder:
             raise FileExistsError(f"pair_id 已存在，拒绝覆盖: {pid}")
         if sq in self._seqs:
             raise FileExistsError(f"seq 已存在，拒绝覆盖: {sq}")
-        t_left = int(ts_left_ns)
-        t_right = int(ts_right_ns)
+        t_left = _strict_int(ts_left_ns, "ts_left_ns")
+        t_right = _strict_int(ts_right_ns, "ts_right_ns")
+        if t_left < 0 or t_right < 0:
+            # 与 _load_index 的读取校验保持一致：否则写出的索引无法 resume/replay。
+            raise ValueError(f"时间戳不能为负: {t_left}/{t_right}")
         stem = f"{sq:06d}"
         left_rel = f"frames/{stem}_left.{self.image_format}"
         right_rel = f"frames/{stem}_right.{self.image_format}"

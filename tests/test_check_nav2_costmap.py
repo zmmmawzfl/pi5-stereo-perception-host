@@ -74,6 +74,36 @@ class CheckNav2CostmapTest(unittest.TestCase):
         self.assertIn("CLOUD: none", text)
         self.assertIn("GRID: none", text)
 
+    def test_parse_args_defaults(self):
+        from tools import check_nav2_costmap as tool
+
+        args = tool.parse_args([])
+        self.assertEqual(args.cloud_topic, "/stereo/obstacle_points")
+        self.assertEqual(args.costmap_topic, "/local_costmap/costmap")
+        self.assertEqual(args.duration, 8.0)
+        self.assertFalse(args.expect_occupied)
+        self.assertTrue(tool.parse_args(["--expect-occupied"]).expect_occupied)
+
+    def test_parse_args_rejects_bad_values(self):
+        import io
+        from contextlib import redirect_stderr
+
+        from tools import check_nav2_costmap as tool
+
+        cases = [
+            ["--duration", "0"], ["--duration", "-1"], ["--duration", "nan"],
+            ["--duration", "inf"], ["--cloud-topic", ""], ["--cloud-topic", "   "],
+            ["--costmap-topic", ""],
+        ]
+        for argv in cases:
+            with self.subTest(argv=argv):
+                with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as cm:
+                    tool.parse_args(argv)
+                self.assertEqual(cm.exception.code, 2)
+                with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as cm:
+                    tool.main(argv)
+                self.assertEqual(cm.exception.code, 2)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -17,7 +17,7 @@
 
     python -m tools.check_calib --root ... --scale 0.5
 
-退出码 0 = 可以开标定，1 = 不合格（原因打在最后一行）。
+退出码 0 = 可以开标定，1 = 不合格（原因打在最后一行），2 = 输入/参数错误。
 
 检测器说明：默认 classic（findChessboardCorners + cornerSubPix，快）。
 标定时用的是 SB（findChessboardCornersSB，更宽容但慢得多，Pi 上会超时）。
@@ -496,14 +496,14 @@ def _pair_key(stem: str, side: str) -> str:
 def _collect_side(directory: str, side: str) -> Dict[str, Path]:
     d = Path(directory)
     if not d.is_dir():
-        raise SystemExit(f"--{side} 目录不存在或不是目录: {directory}")
+        raise ValueError(f"--{side} 目录不存在或不是目录: {directory}")
     out: Dict[str, Path] = {}
     for p in sorted(d.iterdir()):
         if not p.is_file() or p.suffix.lower() not in _IMG_EXT:
             continue
         key = _pair_key(p.stem, side)
         if key in out:
-            raise SystemExit(f"--{side} 里 {out[key].name} 与 {p.name} 配对键重复（{key!r}）")
+            raise ValueError(f"--{side} 里 {out[key].name} 与 {p.name} 配对键重复（{key!r}）")
         out[key] = p
     return out
 
@@ -531,11 +531,11 @@ def load_pairs(args) -> Tuple[List[np.ndarray], List[np.ndarray], List[str]]:
         from shared.recording import PairReplay
 
         if not Path(args.root).is_dir():
-            raise SystemExit(f"--root 目录不存在: {args.root}")
+            raise ValueError(f"--root 目录不存在: {args.root}")
         try:
             replay = PairReplay(args.root)
         except (OSError, ValueError) as exc:
-            raise SystemExit(f"读取录制目录失败: {exc}")
+            raise ValueError(f"读取录制目录失败: {exc}") from exc
         for i, (rec, left, right) in enumerate(replay):
             if args.max_pairs and i >= args.max_pairs:
                 break
@@ -544,7 +544,7 @@ def load_pairs(args) -> Tuple[List[np.ndarray], List[np.ndarray], List[str]]:
             names.append("seq%06d" % rec.seq)
         return lefts, rights, names
     if not (args.left and args.right):
-        raise SystemExit("要么给 --root，要么同时给 --left 和 --right")
+        raise ValueError("要么给 --root，要么同时给 --left 和 --right")
     lmap = _collect_side(args.left, "left")
     rmap = _collect_side(args.right, "right")
     only_l = sorted(set(lmap) - set(rmap))
@@ -559,7 +559,7 @@ def load_pairs(args) -> Tuple[List[np.ndarray], List[np.ndarray], List[str]]:
             parts.append(f"左目独有 {len(only_l)} 张（{_sample(only_l, lmap)}）")
         if only_r:
             parts.append(f"右目独有 {len(only_r)} 张（{_sample(only_r, rmap)}）")
-        raise SystemExit("左右图无法按文件名配对: " + "；".join(parts))
+        raise ValueError("左右图无法按文件名配对: " + "；".join(parts))
     for key in sorted(lmap):
         a, b = lmap[key], rmap[key]
         i = len(lefts)
@@ -568,7 +568,7 @@ def load_pairs(args) -> Tuple[List[np.ndarray], List[np.ndarray], List[str]]:
         la = cv2.imread(str(a), cv2.IMREAD_COLOR)
         rb = cv2.imread(str(b), cv2.IMREAD_COLOR)
         if la is None or rb is None:
-            raise SystemExit(f"读不了: {a} / {b}")
+            raise ValueError(f"读不了: {a} / {b}")
         lefts.append(la)
         rights.append(rb)
         names.append(key or a.stem)
@@ -664,9 +664,14 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     if args.max_pairs < 0:
         ap.error("--max-pairs 必须 >= 0（0 表示全部）")
     pattern = (cols, rows)
-    lefts, rights, names = load_pairs(args)
+    try:
+        lefts, rights, names = load_pairs(args)
+    except (OSError, ValueError) as exc:
+        print(f"[check-calib] 失败: {exc}", file=sys.stderr)
+        return 2
     if not lefts:
-        raise SystemExit("没读到任何帧对")
+        print("没读到任何帧对", file=sys.stderr)
+        return 2
     rot, rot_src = _resolve_rotation(args)
     if rot:
         lefts = [rotate_image(im, rot) for im in lefts]
@@ -698,13 +703,17 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     print_report(verdicts, grid, dups, summary, width, height)
     if len(sizes) > 1:
         print(f"  警告: 帧分辨率不一致 {sorted(sizes)}")
-    if args.montage:
-        p = write_montage(args.montage, lefts, verdicts, summary, grid)
-        print(f"  拼图: {p}")
-    if args.out:
-        Path(args.out).parent.mkdir(parents=True, exist_ok=True)
-        Path(args.out).write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
-        print(f"  报告: {args.out}")
+    try:
+        if args.montage:
+            p = write_montage(args.montage, lefts, verdicts, summary, grid)
+            print(f"  拼图: {p}")
+        if args.out:
+            Path(args.out).parent.mkdir(parents=True, exist_ok=True)
+            Path(args.out).write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
+            print(f"  报告: {args.out}")
+    except (OSError, ValueError) as exc:
+        print(f"[check-calib] 写出失败: {exc}", file=sys.stderr)
+        return 2
     print("")
     print("下一步:")
     if args.root:

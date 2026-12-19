@@ -64,7 +64,8 @@ def decode_cmd(payload: Union[bytes, bytearray, str]) -> Cmd:
         raise ValueError(f"不是合法 JSON: {exc}") from exc
     if not isinstance(data, dict):
         raise ValueError(f"协议消息必须是 JSON 对象: {data!r}")
-    if isinstance(data.get("v"), bool) or data.get("v") != PROTOCOL_VERSION:
+    version = data.get("v")
+    if isinstance(version, bool) or not isinstance(version, int) or version != PROTOCOL_VERSION:
         raise ValueError(f"协议版本不匹配: {data!r}")
     try:
         linear = _strict_number(data["lin"], "lin")

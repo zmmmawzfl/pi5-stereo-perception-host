@@ -19,6 +19,7 @@ from typing import Any, Dict, List, Optional
 
 import cv2
 import numpy as np
+import yaml
 
 from pc.calib.calibrate import CalibrationResult, calibrate_stereo
 from pc.depth.pointcloud import colored_pointcloud, depth_visualization, voxel_downsample, write_ply
@@ -103,14 +104,24 @@ def main(argv: Optional[list[str]] = None) -> int:
         ap.error("--compression-frames 必须 >= 1")
     if not str(args.out).strip():
         ap.error("--out 不能为空")
+    if args.calib is not None and not str(args.calib).strip():
+        ap.error("--calib 不能为空")
 
-    cfg = load_config(args.config)
+    try:
+        cfg = load_config(args.config)
+    except (OSError, ValueError, KeyError, yaml.YAMLError) as exc:
+        print(f"[demo] 读取配置失败: {exc}", file=sys.stderr)
+        return 2
     width, height = cfg.camera.width, cfg.camera.height
     camera_fps = float(cfg.camera.fps)
     if not math.isfinite(camera_fps) or camera_fps <= 0.0:
         ap.error(f"camera.fps 必须是有限正数，收到 {cfg.camera.fps!r}")
     out = Path(args.out)
-    out.mkdir(parents=True, exist_ok=True)
+    try:
+        out.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        print(f"[demo] 无法创建输出目录 {out}: {exc}", file=sys.stderr)
+        return 2
     if args.calib:
         calib_path = Path(args.calib)
         if not calib_path.exists() and not args.generate_calib:
@@ -120,7 +131,11 @@ def main(argv: Optional[list[str]] = None) -> int:
             )
     else:
         calib_path = out / "calib" / "stereo_calib.npz"
-    calib = build_calibration(calib_path, width, height, 0.083)
+    try:
+        calib = build_calibration(calib_path, width, height, 0.083)
+    except (OSError, ValueError, KeyError, RuntimeError) as exc:
+        print(f"[demo] 标定失败: {exc}", file=sys.stderr)
+        return 2
 
     scene = make_scene(width, height, calib.baseline_m)
     pipeline = StereoPipeline(cfg, calib)

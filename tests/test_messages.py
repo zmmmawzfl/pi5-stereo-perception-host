@@ -3,6 +3,8 @@ import unittest
 import numpy as np
 
 from shared.messages import (
+    HEADER_PREFIX,
+    MAGIC,
     FramePacket,
     PairAssembler,
     ProtocolError,
@@ -57,6 +59,91 @@ class TestWireFormat(unittest.TestCase):
     def test_bad_side(self):
         with self.assertRaises(ProtocolError):
             pkt(1, "middle")
+
+    def test_direct_constructor_validation(self):
+        base = dict(
+            version=1, pair_id=1, seq=0, side="left", sensor_ts_ns=1,
+            capture_wall_ns=2, width=4, height=3, encoding="jpeg", payload=b"x",
+        )
+        bad = [
+            {"version": True}, {"version": 2}, {"version": 1.0},
+            {"pair_id": True}, {"pair_id": -1}, {"pair_id": 1.5},
+            {"seq": True}, {"seq": 1.5},
+            {"sensor_ts_ns": -1}, {"sensor_ts_ns": True},
+            {"capture_wall_ns": -1},
+            {"side": "middle"}, {"encoding": "bmp"},
+            {"width": 0}, {"height": -1}, {"payload": b""}, {"payload": "abc"},
+        ]
+        for override in bad:
+            with self.subTest(override=override):
+                with self.assertRaises(ProtocolError):
+                    FramePacket(**{**base, **override})
+
+    @staticmethod
+    def _raw(header, payload=b"abc", magic=MAGIC):
+        import json
+
+        raw = header if isinstance(header, bytes) else json.dumps(header).encode("utf-8")
+        return HEADER_PREFIX.pack(magic, len(raw)) + raw + payload
+
+    def test_malformed_header_json_is_protocol_error(self):
+        for raw in (b"{not json", b"", b"\xff\xfe"):
+            with self.subTest(raw=raw):
+                with self.assertRaises(ProtocolError):
+                    FramePacket.decode(self._raw(raw))
+
+    def test_header_non_object_is_protocol_error(self):
+        for header in ([1, 2], "text", 3, None):
+            with self.subTest(header=header):
+                with self.assertRaises(ProtocolError):
+                    FramePacket.decode(self._raw(header))
+
+    def test_missing_or_wrong_typed_header_fields(self):
+        good = pkt(7, "left").header()
+        cases = [
+            {k: v for k, v in good.items() if k != "enc"},
+            {**good, "v": True}, {**good, "v": 2},
+            {**good, "pair_id": True}, {**good, "pair_id": -1}, {**good, "pair_id": 1.0},
+            {**good, "seq": True}, {**good, "seq": 1.5},
+            {**good, "side": 1}, {**good, "side": "center"},
+            {**good, "sensor_ts_ns": -1}, {**good, "capture_wall_ns": True},
+            {**good, "w": 0}, {**good, "h": -2}, {**good, "w": 3.0},
+            {**good, "enc": "bmp"}, {**good, "enc": None},
+            {**good, "bytes": -1}, {**good, "bytes": 2}, {**good, "bytes": True},
+        ]
+        for header in cases:
+            with self.subTest(header=header):
+                with self.assertRaises(ProtocolError):
+                    FramePacket.decode(self._raw(header))
+
+    def test_header_length_overflow_and_truncated_payload(self):
+        blob = HEADER_PREFIX.pack(MAGIC, 9999) + b"{}" + b"abc"
+        with self.assertRaises(ProtocolError):
+            FramePacket.decode(blob)
+        good = pkt(1, "left")
+        with self.assertRaises(ProtocolError):
+            FramePacket.decode(good.encode()[:-1])
+
+    def test_decode_rejects_non_bytes_blob(self):
+        for blob in (None, "SDP1", 123, [1, 2]):
+            with self.subTest(blob=blob):
+                with self.assertRaises(ProtocolError):
+                    FramePacket.decode(blob)
+
+    def test_from_parts_rejects_bad_shapes_and_types(self):
+        good = pkt(1, "left")
+        parts = good.to_parts()
+        cases = [None, [], [parts[0]], [parts[0], parts[1], b"x"], [parts[0], "abc"], ["not-bytes", parts[1]]]
+        for bad in cases:
+            with self.subTest(bad=bad):
+                with self.assertRaises(ProtocolError):
+                    FramePacket.from_parts(bad)
+        with self.assertRaises(ProtocolError):
+            FramePacket.from_parts([b"{bad", parts[1]])
+
+    def test_header_json_is_injective(self):
+        h = pkt(1, "left").header()
+        self.assertEqual(FramePacket.decode(self._raw(h, b"abc")).pair_id, 1)
 
 
 class TestPairAssembler(unittest.TestCase):
@@ -116,6 +203,75 @@ class TestPairAssembler(unittest.TestCase):
             a.add(pkt(i, "left"), now_ns=i * 1000)
         self.assertLessEqual(a.open_pairs, 3)
         self.assertGreater(a.stats.orphans, 0)
+
+    def test_max_open_evicts_oldest_only(self):
+        a = PairAssembler(max_open=2)
+        for i in range(1, 4):
+            a.add(pkt(i, "left"), now_ns=i * 1000)
+        self.assertEqual(a.open_pairs, 2)
+        self.assertEqual(a.stats.orphans, 1)
+        out = a.add(pkt(2, "right"), now_ns=4000)
+        self.assertEqual([p.pair_id for p in out], [2])
+        self.assertEqual(a.add(pkt(1, "right"), now_ns=5000), [])
+        self.assertEqual(a.stats.out_of_order, 1)
+
+    def test_force_flush_evicts_fresh_orphans(self):
+        a = PairAssembler(stale_s=10.0)
+        a.add(pkt(1, "left"), now_ns=0)
+        self.assertEqual(a.flush_stale(now_ns=100, force=True), [1])
+        self.assertEqual(a.stats.orphans, 1)
+        self.assertEqual(a.open_pairs, 0)
+
+    def test_assembler_rejects_bad_constructors_and_inputs(self):
+        for stale in (-0.1, float("nan"), float("inf"), True):
+            with self.subTest(stale=stale):
+                with self.assertRaises(ValueError):
+                    PairAssembler(stale_s=stale)
+        for max_open in (0, -1, True, 1.5):
+            with self.subTest(max_open=max_open):
+                with self.assertRaises(ValueError):
+                    PairAssembler(max_open=max_open)
+        a = PairAssembler()
+        with self.assertRaises(TypeError):
+            a.add({"pair_id": 1}, now_ns=0)
+        for bad_now in (-1, True, 1.5):
+            with self.subTest(bad_now=bad_now):
+                with self.assertRaises(ValueError):
+                    a.add(pkt(1, "left"), now_ns=bad_now)
+                with self.assertRaises(ValueError):
+                    a.flush_stale(now_ns=bad_now)
+
+    def test_left_right_seq_mismatch_is_protocol_error(self):
+        a = PairAssembler()
+        a.add(pkt(1, "left", seq=4), now_ns=0)
+        with self.assertRaises(ProtocolError):
+            a.add(pkt(1, "right", seq=5), now_ns=0)
+
+    def test_emitted_pair_keeps_seq_and_stats(self):
+        a = PairAssembler()
+        out = a.add(pkt(1, "left", seq=9), now_ns=0) + a.add(pkt(1, "right", seq=9), now_ns=0)
+        self.assertEqual(len(out), 1)
+        self.assertEqual(out[0].seq, 9)
+        self.assertEqual(out[0].left.seq, 9)
+        self.assertEqual(out[0].right.seq, 9)
+        self.assertEqual(a.stats.received, 2)
+        self.assertEqual(a.stats.emitted, 1)
+        self.assertEqual(a.open_pairs, 0)
+
+    def test_stereo_pair_validates_seq_and_pair_id(self):
+        left = pkt(1, "left", seq=3)
+        right = pkt(1, "right", seq=4)
+        with self.assertRaises(ProtocolError):
+            StereoPair(1, 3, left, right)
+        other = pkt(2, "right", seq=3)
+        with self.assertRaises(ProtocolError):
+            StereoPair(1, 3, left, other)
+        with self.assertRaises(ProtocolError):
+            StereoPair(1, 3, pkt(1, "right", seq=3), pkt(1, "left", seq=3))
+        with self.assertRaises(ProtocolError):
+            StereoPair(2, 3, left, pkt(1, "right", seq=3))
+        with self.assertRaises(ProtocolError):
+            StereoPair(1, 4, left, pkt(1, "right", seq=3))
 
 
 if __name__ == "__main__":

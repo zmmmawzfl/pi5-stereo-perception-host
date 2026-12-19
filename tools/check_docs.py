@@ -187,10 +187,11 @@ def make_targets():
     if not os.path.isfile(mk):
         return set()
     out = set()
-    for line in open(mk, encoding="utf-8"):
-        m = re.match(r"^([A-Za-z0-9][\w.-]*):", line)
-        if m:
-            out.add(m.group(1))
+    with open(mk, encoding="utf-8") as fh:
+        for line in fh:
+            m = re.match(r"^([A-Za-z0-9][\w.-]*):", line)
+            if m:
+                out.add(m.group(1))
     return out
 
 
@@ -205,7 +206,9 @@ def check(paths, verbose):
     for doc in docs:
         roots = candidate_roots(doc)
         rel_doc = os.path.relpath(doc, WORKSPACE)
-        for lineno, line in enumerate(open(doc, encoding="utf-8").read().splitlines(), 1):
+        with open(doc, encoding="utf-8") as fh:
+            doc_lines = fh.read().splitlines()
+        for lineno, line in enumerate(doc_lines, 1):
             if "lint:ignore" in line:      # 要写反例/占位命令时用这个标记
                 continue
             for mod in MODULE_CMD.findall(line):

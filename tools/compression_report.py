@@ -11,6 +11,8 @@ import sys
 from pathlib import Path
 from typing import Optional
 
+import yaml
+
 from pc.calib.calibrate import CalibrationResult
 from pc.validate.compression import benchmark_compression
 from pc.validate.report import compression_block, write_markdown
@@ -60,7 +62,7 @@ def main(argv: Optional[list[str]] = None) -> int:
              ("说明", "无损帧为参考；弱纹理区按 5x5 局部标准差低于阈值的像素统计；"
                       "物体质心偏移需要真值/掩码，本命令未提供掩码时为空。\n")],
         )
-    except (OSError, ValueError, KeyError, RuntimeError) as exc:
+    except (OSError, ValueError, KeyError, RuntimeError, yaml.YAMLError) as exc:
         print(f"[compression] 失败: {exc}", file=sys.stderr)
         return 2
     print(f"输出: {out / 'compression.json'}  {out / 'compression.md'}")

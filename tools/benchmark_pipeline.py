@@ -17,6 +17,7 @@ from pathlib import Path
 
 import cv2
 import numpy as np
+import yaml
 
 from pc.calib.calibrate import CalibrationResult
 from pc.depth.pointcloud import cloud_from_result
@@ -137,8 +138,8 @@ def main(argv=None) -> int:
         ap.error("--opencv-threads 必须 >=1")
     if args.out.resolve() in {p.resolve() for p in (args.calib, args.config, args.reference) if p}:
         ap.error("--out 不能覆盖配置、标定或基线")
-    if not str(args.out).strip():
-        ap.error("--out 不能为空")
+    if str(args.out).strip() in ("", "."):
+        ap.error("--out 不能为空或当前目录")
     try:
         reference = json.loads(args.reference.read_text(encoding="utf-8")) if args.reference else None
     except (OSError, ValueError) as exc:
@@ -150,7 +151,7 @@ def main(argv=None) -> int:
         cfg = load_config(args.config)
         calib = CalibrationResult.load(args.calib)
         pairs = list(islice(PairReplay(args.replay_root), args.max_pairs))  # 解码在计时之前
-    except (OSError, ValueError, KeyError) as exc:
+    except (OSError, ValueError, KeyError, yaml.YAMLError) as exc:
         ap.error(f"加载输入失败: {exc}")
     if not pairs:
         ap.error("回放没有帧对")

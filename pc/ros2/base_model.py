@@ -68,7 +68,13 @@ def integrate(pose: Pose2D, linear: float, angular: float, dt: float) -> Pose2D:
 
 
 def watchdog_stale(now: float, last_cmd: Optional[float], timeout_s: float) -> bool:
-    """timeout<=0 表示关闭看门狗；从未收到指令视为超时。"""
-    if timeout_s <= 0.0:
+    """timeout<=0 表示关闭看门狗；从未收到指令视为超时。
+
+    timeout 必须是有限非负数：NaN 的 `<= 0` 为 False、`> NaN` 也为 False，
+    会让看门狗静默失效；这里显式拒绝，避免把配置错误伪装成安全状态。
+    """
+    if not math.isfinite(timeout_s) or timeout_s < 0.0:
+        raise ValueError(f"timeout_s 必须是有限非负数，收到 {timeout_s!r}")
+    if timeout_s == 0.0:
         return False
     return last_cmd is None or (now - last_cmd) > timeout_s

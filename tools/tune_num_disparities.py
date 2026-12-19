@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import time
 from dataclasses import replace
 from itertools import islice
@@ -21,6 +22,7 @@ from pathlib import Path
 from typing import Iterable, Optional, Sequence
 
 import numpy as np
+import yaml
 
 from pc.calib.calibrate import CalibrationResult
 from pc.pipeline import build_pipeline
@@ -122,8 +124,8 @@ def main(argv=None) -> int:
         ap.error("--max-ms 必须是有限正数")
     if args.repeats < 1:
         ap.error("--repeats 必须 >=1")
-    if not str(args.out).strip():
-        ap.error("--out 不能为空")
+    if str(args.out).strip() in ("", "."):
+        ap.error("--out 不能为空或当前目录")
     if args.out.resolve() in {p.resolve() for p in (args.calib, args.config)}:
         ap.error("--out 不能覆盖配置或标定")
     try:
@@ -135,7 +137,7 @@ def main(argv=None) -> int:
         cfg = load_config(args.config)
         calib = CalibrationResult.load(args.calib)
         pairs = list(islice(PairReplay(args.replay_root), args.max_pairs))
-    except (OSError, ValueError, KeyError) as exc:
+    except (OSError, ValueError, KeyError, yaml.YAMLError) as exc:
         ap.error(f"加载输入失败: {exc}")
     if not pairs:
         ap.error("回放没有帧对")

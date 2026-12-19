@@ -18,6 +18,7 @@ from pathlib import Path
 
 import cv2
 import numpy as np
+import yaml
 
 from pc.calib.calibrate import CalibrationResult, rotate_image
 from pc.depth.pointcloud import cloud_from_result
@@ -564,7 +565,7 @@ def main(argv=None):
     args=p.parse_args(argv)
     try:
         return run(args)
-    except (ValueError, KeyError, OSError, RuntimeError) as exc:
+    except (ValueError, KeyError, OSError, RuntimeError, yaml.YAMLError) as exc:
         p.error(str(exc))
 
 

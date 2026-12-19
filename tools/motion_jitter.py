@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
+import yaml
 
 from pc.calib.calibrate import CalibrationResult
 from pc.pipeline import build_pipeline
@@ -99,7 +100,7 @@ def main(argv: Optional[list[str]] = None) -> int:
         calib = CalibrationResult.load(args.calib)
         pipeline = build_pipeline(cfg, calib)
         replay = PairReplay(args.replay_root)
-    except (OSError, ValueError, KeyError) as exc:
+    except (OSError, ValueError, KeyError, yaml.YAMLError) as exc:
         print(f"[jitter] 失败: {exc}", file=sys.stderr)
         return 2
 
@@ -152,7 +153,12 @@ def main(argv: Optional[list[str]] = None) -> int:
             base = json.loads(Path(args.baseline_json).read_text(encoding="utf-8"))
             if not isinstance(base, dict):
                 raise ValueError("基线 JSON 顶层必须是对象")
-            base_std = float(base.get("stats", {}).get("depth_std_mm") or 0.0)
+            # stats 必须是对象（或缺失）；None/list 等坏结构不能触发 AttributeError 崩溃。
+            base_stats = base.get("stats", {})
+            if not isinstance(base_stats, dict):
+                raise ValueError("基线 JSON 的 stats 必须是对象")
+            raw_std = base_stats.get("depth_std_mm")
+            base_std = float(raw_std) if raw_std is not None else 0.0
             if not math.isfinite(base_std) or base_std < 0:
                 raise ValueError(f"基线 depth_std_mm 非法: {base_std!r}")
         except (OSError, ValueError, KeyError, TypeError) as exc:

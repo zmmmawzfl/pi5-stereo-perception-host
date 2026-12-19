@@ -46,6 +46,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import cv2
 import numpy as np
+import yaml
 
 from pc.calib.calibrate import CalibrationResult, rotate_image
 from pc.pipeline import StereoPipeline, build_pipeline
@@ -432,7 +433,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     ap.add_argument("--replay-root", type=Path, default=DEFAULT_REPLAY)
     ap.add_argument("--calib", type=Path, default=DEFAULT_CALIB)
     ap.add_argument("--config", type=Path, default=DEFAULT_CONFIG)
-    ap.add_argument("--out", type=Path, required=True)
+    ap.add_argument("--out", required=True, help="输出目录")
     ap.add_argument("--pairs", type=int, default=None, help="最多用多少对（默认全部，按等间隔取）")
     ap.add_argument("--speeds", default="0.1,0.2,0.35,0.5,1.0", help="m/s，逗号分隔")
     ap.add_argument("--skews-ms", default="10,20,30,40", help="ms，逗号分隔")
@@ -445,6 +446,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
     if args.pairs is not None and args.pairs < 1:
         ap.error("--pairs 必须 >= 1")
+    if not str(args.out).strip():
+        ap.error("--out 不能为空")
     if not (math.isfinite(args.zmin) and math.isfinite(args.zmax)) or args.zmin <= 0 or args.zmin >= args.zmax:
         ap.error(f"要求 0 < --zmin < --zmax 且有限，收到 {args.zmin} / {args.zmax}")
     if not math.isfinite(args.max_shift_frac) or not (0.0 < args.max_shift_frac <= 1.0):
@@ -470,7 +473,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         calib = CalibrationResult.load(args.calib)
         pipeline = build_pipeline(cfg, calib)
         replay = PairReplay(args.replay_root)
-    except (OSError, ValueError) as exc:
+    except (OSError, ValueError, yaml.YAMLError) as exc:
         print(f"[skew-offline] 错误: {exc}", file=sys.stderr)
         return 2
     if not replay.records:
@@ -516,20 +519,25 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         "opencv": cv2.__version__,
         "host": Path("/proc/sys/kernel/hostname").read_text().strip() if Path("/proc/sys/kernel/hostname").exists() else "?",
     }
-    args.out.mkdir(parents=True, exist_ok=True)
-    write_csv(
-        args.out / "summary.csv", summary,
-        ["speed_mps", "dt_ms", "pairs", "px", "coverage", "abs_p50", "abs_p95", "abs_mean", "rel_p50", "gt5", "gt10", "theory"],
-    )
-    write_csv(
-        args.out / "per_pair.csv", rows,
-        ["pair_index", "pair_id", "seq", "ts_diff_ms", "speed_mps", "dt_ms", "shift_med", "shift_max",
-         "base_px", "px", "coverage", "abs_p50", "abs_p95", "abs_mean", "rel_p50", "gt5", "gt10"],
-    )
-    write_markdown(args.out / "summary.md", summary, speeds, skews, meta)
-    write_svg(args.out / "p50_vs_speed.svg", summary, skews)
-    (args.out / "meta.json").write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
-    print(f"[skew-offline] 写出 {args.out}（{meta['elapsed_s']}s，{len(rows)} 行）", flush=True)
+    out = Path(args.out)
+    try:
+        out.mkdir(parents=True, exist_ok=True)
+        write_csv(
+            out / "summary.csv", summary,
+            ["speed_mps", "dt_ms", "pairs", "px", "coverage", "abs_p50", "abs_p95", "abs_mean", "rel_p50", "gt5", "gt10", "theory"],
+        )
+        write_csv(
+            out / "per_pair.csv", rows,
+            ["pair_index", "pair_id", "seq", "ts_diff_ms", "speed_mps", "dt_ms", "shift_med", "shift_max",
+             "base_px", "px", "coverage", "abs_p50", "abs_p95", "abs_mean", "rel_p50", "gt5", "gt10"],
+        )
+        write_markdown(out / "summary.md", summary, speeds, skews, meta)
+        write_svg(out / "p50_vs_speed.svg", summary, skews)
+        (out / "meta.json").write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
+    except (OSError, ValueError, TypeError) as exc:
+        print(f"[skew-offline] 写出失败: {exc}", file=sys.stderr)
+        return 2
+    print(f"[skew-offline] 写出 {out}（{meta['elapsed_s']}s，{len(rows)} 行）", flush=True)
     return 0
 
 

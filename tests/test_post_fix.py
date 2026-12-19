@@ -194,6 +194,41 @@ class SgbmFixTests(unittest.TestCase):
         self.assertEqual(int(res.valid.sum()), 0)
         self.assertEqual(int(res.right_valid.sum()), 0)
 
+    def test_right_valid_enforces_min_disparity_for_custom_right_matcher(self):
+        # 自定义/合成 right_matcher 可能返回 (-16*md, 0) 的 raw_r；右目有效范围
+        # 必须与左目及 WLS 一致为 [md, md+N)，不能把 rd<md 的像素判为有效。
+        image = np.zeros((4, 4), np.uint8)
+        md, nd = 16, 16
+        cases_i16 = [
+            (-16 * md, True),
+            (-16 * md + 1, False),
+            (-16 * md - 1, True),
+            (-16 * (md + nd), False),
+        ]
+        for raw_r_value, expected in cases_i16:
+            with self.subTest(kind='int16', raw_r=raw_r_value):
+                m = SGBMMatcher(SgbmConfig(min_disparity=md, num_disparities=nd))
+                m.matcher, m.right_matcher = Mock(), Mock()
+                m.matcher.compute.return_value = np.full((4, 4), 16 * md, np.int16)
+                m.right_matcher.compute.return_value = np.full((4, 4), raw_r_value, np.int16)
+                res = m.compute(image, image)
+                self.assertTrue(np.all(res.valid))
+                self.assertEqual(bool(res.right_valid[0, 0]), expected)
+        for raw_r_value, expected in [
+            (-float(16 * md), True),
+            (-float(16 * md) + 1.0, False),
+            (-float(16 * md) - 1.0, True),
+            (-float(16 * (md + nd)), False),
+        ]:
+            with self.subTest(kind='float32', raw_r=raw_r_value):
+                m = SGBMMatcher(SgbmConfig(min_disparity=md, num_disparities=nd))
+                m.matcher, m.right_matcher = Mock(), Mock()
+                m.matcher.compute.return_value = np.full((4, 4), float(16 * md), np.float32)
+                m.right_matcher.compute.return_value = np.full((4, 4), raw_r_value, np.float32)
+                res = m.compute(image, image)
+                self.assertTrue(np.all(res.valid))
+                self.assertEqual(bool(res.right_valid[0, 0]), expected)
+
     @unittest.skipUnless(hasattr(cv2, "ximgproc"), "opencv-contrib 不可用")
     def test_wls_dtype_contract_small_disparity_and_saturation(self):
         image = np.zeros((2, 4), np.uint8)

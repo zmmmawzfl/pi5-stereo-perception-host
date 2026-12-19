@@ -89,5 +89,80 @@ class TestBenchmarkPipeline(unittest.TestCase):
                 main(args + ["--opencv-threads", "0", "--out", str(root / "bad.json")])
 
 
+class BenchmarkPipelineValidationTest(unittest.TestCase):
+    def _base(self, root: Path):
+        return ["--replay-root", str(root / "rec"), "--calib", str(root / "calib.npz"),
+                "--config", str(root / "cfg.json"), "--out", str(root / "out.json")]
+
+    def test_invalid_arguments_exit_2(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            base = self._base(root)
+            cases = [
+                [],
+                base + ["--max-pairs", "0"],
+                base + ["--warmup", "-1"],
+                base + ["--repeats", "0"],
+                base + ["--opencv-threads", "0"],
+            ]
+            for argv in cases:
+                with self.subTest(argv=argv), redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as cm:
+                    main(argv)
+                self.assertEqual(cm.exception.code, 2)
+            with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as cm:
+                main(["--replay-root", str(root / "rec"), "--calib", str(root / "calib.npz"),
+                      "--config", str(root / "cfg.json"), "--out", str(root / "cfg.json")])
+            self.assertEqual(cm.exception.code, 2)
+            for out in ("", "."):
+                with self.subTest(out=out):
+                    with redirect_stderr(io.StringIO()) as err, \
+                            self.assertRaises(SystemExit) as cm:
+                        main(base + ["--out", out])
+                    self.assertEqual(cm.exception.code, 2)
+                    self.assertIn("--out 不能为空", err.getvalue())
+
+    def test_reference_errors_exit_2(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            base = self._base(root)
+            bad_json = root / "bad.json"
+            bad_json.write_text("not json", encoding="utf-8")
+            no_check = root / "no_check.json"
+            no_check.write_text("{}", encoding="utf-8")
+            for ref in (root / "missing.json", bad_json, no_check):
+                with self.subTest(ref=ref), redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as cm:
+                    main(base + ["--reference", str(ref)])
+                self.assertEqual(cm.exception.code, 2)
+
+    def test_load_errors_exit_2(self):
+        with tempfile.TemporaryDirectory() as td, redirect_stderr(io.StringIO()) as err:
+            root = Path(td)
+            with self.assertRaises(SystemExit) as cm:
+                main(self._base(root))
+            self.assertEqual(cm.exception.code, 2)
+            self.assertIn("加载输入失败", err.getvalue())
+            bad_cfg = root / "bad.yaml"
+            bad_cfg.write_text("camera: [oops\n", encoding="utf-8")
+            argv = self._base(root)
+            argv[5] = str(bad_cfg)
+            with redirect_stderr(io.StringIO()) as err2, self.assertRaises(SystemExit) as cm:
+                main(argv)
+            self.assertEqual(cm.exception.code, 2)
+            self.assertIn("加载输入失败", err2.getvalue())
+
+    def test_empty_replay_exits_2(self):
+        with tempfile.TemporaryDirectory() as td, redirect_stderr(io.StringIO()) as err:
+            root = Path(td)
+            calib = make_fake_calib(96, 32, fx=80)
+            calib.save(root / "calib.npz")
+            (root / "cfg.json").write_text("{}", encoding="utf-8")
+            with PairRecorder(root / "rec"):
+                pass
+            with self.assertRaises(SystemExit) as cm:
+                main(self._base(root))
+            self.assertEqual(cm.exception.code, 2)
+            self.assertIn("回放没有帧对", err.getvalue())
+
+
 if __name__ == "__main__":
     unittest.main()

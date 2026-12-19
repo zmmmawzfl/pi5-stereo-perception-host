@@ -6,9 +6,11 @@
 from __future__ import annotations
 
 import argparse
+import io
 import json
 import tempfile
 import unittest
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -16,6 +18,7 @@ import cv2
 import numpy as np
 
 from tests.helpers import make_fake_calib
+from shared.recording import PairRecorder
 from tools.motion_speed import (
     binned_curve,
     clamp_box,
@@ -23,6 +26,7 @@ from tools.motion_speed import (
     detect_points,
     find_texture_box,
     fit_through_origin,
+    main,
     parse_pattern,
     region_depth,
     robust_slope,
@@ -233,6 +237,73 @@ class MovingIntegrationTest(unittest.TestCase):
             self.assertIsNone(payload["fit_robust_slope"])
             self.assertIsNone(payload["predicted_boundary"]["v_mps"]["0.05"])
             self.assertTrue(any("速度范围过小" in w for w in payload["warnings"]))
+
+
+class MotionSpeedCliTest(unittest.TestCase):
+    def _write_inputs(self, root: Path):
+        calib = make_fake_calib(96, 32, fx=80)
+        calib.save(root / "calib.npz")
+        cfg = {"camera": {"width": 96, "height": 32}, "detect": {"backend": "none"},
+               "sgbm": {"num_disparities": 16, "subpixel": False, "mode": "sgbm"}}
+        (root / "cfg.json").write_text(json.dumps(cfg), encoding="utf-8")
+
+    def test_invalid_arguments_exit_2(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            static = ["--static-root", str(root / "s"), "--calib", str(root / "c.npz"),
+                      "--out", str(root / "o.json")]
+            replay = ["--replay-root", str(root / "r"), "--calib", str(root / "c.npz"),
+                      "--out", str(root / "o.json")]
+            cases = [
+                [],
+                static + ["--replay-root", str(root / "r")],
+                replay,
+                static + ["--out", ""],
+                static + ["--static-frames", "0"],
+                static + ["--max-frames", "0"],
+                static + ["--min-points", "1"],
+                static + ["--bin-width", "0"],
+                static + ["--bin-width", "nan"],
+                static + ["--thresholds", ""],
+                static + ["--thresholds", "0.05,abc"],
+                static + ["--thresholds", "-0.1"],
+                static + ["--thresholds", "nan"],
+                static + ["--pattern", "9"],
+                static + ["--box", "1,2,3"],
+            ]
+            for argv in cases:
+                with self.subTest(argv=argv), redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as cm:
+                    main(argv)
+                self.assertEqual(cm.exception.code, 2)
+
+    def test_missing_calib_and_malformed_config_return_2(self):
+        with tempfile.TemporaryDirectory() as td, redirect_stderr(io.StringIO()) as err, redirect_stdout(io.StringIO()):
+            root = Path(td)
+            argv = ["--static-root", str(root / "s"), "--calib", str(root / "missing.npz"),
+                    "--out", str(root / "o.json")]
+            self.assertEqual(main(argv), 2)
+            self.assertIn("[motion] 失败", err.getvalue())
+            self._write_inputs(root)
+            bad_cfg = root / "bad.yaml"
+            bad_cfg.write_text("camera: [oops\n", encoding="utf-8")
+            with PairRecorder(root / "empty"):
+                pass
+            argv = ["--static-root", str(root / "empty"), "--calib", str(root / "calib.npz"),
+                    "--config", str(bad_cfg), "--out", str(root / "o.json"), "--static-frames", "1"]
+            self.assertEqual(main(argv), 2)
+            self.assertIn("[motion] 失败", err.getvalue())
+
+    def test_empty_static_replay_returns_2(self):
+        with tempfile.TemporaryDirectory() as td, redirect_stderr(io.StringIO()) as err, redirect_stdout(io.StringIO()):
+            root = Path(td)
+            self._write_inputs(root)
+            with PairRecorder(root / "empty"):
+                pass
+            argv = ["--static-root", str(root / "empty"), "--calib", str(root / "calib.npz"),
+                    "--config", str(root / "cfg.json"), "--out", str(root / "o.json"),
+                    "--static-frames", "1"]
+            self.assertEqual(main(argv), 2)
+            self.assertIn("没有有效深度帧", err.getvalue())
 
 
 if __name__ == "__main__":

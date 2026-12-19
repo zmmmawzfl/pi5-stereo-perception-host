@@ -484,10 +484,15 @@ class SGBMMatcher:
                 rv = (raw_r < 0) & (rd > 0) & (rd < nd)
             elif raw_r_i16:
                 # raw_r<0 时 rd=-raw_r/16 恒 >0；正视差有效范围 [md, md+N)
-                # 对应 raw_r ∈ (-16*(md+N), 0)，同时排除哨兵 (-N-md)*16。
+                # 对应 raw_r ∈ [-16*md, 0)（md<=0 时下界仍为 0），同时排除哨兵
+                # (-N-md)*16。
                 rv = (raw_r < 0) & (raw_r > -16 * (md + nd))
+                if md > 0:
+                    rv &= raw_r <= -16 * md
             else:
                 rv = (raw_r < 0) & (rd > 0) & (rd < md + nd)
+                if md > 0:
+                    rv &= rd >= float(md)
             if rd.shape[::-1] == work_shape:
                 # 无 resize 时先清零无效值再走 prevalidated 快路径；有 resize 时
                 # 由 _restore 先清零无效值再插值，避免负 raw 混入有效邻居。

@@ -52,6 +52,7 @@ from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
 import cv2
 import numpy as np
+import yaml
 
 from pc.calib.calibrate import CalibrationResult, detect_corners
 from pc.pipeline import build_pipeline
@@ -813,7 +814,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         )
         print(f"已写入 {out}")
         return 0 if payload.get("frames_used") else 2
-    except (OSError, ValueError, KeyError, TypeError, RuntimeError) as exc:
+    except (OSError, ValueError, KeyError, TypeError, RuntimeError, yaml.YAMLError) as exc:
         print(f"[motion] 失败: {exc}", file=sys.stderr)
         return 2
 

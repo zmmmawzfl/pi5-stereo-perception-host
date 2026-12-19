@@ -1,6 +1,8 @@
+import io
 import json
 import tempfile
 import unittest
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -110,6 +112,34 @@ class PointCloudFilterTest(unittest.TestCase):
             self.assertEqual(report["working_points"], 5)
             self.assertEqual(report["variants"]["baseline"]["points"], 5)
             self.assertLess(report["variants"]["ror"]["points"], 5)
+
+    def test_cli_rejects_invalid_params(self):
+        from tools.pointcloud_filter_ab import main
+
+        cases = [
+            ["--radius", "0"], ["--radius", "-0.1"], ["--radius", "nan"],
+            ["--voxel", "-1"], ["--voxel", "inf"],
+            ["--std-ratio", "-1"], ["--min-neighbors", "-1"],
+            ["--k", "0"], ["--max-points", "0"], ["--chunk-size", "0"],
+            ["--out-dir", ""], ["--out-dir", "   "],
+        ]
+        for extra in cases:
+            with self.subTest(extra=extra):
+                with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as cm:
+                    main(["--input", "dummy.ply"] + extra)
+                self.assertEqual(cm.exception.code, 2)
+
+    def test_cli_missing_or_bad_input_returns_2(self):
+        from tools.pointcloud_filter_ab import main
+
+        with tempfile.TemporaryDirectory() as td, redirect_stderr(io.StringIO()) as err, redirect_stdout(io.StringIO()):
+            root = Path(td)
+            self.assertEqual(main(["--input", str(root / "missing.ply"), "--out-dir", str(root / "o")]), 2)
+            self.assertIn("输入文件不存在", err.getvalue())
+            bad = root / "bad.ply"
+            bad.write_text("not a ply", encoding="utf-8")
+            self.assertEqual(main(["--input", str(bad), "--out-dir", str(root / "o")]), 2)
+            self.assertIn("失败", err.getvalue())
 
 
 if __name__ == "__main__":

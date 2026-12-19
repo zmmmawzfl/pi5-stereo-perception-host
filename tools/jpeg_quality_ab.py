@@ -15,6 +15,7 @@ from pathlib import Path
 
 import cv2
 import numpy as np
+import yaml
 
 from pc.calib.calibrate import CalibrationResult
 from pc.pipeline import build_pipeline
@@ -63,6 +64,8 @@ def evaluate(cfg, calib, pairs, quality: int, max_pairs: int):
             prev = (valid, res.depth)
         else:
             prev = None
+    if not coverage:
+        raise ValueError("回放没有帧对")
     return {
         "quality": int(quality),
         "pairs": len(coverage),
@@ -81,16 +84,17 @@ def main(argv=None) -> int:
     ap.add_argument("--calib", default="data/calib/stereo_calib_640.npz")
     ap.add_argument("--qualities", type=int, nargs="+", default=[90, 80, 75])
     ap.add_argument("--max-pairs", type=int, default=50)
-    ap.add_argument("--out", type=Path, default=None)
+    ap.add_argument("--out", default=None)
     args = ap.parse_args(argv)
     if args.max_pairs < 1 or any(not 1 <= q <= 100 for q in args.qualities):
         ap.error("--max-pairs 必须为正，quality 必须在 1..100")
+    if args.out is not None and not str(args.out).strip():
+        ap.error("--out 不能为空")
+    out = Path(args.out) if args.out is not None else None
     root = Path(args.replay_root)
     if not root.is_dir():
         print(f"[jpeg-ab] 回放目录不存在: {root}", file=sys.stderr)
         return 2
-    if args.out is not None and not str(args.out).strip():
-        ap.error("--out 不能为空")
     try:
         cfg = load_config(args.config)
         calib = CalibrationResult.load(args.calib)
@@ -98,10 +102,10 @@ def main(argv=None) -> int:
         payload = {"replay_root": str(root), "config": args.config, "rows": rows,
                    "note": "相对指标；没有真实距离真值，不能当绝对精度。"}
         text = json.dumps(payload, ensure_ascii=False, indent=2, allow_nan=False)
-        if args.out:
-            args.out.parent.mkdir(parents=True, exist_ok=True)
-            args.out.write_text(text + "\n", encoding="utf-8")
-    except (OSError, ValueError, KeyError, RuntimeError) as exc:
+        if out is not None:
+            out.parent.mkdir(parents=True, exist_ok=True)
+            out.write_text(text + "\n", encoding="utf-8")
+    except (OSError, ValueError, KeyError, RuntimeError, yaml.YAMLError) as exc:
         print(f"[jpeg-ab] 失败: {exc}", file=sys.stderr)
         return 2
     print(text)

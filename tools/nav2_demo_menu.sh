@@ -26,7 +26,7 @@ pause() {
 }
 
 show_status() {
-  printf '--- 进程状态 ---\n'
+  printf '%s\n' '--- 进程状态 ---'
   local found=0
   if [ -d "$RUN_DIR" ]; then
     for f in "$RUN_DIR"/*.pid; do
@@ -42,7 +42,7 @@ show_status() {
   if [ "$found" = 0 ]; then
     if [ -d "$RUN_DIR" ] && ls "$RUN_DIR"/*.pid >/dev/null 2>&1; then :; else printf '  当前没有 PID 文件（未启动）\n'; fi
   fi
-  printf '--- 端口监听 ---\n'
+  printf '%s\n' '--- 端口监听 ---'
   local any=0
   for p in "$PREVIEW_PORT" "$VIEWER_PORT"; do
     if lsof -nP -iTCP:"$p" -sTCP:LISTEN >/dev/null 2>&1; then
@@ -52,7 +52,7 @@ show_status() {
       printf '  端口 %s: 未监听\n' "$p"
     fi
   done
-  printf '--- 地址 ---\n'
+  printf '%s\n' '--- 地址 ---'
   printf '  Nav2 viewer : %s\n' "$(api_url "$VIEWER_PORT")"
   printf '  Preview     : %s\n' "$(api_url "$PREVIEW_PORT")"
   printf '  Pi endpoint : %s\n' "$PI_ENDPOINT"

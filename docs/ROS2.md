@@ -130,6 +130,37 @@ Edge 端先启动 Pi 推流（Edge 仓库 `scripts/start_service.sh`），然后
 停止：`./tools/stop_nav2_demo.sh`；也可用 `make nav2-start` / `make nav2-stop`。
 可用环境变量：`PI_ENDPOINT`、`PREVIEW_PORT`、`VIEWER_PORT`、`CONFIG`、`CALIB`、`ROS_SETUP`、`NICE_LEVEL`。
 
+### 预览里的 3D 点云
+
+`pointcloud_node` 的浏览器预览默认现在是三格：校正左图 + 深度 + 3D 点云面板
+（`--preview-cloud` 默认开；需要节省 CPU 时传 `--no-preview-cloud` 关闭）。
+点云优先复用 ROS 发布线程刚算出的同一帧结果，避免在预览线程重复计算；
+没有 ROS 点云订阅者时由预览线程按配置的 `pointcloud.stride` / `voxel_size_m` 计算。
+预览面板的尺寸随第三格变宽；浏览器预览地址仍是 `http://<Mac_IP>:8080/`。
+
+## 真实部署路线（规划）
+
+当前 bench 是 `fake_base` + 合成静态地图 + 零相机外参。以后接真实底盘时，可以按下面三种模式逐步切换，
+不需要一次全部实现：
+
+1. **先建图，再定位导航（推荐）**
+   - 建图阶段：用遥控（teleop）或探索（frontier/SLAM）带真实底盘和相机在环境里慢速走一圈，由 SLAM
+     （立体/RGB-D 可用 RTAB-Map，激光可用 slam_toolbox 等）生成 2D 占据栅格地图，保存为
+     map_server 使用的 PGM + YAML 地图文件。
+   - 地图稳定后：用 `map_server` 加载这张地图，接入真实里程计/IMU 或 VIO，并运行定位
+     （AMCL/VIO/RTAB-Map localization）；确认 `map -> odom -> base_link` 连续、定位不漂移后，
+     再允许在 `map` 坐标系下发 Nav2 目标。
+   - Nav2 的全局规划使用这张静态地图；局部代价地图继续订阅真实的
+     `/stereo/obstacle_points` 做近处避障。地图没稳定前只允许遥控/建图，不切到 map 目标闭环。
+2. **在线 SLAM（边跑边建图）**
+   - 不提前建图，由 SLAM 实时提供地图和 `map -> odom`，地图稳定后再下发 map 目标；
+     适合未知环境，但计算量更大，长期一致性要单独验收。
+3. **无地图局部导航**
+   - 只使用实时局部代价地图做避障/跟随或局部控制，不下发 `map` 坐标系里的远距离全局目标。
+
+真实上线前还缺：真实底盘的里程计/编码器或 IMU、实测相机安装外参、真实环境地图（或在线 SLAM）、
+以及 AMCL/VIO/RTAB-Map 的定位验收。现有 bench 的假底盘和合成地图不能代表真实定位精度。
+
 ## 启动节点
 
 前提：Edge 已在 `tcp://<EDGE_IP>:5555` 推 640×480 双目流，`data/calib/stereo_calib_640.npz` 是当前支架的标定。

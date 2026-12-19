@@ -88,6 +88,8 @@ Mac 仓库运行：
 
 停止：`./tools/stop_nav2_demo.sh`（或 `make nav2-stop`）。可用环境变量覆盖
 `PI_ENDPOINT`、`PREVIEW_PORT`、`VIEWER_PORT`、`CONFIG`、`CALIB`、`ROS_SETUP`。
+8080 预览默认显示左图、深度和 3D 点云三格；不需要点云面板时可给
+`pointcloud_node` 加 `--no-preview-cloud`。
 
 ## 输出
 

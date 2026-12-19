@@ -422,6 +422,8 @@ def run(args: argparse.Namespace) -> int:
 
     preview = None
     preview_worker = None
+    preview_cloud_state = {"pair_id": None, "cloud": None}
+    preview_cloud_lock = threading.Lock()
     if getattr(args, "preview_port", 0):
         preview = web_preview.PreviewServer(
             host=args.preview_host, port=args.preview_port, quality=args.preview_quality,
@@ -484,6 +486,9 @@ def run(args: argparse.Namespace) -> int:
                 result, calib, stride=stride,
                 max_depth_m=cfg.pointcloud.max_depth_m, voxel_size_m=voxel,
             )
+            with preview_cloud_lock:
+                preview_cloud_state["pair_id"] = item.pair_id
+                preview_cloud_state["cloud"] = (points, colors)
             cloud_msg = None
             if need_cloud:
                 cloud_msg = _pack_pointcloud2(
@@ -624,9 +629,19 @@ def run(args: argparse.Namespace) -> int:
                 recv_ns = int(getattr(item, "recv_ns", 0) or 0)
                 if recv_ns:
                     stats["age_ms"] = (time.time_ns() - recv_ns) / 1e6
+                cloud = None
+                if getattr(args, "preview_cloud", True):
+                    with preview_cloud_lock:
+                        if preview_cloud_state["pair_id"] == item.pair_id:
+                            cloud = preview_cloud_state["cloud"]
                 preview_worker.submit(
                     result=result, calib=calib,
-                    depth_range_m=args.preview_depth_range, stats=stats,
+                    depth_range_m=args.preview_depth_range,
+                    include_cloud=bool(getattr(args, "preview_cloud", True)),
+                    cloud_stride=int(cfg.pointcloud.stride),
+                    cloud_voxel_m=float(voxel),
+                    cloud=cloud,
+                    stats=stats,
                 )
         except Exception as exc:
             worker_failed.set()
@@ -708,6 +723,8 @@ def main(argv: Optional[list[str]] = None) -> int:
     ap.add_argument("--preview-quality", type=int, default=80, help="预览 JPEG 质量（1–100）")
     ap.add_argument("--preview-depth-range", type=float, nargs=2, metavar=("MIN", "MAX"),
                     help="固定预览深度色标范围（米）；默认按帧自适应")
+    ap.add_argument("--preview-cloud", action=argparse.BooleanOptionalAction, default=True,
+                    help="预览第三格显示 3D 点云（默认开；--no-preview-cloud 关闭）")
     args = ap.parse_args(argv)
     if not 0 <= args.preview_port <= 65535:
         ap.error("--preview-port 必须在 0–65535 之间")

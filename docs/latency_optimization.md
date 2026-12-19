@@ -20,7 +20,7 @@
   - 受控 A/B（同一时刻 Mac 完整栈：Pi pi.service + pointcloud_node + Nav2 bench + nav2_viewer，交替 2 轮 × 每轮 8 s/10 s 采样）：旧节点 fps **19.85/19.69、20.03/19.73**（中位 **19.79**）→ 新节点 **20.83/21.02、20.69/20.61**（中位 **20.76，+4.9%**）；新节点 preview 合成/编码 **3.7–5.6 ms**（已不阻塞接收），`age_ms`（Host 收到帧到结果入队）约 **44–48 ms**，pipeline total 约 **42–47 ms**。
   - **未达到 Mac 上 30 fps 的原因**：Mac M2 8 GB 当时 load 6–7（Safari/WebKit ~40% CPU、WindowServer ~40%、Windows App/Activity Monitor 等），单管线 process 在负载下约 32–47 ms；ROS 点云打包/发布与单管线争用 CPU。诊断：关闭 ROS 发布（publish-hz 0.01）时 node 26.30 fps / total 34.36 ms；仅 node 无 Nav2/viewer 时约 23.5 fps；完整栈约 20–21 fps。Pi 采集仍是 30 fps；瓶颈在 Mac 主机消费，不在 Pi 曝光/同步/网络。
 - **噪声没有因优化增加**：默认路径优化前后帧数组逐位一致（30/30，以及审计后默认 7 场景与 `5fee957` 0 数组差异；仅 `sgbm.meta` 新增少量键）。预览看起来“噪声多”来自场景远处的弱纹理深度（噪声随 Z² 放大）、预览色标 2–98% 自适应和 JPEG 质量 80，而不是管线改动；详见第 6 节。
-- **全量验证（2026-12-19，当前工作树）**：Host Pi `unittest discover` **786 tests OK（skipped=1）**；Edge Pi **307 tests OK**；双仓 check_docs Pi **187 refs / 0**（Mac 同步后复测，详见提交记录）。测试覆盖 NaN/Inf/空图/边界/形状/配置/CLI/协议等。
+- **全量验证（2026-12-19，当前工作树）**：Host Pi `unittest discover` **786 tests OK（skipped=1）**、Host Mac **786 tests OK（skipped=10）**；Edge Pi **307 tests OK**；双仓 check_docs Pi **187 refs / 0**、Mac **201 refs / 0**。测试覆盖 NaN/Inf/空图/边界/形状/配置/CLI/协议等。
 
 ## 2. 复现环境与命令
 
@@ -88,7 +88,7 @@ cd ../raspberry-pi
 - Host validate（lead 直接修）：metrics/resources/visualize/compression/report 输入校验、空帧/None/标量/形状/有限性、原子写。
 - Edge：capture_calib `--resume` 失败不覆盖 capture.json、旋转缓存不一致重检；service SIGTERM/SIGINT/StopIteration 与持续 FrameSkewError 有界退出（bad_streak/bad_since，同步预算 max(100,max_frames)、10 s 上限）；IMU FIFO 分批/溢出/畸形 header；calib SB/classic 不混用与 per_view；Edge config 严格 `_parse_bool`/YAML 错误；rig_check/imu_probe/timestamp_baseline 等工具修复。
 - 正确性/移植性修复中唯一与默认输出相关的是 `sgbm.meta` 新增 `min_disparity / effective_scale / full_disparity_range`（以及 `lr_scale`）元数据键；默认 7 场景（default/temporal/roi/min_depth/median/subpixel_off/texture）与 `5fee957` 对比 0 数组差异；自定义 right matcher 在 `min_disparity>0` 时右目有效视差补 `rd>=md` 下界；ObjectAggregator 在 Mac numpy 2.4.6 的 LinAlgError singular 批次回退逐行求解。
-- 审计后新增测试文件与数量见测试归档；全量 Host 786 tests OK（Pi skipped=1）、Edge 307 tests OK。
+- 审计后新增测试文件与数量见测试归档；全量 Host 786 tests OK（Pi skipped=1、Mac skipped=10）、Edge 307 tests OK。
 
 ### 3.5 2026-12-19 预览性能与订阅感知发布（当前工作树 / 本报告同批提交）
 

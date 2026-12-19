@@ -18,6 +18,19 @@ from tests.test_preview import fake_result
 
 
 class RosCadenceTest(unittest.TestCase):
+    def test_has_subscribers_handles_none_zero_and_missing_counter(self):
+        self.assertFalse(node._has_subscribers(None))
+        zero = Mock()
+        zero.get_subscription_count.return_value = 0
+        self.assertFalse(node._has_subscribers(zero))
+        two = Mock()
+        two.get_subscription_count.return_value = 2
+        self.assertTrue(node._has_subscribers(two))
+        self.assertTrue(node._has_subscribers(Mock()))
+        broken = Mock()
+        broken.get_subscription_count.side_effect = RuntimeError("x")
+        self.assertTrue(node._has_subscribers(broken))
+
     def simulate(self, *, source_hz, count, ros_hz=10, work_s=.021):
         """输入到达、条件变量等待、发送耗时共享同一虚拟单调时钟，不 sleep。"""
         slot = node._LatestForRos(1 / ros_hz)
@@ -133,16 +146,17 @@ class SharedPreviewTest(unittest.TestCase):
         self.server.start.assert_called_once_with()
         self.server.close.assert_called_once_with()
         self.assertEqual(self.h.processing.call_count, len(items))
-        self.assertEqual(render.call_count, len(items))
-        self.assertEqual(self.server.update.call_count, len(items))
-        for i, (render_call, update_call) in enumerate(zip(render.call_args_list, self.server.update.call_args_list)):
-            self.assertIs(render_call.args[0], self.built[i])
+        # 预览在独立线程中只保留最新帧；慢 ROS 不能阻塞接收/预览，允许丢中间帧。
+        self.assertGreaterEqual(render.call_count, 1)
+        self.assertLessEqual(render.call_count, len(items))
+        self.assertEqual(self.server.update.call_count, render.call_count)
+        for render_call in render.call_args_list:
             self.assertEqual(render_call.kwargs['depth_range_m'], (.4, 5.0))
-            frame, stats = update_call.args
-            self.assertIs(frame, self.built[i])
-            self.assertEqual((stats['pair_id'], stats['processed_pairs']), (items[i].pair_id, i + 1))
-            self.assertAlmostEqual(stats['fps'], 15 if i else 0)
-            self.assertEqual((stats['ros_pairs'], stats['ros_pair_id'], stats['ros_fps']), (0, None, 0))
+        frame, stats = self.server.update.call_args_list[-1].args
+        self.assertIs(frame, self.built[-1])
+        self.assertEqual((stats['pair_id'], stats['processed_pairs']), (items[-1].pair_id, len(items)))
+        self.assertAlmostEqual(stats['fps'], 15)
+        self.assertEqual((stats['ros_pairs'], stats['ros_pair_id'], stats['ros_fps']), (0, None, 0))
         self.assertEqual([(m['pair_id'], m['skew_ms']) for m in messages], [(511, 1), (532, 8)])
         self.assertEqual(len(self.cloud.call_args_list), 2)
         self.assertIs(self.cloud.call_args_list[0].args[0], self.built[0])
@@ -209,8 +223,18 @@ class SharedPreviewTest(unittest.TestCase):
         def feed():
             yield self.frame(0)
             port = opened[0].port
-            with http.open(f'http://127.0.0.1:{port}/stats.json', timeout=2) as r:
-                stats = json.load(r)
+            stats = None
+            deadline = time.time() + 2.0
+            while time.time() < deadline:
+                try:
+                    with http.open(f'http://127.0.0.1:{port}/stats.json', timeout=2) as r:
+                        stats = json.load(r)
+                except Exception:
+                    time.sleep(0.01)
+                    continue
+                if stats.get('pair_id') == 511:
+                    break
+                time.sleep(0.01)
             with http.open(f'http://127.0.0.1:{port}/snapshot.jpg', timeout=2) as r:
                 snapshots.append((port, stats, r.read(2)))
 
@@ -275,11 +299,13 @@ class SharedPreviewTest(unittest.TestCase):
             args = run.call_args.args[0]
             self.assertEqual((args.preview_port, args.preview_host, args.preview_quality, args.preview_depth_range),
                              (0, '127.0.0.1', 80, None))
+            self.assertEqual(args.opencv_threads, 2)
             run.reset_mock()
             for args in (['--preview-port', '-1'], ['--preview-port', '65536'], ['--preview-host', ''],
                          ['--preview-quality', '0'], ['--preview-quality', '101'], ['--publish-hz', '0'],
                          ['--publish-hz', 'inf'], ['--publish-hz', 'nan'], ['--preview-depth-range', '0', '2'],
-                         ['--preview-depth-range', '3', '2'], ['--preview-depth-range', '1', 'nan']):
+                         ['--preview-depth-range', '3', '2'], ['--preview-depth-range', '1', 'nan'],
+                         ['--opencv-threads', '0']):
                 with self.subTest(args=args), self.assertRaises(SystemExit) as exc:
                     node.main(['--calib', 'unused', *args])
                 self.assertEqual(exc.exception.code, 2)

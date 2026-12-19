@@ -1,108 +1,170 @@
-# 延迟优化结果归档（2026-12-18）
+# 延迟优化与实时预览性能报告（2026-12-19 最终版）
 
-本文件归档 2026-12-18 三轮默认链路延迟优化的测试方法、改前/改后数据、被否决方案和结论。约束始终是：不换 IMX219、不为了精度自动降 30 fps、保持默认 3 路 pipeline、5 mm 点云、检测/深度/点云输出语义不变；不提交 `runs/`、`data/`、`models/`。
+本文件归档 2026-12-13 至 2026-12-19 的默认链路延迟优化、正确性审计修复、预览线程优化、噪声影响与性能验证。约束始终是：不换 IMX219、不为了精度自动降 30 fps、保持默认 3 路 pipeline、5 mm 点云、检测/深度/点云输出语义不变；不提交 runs/data/models。
 
-## 1. 结论摘要
+## 1. 结论速览
 
-- 最终 Host 提交 `f97f5f8`，前序基线 `d187208`；Edge 无改动，仍 `dc7d5dc`。
-- 固定 30 对回放、`--opencv-threads 2`、Mac M2 上同机交替 3 轮：process p50 **31.08 → 27.79 ms（-10.6%）**，p95 **32.87 → 29.28 ms（-10.9%）**，回放吞吐 **32.24 → 35.91 FPS**；30/30 帧 `check.frames` 逐项一致。
-- 点云发布路径：Mac `cloud_from_result`（5 mm/stride1）p50 **52.20 → 19.21 ms**（15/15 输出哈希一致），`exclude_points_in_boxes` p50 **5.85 → 2.45 ms**；Pi 上 ROS publish 预算约 **1.6–2.0×** 加速。
-- 默认行为不变：`sgbm.lr_scale=1.0`，SGBM 全分辨率，右目每帧匹配与 LR 门控保留，`min_depth_m=0.5`，时域/检测/点云参数不变。
-- 全量验证（2026-12-19 审计修复后，Host `55e45b3` / Edge `82dc95a`）：Host Pi 776 tests OK（skipped=1）、Mac 776 tests OK（skipped=10）；Edge Pi/Mac 307 tests OK；双仓 `check_docs` 164 refs / 0（Mac 含 Edge 未跟踪文档 178 refs / 0）。
-- 仍待做：用最终 `f97f5f8` 在 Pi 干净在线推流（3 路、七格预览、无后台负载）复测；本轮全部延迟对比为离线回放/组件测量。
+- **Pi 采集/同步链路仍是 30.0 fps**（pi.service，2026-12-19 实测 30.0 fps、skew 中位约 0.02–0.06 ms、150 对/5 s）。
+- **默认单帧 pipeline 延迟（Mac M2，固定 30 对回放，2 OpenCV 线程）**：
+  - 2026-12-13 `760fcf4`：p50 44.34 → 40.92 ms，p95 49.44 → 43.70 ms，回放 22.69 → 24.88 FPS，30/30 帧逐位一致。
+  - 2026-12-18 第一轮 `d187208`（2 线程）：p50 32.591 / p95 40.154 ms，30.12 FPS；基线 `5fee957` t8 为 44.057 / 49.056 ms、22.61 FPS。
+  - 2026-12-18 第二轮 `f97f5f8` vs `d187208` 同机交替 3 轮：p50 **31.084 → 27.791 ms（-10.6%）**，p95 **32.865 → 29.283 ms（-10.9%）**，mean 31.016 → 27.848 ms，回放 **32.24 → 35.91 FPS（+11.4%）**，30/30 帧 `check.frames` 完全一致。
+  - 2026-12-19 审计修复后当前代码（同样 30 对、2 线程、Mac 当时仍有后台负载）：p50 **32.018 ms**，p95 **35.069 ms**，31.09 FPS；阶段 p50：rectify 0.52、sgbm 18.68、fuse 1.68、subpixel 3.36、temporal 1.76、detect 0.92、aggregate 4.25、depth 0.33。绝对毫秒受 Mac 后台负载影响，比较用同机 A/B。
+- **点云/ROS 发布路径**：
+  - `cloud_from_result`（5 mm/stride1）Mac **52.20 → 19.21 ms**（15/15 输出哈希相同；后续在 Mac 当前负载下实测约 28–30 ms）；
+  - `exclude_points_in_boxes` **5.85 → 2.45 ms**（逐字节相同）；
+  - `voxel_downsample` Pi **75.23 → 30.51 ms**；ROS publish 预算 Pi bad_boxes=0 **48.8–53.2 → 41.1–44.7 ms**，坏框路径 **63.45 → 47.94 ms**；live 6 轮交错 age p50 -5.3% / p95 -11.5%（负载波动大，仅指示）。
+- **预览节点（pointcloud_node）2026-12-19**：
+  - 根因：旧节点在接收线程里同步执行 `pipeline.process → composite → JPEG encode → update`，且 `PairFeed.prefetch=0`；Pi 30 fps、Mac 预览只有约 20–21 fps。
+  - 改动：预览合成/JPEG 改到 `PreviewWorker` 独立线程（队列 1，丢旧帧不阻塞接收）；新增 `--opencv-threads`（默认 2）；没有订阅者的 ROS 话题不再打包/发布大消息（`_has_subscribers`，订阅者出现后自动恢复）；全景点云不再为无订阅的 `/stereo/points` 打包；避障云仍按需生成。
+  - 受控 A/B（同一时刻 Mac 完整栈：Pi pi.service + pointcloud_node + Nav2 bench + nav2_viewer，交替 2 轮 × 每轮 8 s/10 s 采样）：旧节点 fps **19.85/19.69、20.03/19.73**（中位 **19.79**）→ 新节点 **20.83/21.02、20.69/20.61**（中位 **20.76，+4.9%**）；新节点 preview 合成/编码 **3.7–5.6 ms**（已不阻塞接收），`age_ms`（Host 收到帧到结果入队）约 **44–48 ms**，pipeline total 约 **42–47 ms**。
+  - **未达到 Mac 上 30 fps 的原因**：Mac M2 8 GB 当时 load 6–7（Safari/WebKit ~40% CPU、WindowServer ~40%、Windows App/Activity Monitor 等），单管线 process 在负载下约 32–47 ms；ROS 点云打包/发布与单管线争用 CPU。诊断：关闭 ROS 发布（publish-hz 0.01）时 node 26.30 fps / total 34.36 ms；仅 node 无 Nav2/viewer 时约 23.5 fps；完整栈约 20–21 fps。Pi 采集仍是 30 fps；瓶颈在 Mac 主机消费，不在 Pi 曝光/同步/网络。
+- **噪声没有因优化增加**：默认路径优化前后帧数组逐位一致（30/30，以及审计后默认 7 场景与 `5fee957` 0 数组差异；仅 `sgbm.meta` 新增少量键）。预览看起来“噪声多”来自场景远处的弱纹理深度（噪声随 Z² 放大）、预览色标 2–98% 自适应和 JPEG 质量 80，而不是管线改动；详见第 6 节。
+- **全量验证（2026-12-19，当前工作树）**：Host Pi `unittest discover` **786 tests OK（skipped=1）**；Edge Pi **307 tests OK**；双仓 check_docs Pi **187 refs / 0**（Mac 同步后复测，详见提交记录）。测试覆盖 NaN/Inf/空图/边界/形状/配置/CLI/协议等。
 
 ## 2. 复现环境与命令
 
 Mac 回放环境：Mac M2、8 GB、Python 3.11.9、OpenCV 5.1.0、numpy 2.4.6、`.venv/bin/python`。Pi 为 4 核 Cortex-A76（4 GB）。
 
-同机交替 3 轮（改前工作树 checkout `d187208`，改后 `f97f5f8`）：
+固定回放基准（30 对 `runs/bench_wall`，2 线程）：
 
 ```bash
 cd /path/to/macos-pc
-for r in 1 2 3; do
-  # 改前链路用 d187208 的独立工作树，参数完全相同
-  PYTHONPATH=. .venv/bin/python -m tools.benchmark_pipeline \
-    --replay-root runs/bench_wall --config configs/pc640_live.yaml \
-    --calib data/calib/stereo_calib_640.npz \
-    --max-pairs 30 --warmup 2 --repeats 3 --opencv-threads 2 \
-    --out /tmp/mac_ab_final_$r.json
-done
+PYTHONPATH=. .venv/bin/python -m tools.benchmark_pipeline \
+  --replay-root runs/bench_wall --config configs/pc640_live.yaml \
+  --calib data/calib/stereo_calib_640.npz \
+  --max-pairs 30 --warmup 2 --repeats 3 --opencv-threads 2 \
+  --out /tmp/mac_ab.json
 ```
 
-全量测试：
+全量测试（Pi 上建议限制线程，避免 OpenCV Rusticl/线程争用卡顿）：
 
 ```bash
-# Host（Mac；Pi 上带单线程环境变量可避免长测试被线程争用拖慢）
+export OPENCV_OPENCL_RUNTIME=disabled OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 \
+  MKL_NUM_THREADS=1 OPENCV_FOR_THREADS_NUM=1
 cd macos-pc
-PYTHONPATH=. .venv/bin/python -m unittest discover -s tests -t .
-
-# Edge（Pi）
-cd raspberry-pi
-PYTHONPATH=. .venv/bin/python -m unittest discover -s tests -t .
-
-# 双仓文档引用检查
-cd macos-pc && ../raspberry-pi/.venv/bin/python tools/check_docs.py
+../raspberry-pi/.venv/bin/python -m unittest discover -s tests -t .
+../raspberry-pi/.venv/bin/python -m tools.check_docs
+cd ../raspberry-pi
+.venv/bin/python -m unittest discover -s tests -t .
 ```
 
-## 3. 改前/改后对比（Mac，30 对，3 轮交替中位数）
+## 3. 各轮改动清单
 
-| 指标 | `d187208` 改前 | `f97f5f8` 改后 | 变化 |
-|---|---:|---:|---:|
-| process p50 (ms) | 31.08 | 27.79 | -10.6% |
-| process p95 (ms) | 32.87 | 29.28 | -10.9% |
-| mean (ms) | 31.02 | 27.85 | -10.2% |
-| 回放 FPS | 32.24 | 35.91 | +11.4% |
+### 3.1 2026-12-13 `760fcf4 Reduce live latency without changing pipeline outputs`
 
-阶段 p50（ms，基线 → 最终）：rectify 0.40→0.40、sgbm 16.45→15.88、fuse 1.48→1.50、subpixel 3.90→3.04、temporal 2.08→1.80、detect 0.87→0.87、aggregate 5.16→3.81、depth 0.29→0.29。
+- `pc/pipeline.py`：SGBM 与 subpixel 共用一次 BGR→gray；去掉 subpixel 后冗余 `np.where`；SGBM `_restore` 复用整帧缓冲；ground RANSAC 预测/内点计数按 chunk 向量化并批量 det/solve（保持同一 RNG 抽样顺序和 1-D 最优内点重算），iters<=0 保护。
+- 结果：Mac 30 对 2 线程 p50 44.34→40.92 ms、p95 49.44→43.70 ms、22.69→24.88 FPS，30/30 帧逐位一致；Host 319 tests OK。
 
-点云/发布组件（Mac `bench_wall` 5 帧×3 轮，同进程）：
+### 3.2 第一轮 `d187208 Optimize pipeline stages while preserving outputs`
 
-| 项目 | 改前 p50 | 改后 p50 | 一致性 |
-|---|---:|---:|---|
-| `cloud_from_result` 5 mm/stride1 | 52.20 ms | 19.21 ms | 15/15 输出哈希相同 |
-| `exclude_points_in_boxes`（2 框） | 5.85 ms | 2.45 ms | 输出逐字节相同 |
+- `pc/objects/aggregator.py`（agg-opt）：RANSAC 三元组假设缓存（PCG64 顺序一致）、连续缓冲计数、有限性快速路径；真实 4 数据集 15 帧 253 objects 与基线逐位一致。
+- `pc/detect/color.py`（detect-opt）：`cv2.inRange` + LUT + boundingRect ROI；336 帧随机图 0 差异，Pi 约 2.6×。
+- `pc/fuse/router.py`（fuse-opt）：TLS scratch + `_lr_fast` + `np.where` 像素构造；真实帧/边界 0 差异。
+- `pc/stereo/subpixel.py`、`pc/temporal/filter.py`（post-opt）：缓存 mapy、单次三段纵向 remap、dense/sparse 平滑 scratch；fuzz/跨形状 0 差异。
+- `pc/stereo/sgbm.py`：`lr_scale` 配置默认 1.0（仅实验项，默认关闭）、int16 快路径、`_restore` 预校验；`shared/config.py` 配置字段与校验。
+- `tools/benchmark_pipeline.py`：`--opencv-threads`、`--reference` 对照检查。
+- 新增测试：`test_aggregator_opt.py`(14)、`test_detect_color_opt.py`(20)、`test_fuse_opt.py`(10)、`test_post_opt.py`(12)、`test_sgbm_lr.py`(20)。
+- 结果：Mac t2 p50 32.591 / p95 40.154 ms、30.12 FPS；t8 34.219 / 28.31 FPS；30/30 帧结果除 `sgbm.meta.lr_scale` 新键外与基线逐项一致。
 
-Pi 上（受后台负载影响，取分项/相对值）：`voxel_downsample` 5 mm p50 75.23→30.51 ms；`cloud_from_result` 1.57–1.92×；ROS publish 预算（bad_boxes=0）48.8–53.2→41.1–44.7 ms，坏框避障路径 63.45→47.94 ms；live 6 轮交错 A/B age p50 -5.3%、p95 -11.5%（单轮波动大，仅作指示）。
+### 3.3 第二轮 `f97f5f8 Optimize pipeline and pointcloud stages while preserving outputs`
 
-## 4. 本轮改动与测试归档
-
-生产文件：
-- `pc/objects/aggregator.py`：RANSAC 三元组假设按 PCG64 初始抽样状态缓存、`fit_ground` 惰性点云、精确分位数与对象循环快路径；60 真实帧 + fuzz 逐位一致。
-- `pc/stereo/sgbm.py`：默认 `scale=1.0`、`lr_scale=1.0` 时 int16 快路径、`_restore` 预校验；50 真实帧 ×8 模式逐字节一致。
-- `pc/stereo/subpixel.py`、`pc/temporal/filter.py`：单次三段纵向 remap、整数图 `cv2.absdiff`、scratch/out ufunc、`np.copyto` hold；真实帧与 fuzz 0 差异。
+- `pc/objects/aggregator.py`：PCG64 状态缓存、惰性地面点云、精确分位数快路径；60 真实帧 + fuzz 逐位一致。
+- `pc/stereo/sgbm.py`：包装层与缓冲复用；`pc/stereo/subpixel.py`、`pc/temporal/filter.py` 继续微优化。
 - `pc/depth/pointcloud.py`：颜色 gather、体素分档稳定排序与单点组快路径、PointCloud2/16UC1 打包、`exclude_points_in_boxes` 全块计算；真实帧逐字节一致。
-- `pc/ros2/pointcloud_node.py`：PointCloud2/图像打包与 obstacle cloud 复用。
-- `pc/receive/live.py`、`pc/receive/pool.py`：异步结果消费、overlay 异步落盘、云提交非阻塞丢弃最旧。
+- `pc/ros2/pointcloud_node.py`：PointCloud2/图像打包与 obstacle cloud 复用（无坏框时 clone 而非重打包）。
+- `pc/receive/live.py`、`pool.py`：异步结果消费、overlay 异步落盘、云提交非阻塞丢最旧；overlay 写失败改为 stderr 继续而非带崩主循环。
+- 新增测试：`test_aggregator_opt2.py`(21)、`test_live_opt.py`(29)、`test_post_opt2.py`(9)、`test_ros_publish_opt.py`(22)、`test_sgbm_wrapper_opt.py`(9)。
+- 结果：Mac 交替 3 轮 p50 31.084→27.791 ms（-10.6%）、p95 32.865→29.283 ms（-10.9%）、32.24→35.91 FPS，30/30 一致。
+- 点云：Mac `cloud_from_result` 52.204→19.211 ms（15/15 hash 一致）、`exclude_points_in_boxes` 5.848→2.453 ms；Pi voxel 75.23→30.51 ms、ROS publish bad_boxes=0 48.8–53.2→41.1–44.7 ms、坏框 63.45→47.94 ms；live 6 轮交错 age p50 -5.3% / p95 -11.5%。
 
-新增测试文件（均随 `f97f5f8` 提交）：
-- `tests/test_aggregator_opt2.py`（21 项）
-- `tests/test_live_opt.py`（29 项）
-- `tests/test_post_opt2.py`（9 项）
-- `tests/test_ros_publish_opt.py`（22 项）
-- `tests/test_sgbm_wrapper_opt.py`（9 项）
+### 3.4 2026-12-19 全代码审计修复（`3ef9868` / `55e45b3` / `64f8950`）
 
-验证结果（最终工作树，2026-12-19）：
-- Host 全量：Mac 776 tests OK（skipped=10）；Pi 776 tests OK（skipped=1）。
-- 输出一致性：30/30 帧 `check.frames` 相同；Mac 点云 15/15 哈希相同；Pi 30 帧真实点云/PointCloud2/深度打包 0 mismatch；各阶段测试覆盖 NaN/sNaN/±Inf/非连续/空图/大端/异常形状等边界。
-- Edge 全量：Pi/Mac `unittest discover` 307 tests OK（审计修复提交 `82dc95a`）。
-- 文档检查：含本文档后双仓工作区 164 refs / 0；Mac（含 Edge 未跟踪文档）178 refs / 0。
+用户要求检查所有代码中的歧义/bug 并修复，明确不引入新错误。5 个只读审计范围覆盖 Host/Edge 全部代码，修复：
+
+- Host pipeline/objects/config：对象点云极端标定 lazy 回退、空 ROI/NaN/非 bool valid/精确分位数；pipeline 输入形状/通道/dtype 校验、旋转后 epipolar、空检测缓存/pair_id 重置、coverage/object_json 拷贝；config 严格 Mapping/布尔/枚举/范围与覆盖冲突校验，删除未使用字段 `ObjectConfig.snap_bottom`（旧 YAML 若含它会报错）。
+- Host stereo/fuse/detect/rectify/temporal：SGBM ROI 实际缩放/非零 `min_disparity` 视差范围、WLS dtype 单位与饱和过滤、`_restore` 插值前清零；learned 输出宽度与严格 shape；subpixel valid 标量/广播；temporal 形状变化 ValueError/0-d/非 2D；router 空帧/阈值/形状；rectifier 严格校验/+inf→NaN；detect base/color/yolo 校验与裁剪。
+- Host receive/ROS/tools：预取 EOF 丢帧/--max-pairs、save-cloud 与 cloud_every 对齐、overlay 写失败不熔断、无 preview 的 ROS 仍走 latest/rate 上限且 EOF flush 最后一帧、CloudWorker 错误上报、PairFeed close；base_model watchdog 非有限/负 timeout、NaN clamp、cmd_vel_bridge linger 停车帧、cmd_vel_sink 默认仅本机 `tcp://127.0.0.1:5560` 与严格类型/max 校验、PairRecorder resume/非空目录保护/原子写与 `_strict_int`、publisher Tee/Null/meta 降级/close 超时；工具缺失 import/YAML 错误/退出码（`check_calib` 输入错误 exit 2、`skew_offline --out` 必填、`run_demo` 显式 `--calib`/错误码等）。
+- Host validate（lead 直接修）：metrics/resources/visualize/compression/report 输入校验、空帧/None/标量/形状/有限性、原子写。
+- Edge：capture_calib `--resume` 失败不覆盖 capture.json、旋转缓存不一致重检；service SIGTERM/SIGINT/StopIteration 与持续 FrameSkewError 有界退出（bad_streak/bad_since，同步预算 max(100,max_frames)、10 s 上限）；IMU FIFO 分批/溢出/畸形 header；calib SB/classic 不混用与 per_view；Edge config 严格 `_parse_bool`/YAML 错误；rig_check/imu_probe/timestamp_baseline 等工具修复。
+- 正确性/移植性修复中唯一与默认输出相关的是 `sgbm.meta` 新增 `min_disparity / effective_scale / full_disparity_range`（以及 `lr_scale`）元数据键；默认 7 场景（default/temporal/roi/min_depth/median/subpixel_off/texture）与 `5fee957` 对比 0 数组差异；自定义 right matcher 在 `min_disparity>0` 时右目有效视差补 `rd>=md` 下界；ObjectAggregator 在 Mac numpy 2.4.6 的 LinAlgError singular 批次回退逐行求解。
+- 审计后新增测试文件与数量见测试归档；全量 Host 786 tests OK（Pi skipped=1）、Edge 307 tests OK。
+
+### 3.5 2026-12-19 预览性能与订阅感知发布（当前工作树 / 本报告同批提交）
+
+- `pc/ros2/pointcloud_node.py`：
+  - 预览合成/JPEG 放入 `PreviewWorker` 独立线程（队列深度 1，丢旧帧），接收循环不再同步 `composite/update`；统计携带 `age_ms`（Host 收到帧到结果入队）与 `preview_ms`；预览线程异常会记录并让节点失败退出，清理时先 close preview_worker 再关闭 server；测试改为异步语义并验证 latest/stats。
+  - 新增 `--opencv-threads`（默认 2，校验 >=1），在构建 pipeline 前 `cv2.setNumThreads`；与 `pc.receive.live` 的单管线默认一致。
+  - `_has_subscribers`：没有订阅者时不打包/发布大消息；`/stereo/points` 无订阅时不再打包（当前 Nav2/viewer 只订阅 obstacle_points）；obstacle 无坏框且只发 obstacle 时复用一个 packed 消息；object_clouds、image/depth/motion/camera_info 也按订阅者跳过；订阅者出现后下一帧自动恢复。测试覆盖 helper、CLI 默认/非法参数、真实 loopback 预览。
+- 结果见第 1 节受控 A/B；诊断数据见第 4 节。
+
+## 4. 延迟分项与性能瓶颈
+
+### 4.1 离线阶段 p50（Mac，30 对，2 线程）
+
+| 阶段 | `d187208` → `f97f5f8` (ms) | 2026-12-19 当前代码（Mac 有后台负载）(ms) |
+|---|---:|---:|
+| rectify | 0.40 → 0.40 | 0.52 |
+| sgbm | 16.45 → 15.88 | 18.68 |
+| fuse | 1.48 → 1.50 | 1.68 |
+| subpixel | 3.90 → 3.04 | 3.36 |
+| temporal | 2.08 → 1.80 | 1.76 |
+| detect | 0.87 → 0.87 | 0.92 |
+| aggregate | 5.16 → 3.81 | 4.25 |
+| depth | 0.29 → 0.29 | 0.33 |
+| process total p50 | 31.08 → 27.79 | 32.02 |
+
+SGBM 仍是单项最大（约 55–58%）；第二轮 3.29 ms 的下降主要来自 aggregate -1.35、subpixel -0.86、SGBM 包装 -0.57、temporal -0.28。SGBM 核心算法、采集/JPEG/ZMQ/解码、相机曝光未改。
+
+### 4.2 预览节点诊断（Mac，Pi 在线 30 fps）
+
+- Pi `pi.service`：30.0 fps、skew 中位约 0.02–0.06 ms；网络/ZMQ 不是吞吐瓶颈。
+- 旧点云节点（同步预览、始终打包/发布点云）：`/stats.json` fps 约 20.25–20.81，`processed_pairs` 远小于 `pair_id`，`/stream` 采样约 20.8 fps；典型 cycle ~48 ms = pipeline ~39–41 ms + 预览/编码 ~5–10 ms。
+- 仅改异步预览后（仍全量发布）：fps 20.81，total 48.34 ms，age 48.56 ms，preview 4.68 ms；异步预览本身把预览移出关键路径，但 pipeline 与点云发布争用 CPU，fps 受更底层限制。
+- 关闭 ROS 发布（`--publish-hz 0.01`，preview 开启）诊断：fps **26.30**、total **34.36 ms**、preview 2.63 ms、node CPU 约 235%。
+- 关闭其他 Nav2/viewer 订阅者、仅 node 预览：约 **23.5 fps**、total 41.9 ms；无 preview 仅发布约 23.6 fps（异步预览不占关键路径）。
+- 完整栈（Pi service + pointcloud_node + Nav2 bench + viewer + Mac 后台 Safari/WebKit/WindowServer/Windows App，load 6–7）：当前节点 fps 约 **20.6–21.4**，`age_ms` 约 41–48 ms，preview 3.7–5.9 ms；node CPU 约 2.8–3.0 核（单管线 + ROS 点云打包/发布）。
+- 5 mm 点云 `voxel_downsample` 的稳定排序仍占约 10–12 ms/帧（198k 点→172k 点，约 84% 单点体素），当前未改排序语义；ROS publish 线程需完成 `cloud_from_result` + 避障过滤/打包，与单管线并行时抬高总延迟。
+- 受控 A/B 数字见第 1 节；结论：在 Mac 现有后台负载下预览节点约 20–21 fps，较旧节点 +4.9%；若需 Mac 端稳定 30 fps，需要减少后台负载/关闭 Nav2 或 viewer 订阅、增加并行工作管线（会增加 CPU），或降低精度/分辨率（已否决）；Pi 采集始终保持 30 fps。
 
 ## 5. 被否决/未默认启用的方案
 
-这些方案在本轮实验中做过量化，但都因改精度、改 LR 语义、点云/覆盖退化或运动风险而不作为默认；生产代码不包含其默认路径：
+- `scale=0.5/0.55/0.6/0.625/0.75/0.8/0.875`：降分辨率 SGBM 可省大量时间（如 `scale=0.6` 总时延 -39~-53%），但 scene32 近距→远距分布偏移/MAD 21→46 mm，`scale=0.8` scene32 点云 -12.5%、弱墙 plane RMS +2.9 mm；仅可作目标场景验收后的可选档。
+- `min_depth_m=0.6`（N=64）：省 9–12%，但裁掉 0.48–0.6 m 近距物体（scene32 中位 0.499→0.620 m）。
+- `lr_scale=0.5/0.75`：覆盖/点云下降 5–19%，接受真 LR 不一致增加；放宽阈值/膨胀 mask/邻域容忍实验仍造成新点跨帧不稳或 fuse 变慢，全部否决。
+- 去掉右目 SGBM / `no_lr` / `border_only` / `lv_only`：接受大量真不一致点；`border_only` 接受 3.5–8.4% 真不一致点。
+- photometric/梯度/NCC/局部平滑替代 LR：dmis 召回仅 7–34%，误拒棋盘好点。
+- `roi_m` 裁剪：全景点云 -54~-71%、物体数归零，仅适合固定 ROI。
+- 右目视差时间复用（N=2）：省约 23% SGBM，但静态 mask 闪烁/运动时新增点不可信。
+- SGBM 左右目并发线程：输出一致但更慢（seq 19.24 ms vs parallel 33.56 ms）。
+- 多管线 worker 并行：未默认启用（会增加 CPU 占用；当前用户要求不增加现有性能占用）。
 
-- **`scale=0.5/0.55/0.6/0.625/0.75/0.8/0.875`**：降分辨率 SGBM 可省大量时间（如 `scale=0.6` 总时延 -39~-53%），但 scene32 近距→远距分布偏移/MAD 21→46 mm，`scale=0.8` scene32 点云 -12.5%、弱墙 plane RMS +2.9 mm，`scale=0.75` 综合不如 0.6/0.8；仅可作目标场景验收后的可选档。
-- **`min_depth_m=0.6`（N=64）**：目标 ≥0.6 m 数据集覆盖/点云上升、ROI 精度不变，但总时延仅省 9–12%，且 0.48–0.6 m 近距物体会被裁掉（scene32 中位 0.499→0.620 m）。
-- **`lr_scale=0.5/0.75`**：覆盖与点云下降 5–19%，接受 15–28% 真 LR 不一致；尝试放宽阈值/膨胀 mask/邻域容忍仍造成新点跨帧不稳或 fuse 变慢，全部否决。
-- **去掉右目 SGBM / `no_lr` / `border_only` / `lv_only`**：目标 ROI 深度看似不变，但新增像素跨帧 std 明显变差（truth200 新增 2.64% vs 共享 0.83%），且接受大量 dmis；`border_only` 省约 45–50% SGBM，但接受 3.5–8.4% 真不一致点。
-- **photometric/梯度/NCC/局部平滑替代 LR**：5×5 线索对 dmis 召回仅 7–34%，还会误拒棋盘好点，不是等价替代。
-- **`roi_m` 裁剪**：目标 ROI 指标保持且省约 39–43%，但全景点云 -54~-71%、物体数归零，仅适合只消费固定 ROI 的场景（左余量需 ≥80 px）。
-- **右目视差时间复用**（每 N 帧重算右目，中间帧复用历史）：N=2 省约 23% SGBM，但静态中间帧 mask 变化 1.3–3.3% 并逐 N 帧闪烁，pan 1 px/物体深度变化会导致新增点大部分不可信或 ROI 好点被误拒，只可作静态三脚架可选档。
-- **SGBM 左右目并发线程**：输出一致，但 Pi/Mac 上 seq p50 19.24 ms vs 并发 33.56 ms（线程池过订阅），否决。
+## 6. 噪声影响分析
 
-## 6. 风险与后续
+- **默认管线数值未变**：`760fcf4` 30/30 逐位一致；`d187208 → f97f5f8` 30/30 `check.frames` 一致；审计修复后 default/temporal/texture/min_depth/roi/median/subpixel_off 7 场景与 `5fee957` 数组差异为 0。优化只是更快地算出相同结果，不引入新的深度噪声。
+- 若你问的是**当前实时预览里看到的深度/点云“噪点”**：主要来自场景本身的弱纹理和距离：
+  - 0.73 m 白纸板：覆盖 ~99.95%，MAD 7.76 mm，高频 RMS 4.74 mm，视差噪声 0.340 px；
+  - 1.73 m 白门：覆盖 80.9%，MAD 20.0 mm，高频 RMS 26.1 mm，视差噪声 0.331 px；
+  - 两者视差噪声几乎相同（~0.33–0.34 px），深度噪声按 Z² 放大；由 0.73 m 外推 1.73 m 为 4.74×(1.7298/0.7268)²=26.9 mm，与实测 26.1 mm 相符（约 3%）。当前房间远处门/墙在 1.9–3.4 m，按 Z² 估算 3.4 m 处深度高频噪声约 26.1×(3.40/1.73)²≈100 mm，所以画面远端深度颜色跳动明显；预览图色标按帧 2–98% 自适应（实测约 0.51–3.63 m），会把远距噪声映射成显著颜色变化。
+- 预览 JPEG 质量仍默认 80，未改；当前室内光照下自动曝光/增益导致左图有颗粒感，这是相机画面噪声，不是本次优化引入；移动手/衣物/杂物也会造成局部深度变化。
+- 如果确实要降低视觉噪声，可在保持 30 fps 的前提下考虑：固定曝光/增益或更好照明（减少相机噪声）、更远纹理补强、预览深度色标固定/平滑显示（纯显示，不改深度数据）；不要通过降低 30 fps 换精度/噪声。
 
-- Mac 回放 3 轮交替已尽量抵消后台负载，但绝对毫秒仍受系统负载影响；最终在线验收需在 Pi 干净环境。
-- ROS publish 在 Pi 上默认仍约 41–45 ms/次，未达到 30 Hz 的 33 ms 预算；若强制 30 Hz 发布需要降发布频率/分辨率或继续优化发布线程，属于语义/配置决策。
-- live 异步消费把 overlay 写失败从“带崩主循环”改为打印 stderr 并继续；如需严格失败语义可另加错误回传。
+## 7. 兼容性/行为变更清单（审计修复附带）
+
+- `cmd_vel_sink` 默认仅绑定 `tcp://127.0.0.1:5560`；跨机必须显式 `--bind tcp://0.0.0.0:5560`。
+- Makefile 的 service 目标使用 `pi_stream640_live.yaml`；amcl `base_link`、inflation 0.35、RTAB-Map `Reg/0`、Humble 不启动 velocity_smoother。
+- `ObjectConfig.snap_bottom` 已删除（含该键的旧 YAML 会报错）；config 布尔不再接受任意真值字符串。
+- `PairRecorder`：默认拒绝非空目录，`resume=True` 校验并续号；索引时间戳用严格整数。
+- `check_calib` 输入错误退出码 2（1 仅表示 verdict 失败）；工具坏 YAML/空 `--out` 统一干净报错 2；`skew_offline --out` 必填。
+- ROS 无 preview 时仍走 latest/rate 上限且 EOF flush 最后一帧；header.stamp 仍是发布时刻；无订阅者时跳过打包/发布大消息。
+- SGBM meta 新增 `min_disparity/effective_scale/full_disparity_range/lr_scale`；非零 min_disparity / WLS / learned / temporal 形状 / rectifier BGR uint8 输入契约更严格。
+- `read_ply` 只接受项目严格格式；`points_in_bbox` ROI 与整云数值一致（≤1–2 ulp）；`is_dense` 按实际有限性。
+- 详情见 Host `docs/ROS2.md`、`docs/interfaces.md`、`docs/TOOLS.md` 与测试文件。
+
+## 8. 风险与后续
+
+- 离线绝对毫秒受 Mac 后台负载影响；在线预览 A/B 也受 Safari/WebKit/WindowServer 等系统进程波动影响，报告中的中位数来自交替 4 次采样。
+- 当前 Mac 完整栈约 20–21 fps，未达到 30 fps；需要干净实验室复测（关闭后台应用/仅 Pi+node，或减少 Nav2/viewer 订阅）来确认真实上限。Pi 采集与同步已实测 30.0 fps。
+- ROS 点云发布在 Pi 上默认约 41–45 ms/次，仍高于 33 ms 周期；若强制 30 Hz 发布需要优化发布线程/降低频率或分辨率（配置决策）。
+- 异步预览会丢旧帧以保持最新（队列 1），不补播；预览线程错误仍会使节点退出并打印 stderr。
 - 输出逐字节一致性测试基于现有真实数据与边界 fuzz；NumPy 未来若改变分位数/稳定排序内部实现，需要重跑本归档列出的测试。

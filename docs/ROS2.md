@@ -135,7 +135,12 @@ python -m pc.ros2.pointcloud_node \
   --preview-port 8080
 ```
 
-节点只订阅一次 Pi 流，每对图只算一次；预览每对都更新，ROS 按配置频率取最新结果，慢时替换待发帧，不补发。动态档用 30 Hz 上限；30 Hz 是上限，不是保证值，实际会被点云打包和订阅端消费速度限制。
+节点只订阅一次 Pi 流，每对图只算一次。预览合成/JPEG 编码在独立 `PreviewWorker` 线程
+（队列深度 1，只保留最新待渲染帧，不阻塞接收）；`--opencv-threads` 默认 2（与
+`pc.receive.live` 单管线一致）。ROS 发布线程按配置频率取最新结果，慢时替换待发帧，不补发；
+没有订阅者的话题不打包/不发布大消息（订阅者出现后的下一帧自动恢复）。动态档用 30 Hz 上限；
+30 Hz 是上限，不是保证值，实际会被点云打包和订阅端消费速度限制。预览性能与延迟报告见
+[`docs/latency_optimization.md`](latency_optimization.md)。
 
 终端 B：bridge 只绑回环。
 

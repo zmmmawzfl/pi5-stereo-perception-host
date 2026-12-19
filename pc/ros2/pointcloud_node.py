@@ -34,6 +34,7 @@ from collections import deque
 from contextlib import ExitStack
 from typing import Optional
 
+import cv2
 import numpy as np
 
 from pc.calib.calibrate import CalibrationResult
@@ -50,6 +51,19 @@ def _ros_byte_array(data: np.ndarray) -> array:
     if data.size:  # 空的多维视图不能总是 cast
         payload.frombytes(memoryview(data).cast("B"))
     return payload
+
+
+def _has_subscribers(publisher) -> bool:
+    """没有订阅者时不打包/发布大消息；真实 publisher 有计数接口，测试假对象默认按有订阅处理。"""
+    if publisher is None:
+        return False
+    getter = getattr(publisher, "get_subscription_count", None)
+    if getter is None:
+        return True
+    try:
+        return int(getter()) > 0
+    except Exception:
+        return True
 
 
 def _coerce_cloud_inputs(points, colors):
@@ -382,6 +396,12 @@ def run(args: argparse.Namespace) -> int:
         return 2
 
     cfg = load_config(args.config)
+    opencv_threads = getattr(args, "opencv_threads", 2)
+    if opencv_threads is not None and int(opencv_threads) < 1:
+        print("--opencv-threads 必须 >= 1", file=sys.stderr)
+        return 2
+    if opencv_threads is not None:
+        cv2.setNumThreads(int(opencv_threads))
     calib = CalibrationResult.load(args.calib)
     pipeline = build_pipeline(cfg, calib)
     frame_id = args.frame_id or cfg.pointcloud.frame_id
@@ -401,6 +421,7 @@ def run(args: argparse.Namespace) -> int:
         return 2
 
     preview = None
+    preview_worker = None
     if getattr(args, "preview_port", 0):
         preview = web_preview.PreviewServer(
             host=args.preview_host, port=args.preview_port, quality=args.preview_quality,
@@ -441,7 +462,6 @@ def run(args: argparse.Namespace) -> int:
     stop = threading.Event()
     ros_progress = (0, None)  # 最近完成的 (发布次数, 来源 pair_id)，一次替换整份快照
     latest = _LatestForRos(period)
-    rendering = threading.Lock()
     feed = PairFeed(
         endpoint=args.endpoint,
         replay_root=args.replay_root,
@@ -456,30 +476,46 @@ def run(args: argparse.Namespace) -> int:
     def publish(item, result) -> None:
         nonlocal ros_progress
         stamp = node.get_clock().now().to_msg()
-        points, colors = cloud_from_result(
-            result, calib, stride=stride,
-            max_depth_m=cfg.pointcloud.max_depth_m, voxel_size_m=voxel,
-        )
-        cloud_msg = _pack_pointcloud2(
-            PointCloud2, PointField, points, colors, frame_id, stamp, cloud_colors=cloud_colors,
-        )
-        cloud_pub.publish(cloud_msg)
-        if obstacle_pub is not None:
-            bad_boxes = [o.bbox_2d for o in result.objects if not o.reliable]
-            if bad_boxes:
-                obstacle_points, obstacle_colors = exclude_points_in_boxes(
-                    points, colors, calib, bad_boxes, cfg.pointcloud.obstacle_box_margin_px,
-                )
-                obstacle_msg = _pack_pointcloud2(
-                    PointCloud2, PointField, obstacle_points, obstacle_colors, frame_id, stamp,
+        need_cloud = _has_subscribers(cloud_pub)
+        need_obstacle = obstacle_pub is not None and _has_subscribers(obstacle_pub)
+        points = colors = None
+        if need_cloud or need_obstacle:
+            points, colors = cloud_from_result(
+                result, calib, stride=stride,
+                max_depth_m=cfg.pointcloud.max_depth_m, voxel_size_m=voxel,
+            )
+            cloud_msg = None
+            if need_cloud:
+                cloud_msg = _pack_pointcloud2(
+                    PointCloud2, PointField, points, colors, frame_id, stamp,
                     cloud_colors=cloud_colors,
                 )
-            else:
-                # 没有不可靠框时 exclude 不改变点/色，避障云与全景点云逐字节相同：
-                # 直接复制已打包的 payload（约 2 ms），不再重复打包（约 12 ms）。
-                obstacle_msg = _clone_pointcloud2(PointCloud2, cloud_msg)
-            obstacle_pub.publish(obstacle_msg)
-        if object_cloud_pub is not None:
+                cloud_pub.publish(cloud_msg)
+            if need_obstacle:
+                bad_boxes = [o.bbox_2d for o in result.objects if not o.reliable]
+                if bad_boxes:
+                    obstacle_points, obstacle_colors = exclude_points_in_boxes(
+                        points, colors, calib, bad_boxes,
+                        cfg.pointcloud.obstacle_box_margin_px,
+                    )
+                    obstacle_msg = _pack_pointcloud2(
+                        PointCloud2, PointField, obstacle_points, obstacle_colors, frame_id, stamp,
+                        cloud_colors=cloud_colors,
+                    )
+                else:
+                    # 没有不可靠框时 exclude 不改变点/色，避障云与全景点云逐字节相同：
+                    # 直接复制已打包的 payload（约 2 ms），不再重复打包（约 12 ms）；
+                    # 只发避障云且无坏框时可直接把同一条消息发给避障话题。
+                    if cloud_msg is None:
+                        cloud_msg = _pack_pointcloud2(
+                            PointCloud2, PointField, points, colors, frame_id, stamp,
+                            cloud_colors=cloud_colors,
+                        )
+                        obstacle_msg = cloud_msg
+                    else:
+                        obstacle_msg = _clone_pointcloud2(PointCloud2, cloud_msg)
+                obstacle_pub.publish(obstacle_msg)
+        if object_cloud_pub is not None and _has_subscribers(object_cloud_pub):
             parts, part_colors, part_ids = [], [], []
             for oid, obj in enumerate(result.objects):
                 if not obj.reliable:
@@ -506,12 +542,15 @@ def run(args: argparse.Namespace) -> int:
                 frame_id, stamp, cloud_colors=cloud_colors,
             ))
         if not args.no_images:
-            image_pub.publish(_pack_image(Image, result.rectified_left, "bgr8", frame_id, stamp))
-            depth_pub.publish(_pack_image(Image, result.depth, "16UC1", frame_id, stamp))
+            if _has_subscribers(image_pub):
+                image_pub.publish(_pack_image(Image, result.rectified_left, "bgr8", frame_id, stamp))
+            if _has_subscribers(depth_pub):
+                depth_pub.publish(_pack_image(Image, result.depth, "16UC1", frame_id, stamp))
             motion = getattr(result, "motion", None)
-            if motion_pub is not None and motion is not None:
+            if motion_pub is not None and motion is not None and _has_subscribers(motion_pub):
                 motion_pub.publish(_pack_image(Image, motion.mask, "mono8", frame_id, stamp))
-            info_pub.publish(_pack_camera_info(CameraInfo, calib, frame_id, stamp))
+            if _has_subscribers(info_pub):
+                info_pub.publish(_pack_camera_info(CameraInfo, calib, frame_id, stamp))
         payload = {
             "pair_id": item.pair_id,
             "skew_ms": item.skew_ns / 1e6,
@@ -527,7 +566,7 @@ def run(args: argparse.Namespace) -> int:
         ros_progress = (published, item.pair_id)
         if published % 30 == 0 and rclpy.ok():
             node.get_logger().info(
-                f"pairs={published} points={len(points)} "
+                f"pairs={published} points={len(points) if points is not None else 0} "
                 f"objects={len(result.objects)}"
             )
 
@@ -563,28 +602,32 @@ def run(args: argparse.Namespace) -> int:
                 if stop.is_set() or not rclpy.ok():
                     break
                 result = pipeline.process(item.left, item.right, pair_id=item.pair_id)
-                if preview is None:
-                    if stop.is_set() or not rclpy.ok():
-                        break
-                    latest.offer(item, result)
+                if stop.is_set() or not rclpy.ok():
+                    break
+                latest.offer(item, result)
+                if preview_worker is None:
                     continue
-                with rendering:
-                    if stop.is_set() or not rclpy.ok():
-                        break
-                    latest.offer(item, result)
-                    panel = web_preview.composite(result, calib, depth_range_m=args.preview_depth_range)
-                    now = time.monotonic()
-                    published, ros_pair_id = ros_progress
-                    recent.append((now, published))
-                    span = now - recent[0][0]
-                    preview.update(panel, {
-                        "pair_id": item.pair_id, "processed_pairs": processed,
-                        "ros_pairs": published, "ros_pair_id": ros_pair_id,
-                        "fps": (len(recent) - 1) / span if span > 0 else 0.0,
-                        "ros_fps": (published - recent[0][1]) / span if span > 0 else 0.0,
-                        "coverage_pct": float(result.fused.coverage) * 100.0,
-                        "total_ms": float(result.timings_ms["total"]), "objects": len(result.objects),
-                    })
+                if preview_worker.error is not None:
+                    raise preview_worker.error
+                now = time.monotonic()
+                published, ros_pair_id = ros_progress
+                recent.append((now, published))
+                span = now - recent[0][0]
+                stats = {
+                    "pair_id": item.pair_id, "processed_pairs": processed,
+                    "ros_pairs": published, "ros_pair_id": ros_pair_id,
+                    "fps": (len(recent) - 1) / span if span > 0 else 0.0,
+                    "ros_fps": (published - recent[0][1]) / span if span > 0 else 0.0,
+                    "coverage_pct": float(result.fused.coverage) * 100.0,
+                    "total_ms": float(result.timings_ms["total"]), "objects": len(result.objects),
+                }
+                recv_ns = int(getattr(item, "recv_ns", 0) or 0)
+                if recv_ns:
+                    stats["age_ms"] = (time.time_ns() - recv_ns) / 1e6
+                preview_worker.submit(
+                    result=result, calib=calib,
+                    depth_range_m=args.preview_depth_range, stats=stats,
+                )
         except Exception as exc:
             worker_failed.set()
             stop.set()
@@ -606,6 +649,7 @@ def run(args: argparse.Namespace) -> int:
                 print(f"启动预览失败: {exc}", file=sys.stderr)
                 return 2
             print(f"[preview] 浏览器打开 {preview.url}（Ctrl-C 结束）", flush=True)
+            preview_worker = web_preview.PreviewWorker(preview).start()
         for worker in workers:
             worker.start()
         while not stop.is_set() and rclpy.ok():
@@ -625,13 +669,19 @@ def run(args: argparse.Namespace) -> int:
                 if worker.ident is not None:  # 绑定端口失败时线程尚未启动
                     worker.join(timeout=2.0)
         finally:
-            with rendering, publishing, ExitStack() as cleanup:
-                cleanup.callback(rclpy.try_shutdown)
-                cleanup.callback(node.destroy_node)
-                if preview is not None:
-                    cleanup.callback(preview.close)
-                if rclpy.ok() and feed.stats is not None:
-                    node.get_logger().info(f"pairing: {feed.stats.as_dict()}")
+            try:
+                if preview_worker is not None:
+                    preview_worker.close()
+                    if preview_worker.error is not None:
+                        worker_failed.set()
+            finally:
+                with publishing, ExitStack() as cleanup:
+                    cleanup.callback(rclpy.try_shutdown)
+                    cleanup.callback(node.destroy_node)
+                    if preview is not None:
+                        cleanup.callback(preview.close)
+                    if rclpy.ok() and feed.stats is not None:
+                        node.get_logger().info(f"pairing: {feed.stats.as_dict()}")
     return int(worker_failed.is_set())
 
 
@@ -649,6 +699,8 @@ def main(argv: Optional[list[str]] = None) -> int:
     ap.add_argument("--voxel-size", type=float, default=None, help="体素边长（米）；0=不降采样")
     ap.add_argument("--stride", type=int, default=None)
     ap.add_argument("--publish-hz", type=float, default=None)
+    ap.add_argument("--opencv-threads", type=int, default=2,
+                    help="OpenCV 线程数（默认 2，与 live 单管线一致）")
     ap.add_argument("--no-images", action="store_true", help="只发点云/对象，不发图像")
     ap.add_argument("--preview-port", type=int, default=0,
                     help="共享同一处理结果供浏览器预览；0=关闭（默认）")
@@ -665,6 +717,8 @@ def main(argv: Optional[list[str]] = None) -> int:
         ap.error("--preview-quality 必须在 1–100 之间")
     if args.publish_hz is not None and not (math.isfinite(args.publish_hz) and args.publish_hz > 0):
         ap.error("--publish-hz 必须是有限正数")
+    if args.opencv_threads < 1:
+        ap.error("--opencv-threads 必须 >= 1")
     if args.max_pairs is not None and args.max_pairs < 0:
         ap.error("--max-pairs 必须 >= 0（0 表示不限）")
     if not (math.isfinite(args.idle_timeout) and args.idle_timeout > 0):

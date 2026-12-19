@@ -8,7 +8,7 @@
 - 固定 30 对回放、`--opencv-threads 2`、Mac M2 上同机交替 3 轮：process p50 **31.08 → 27.79 ms（-10.6%）**，p95 **32.87 → 29.28 ms（-10.9%）**，回放吞吐 **32.24 → 35.91 FPS**；30/30 帧 `check.frames` 逐项一致。
 - 点云发布路径：Mac `cloud_from_result`（5 mm/stride1）p50 **52.20 → 19.21 ms**（15/15 输出哈希一致），`exclude_points_in_boxes` p50 **5.85 → 2.45 ms**；Pi 上 ROS publish 预算约 **1.6–2.0×** 加速。
 - 默认行为不变：`sgbm.lr_scale=1.0`，SGBM 全分辨率，右目每帧匹配与 LR 门控保留，`min_depth_m=0.5`，时域/检测/点云参数不变。
-- 全量验证：Host Mac 507 tests OK（skipped=9），Host Pi 507 tests OK（skipped=1），Edge Pi 123 tests OK；双仓 `check_docs` 148 refs / 0。
+- 全量验证（2026-12-19 审计修复后，Host `55e45b3` / Edge `82dc95a`）：Host Pi 776 tests OK（skipped=1）、Mac 776 tests OK（skipped=10）；Edge Pi/Mac 307 tests OK；双仓 `check_docs` 164 refs / 0（Mac 含 Edge 未跟踪文档 178 refs / 0）。
 - 仍待做：用最终 `f97f5f8` 在 Pi 干净在线推流（3 路、七格预览、无后台负载）复测；本轮全部延迟对比为离线回放/组件测量。
 
 ## 2. 复现环境与命令
@@ -81,11 +81,11 @@ Pi 上（受后台负载影响，取分项/相对值）：`voxel_downsample` 5 m
 - `tests/test_ros_publish_opt.py`（22 项）
 - `tests/test_sgbm_wrapper_opt.py`（9 项）
 
-验证结果：
-- Host 全量：Mac 507 tests OK（skipped=9）；Pi 507 tests OK（skipped=1）。
+验证结果（最终工作树，2026-12-19）：
+- Host 全量：Mac 776 tests OK（skipped=10）；Pi 776 tests OK（skipped=1）。
 - 输出一致性：30/30 帧 `check.frames` 相同；Mac 点云 15/15 哈希相同；Pi 30 帧真实点云/PointCloud2/深度打包 0 mismatch；各阶段测试覆盖 NaN/sNaN/±Inf/非连续/空图/大端/异常形状等边界。
-- Edge 无改动：Pi `unittest discover` 123 tests OK。
-- 文档检查：含本文档后双仓工作区 163 refs / 0；Mac 同步 Edge sibling 到 `dc7d5dc` 后 177 refs / 0（含 Mac Edge 未跟踪文档）。
+- Edge 全量：Pi/Mac `unittest discover` 307 tests OK（审计修复提交 `82dc95a`）。
+- 文档检查：含本文档后双仓工作区 164 refs / 0；Mac（含 Edge 未跟踪文档）178 refs / 0。
 
 ## 5. 被否决/未默认启用的方案
 

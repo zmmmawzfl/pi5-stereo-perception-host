@@ -62,6 +62,9 @@ cd pi5-stereo-perception-edge
 .venv/bin/python -m pi.tools.cmd_vel_sink --bind tcp://0.0.0.0:5560
 ```
 
+`cmd_vel_sink` 默认只绑定 `tcp://127.0.0.1:5560`（仅本机）；跨机部署必须像上面这样显式传
+`--bind tcp://0.0.0.0:5560`，并确保只监听可信网络。
+
 已验收（2026-12-13，Mac `10.42.0.190` / Pi `10.42.0.1`）：`tools.nav2_goal 1.0 0.0` 和 `3.0 2.0` 都返回 status 4；`/cmd_vel` 峰值 0.26 m/s、1.0 rad/s；Pi sink 收到 223 条非零/零指令，看门狗在停发后打印 stop。
 
 限制：地图是静态 `ros2/maps/bench_map.yaml`；`map -> odom` 是固定 TF；没有 AMCL/VIO；`fake_base` 不是电机；`cmd_vel_sink` 只校验和记录，不驱动硬件。真实底盘接入时替换 fake_base 和 sink，保留 `/cmd_vel`、`/odom`、`odom -> base_link` 和超时停车契约。

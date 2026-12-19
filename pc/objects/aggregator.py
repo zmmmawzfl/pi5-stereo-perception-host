@@ -209,9 +209,19 @@ def _fit_plane_core(
     ok = np.abs(dets) >= 1e-9
     coefs = np.full((n_hyp, 3), np.nan, dtype=np.float64)
     if ok.any():
-        coefs[ok] = np.linalg.solve(
-            A_all[ok], y[idxs[ok]][..., None]
-        )[..., 0]
+        try:
+            coefs[ok] = np.linalg.solve(
+                A_all[ok], y[idxs[ok]][..., None]
+            )[..., 0]
+        except np.linalg.LinAlgError:
+            # 某些 LAPACK/NumPy 组合会对在浮点意义上奇异的 3x3 假设直接抛
+            # LinAlgError；逐行重试，仅把真正奇异的假设标记为无效，保持正常
+            # 路径（批量求解成功）的逐位结果不变。
+            for k in np.flatnonzero(ok):
+                try:
+                    coefs[k] = np.linalg.solve(A_all[k], y[idxs[k]])
+                except np.linalg.LinAlgError:
+                    ok[k] = False
     counts = np.full(n_hyp, -1, dtype=np.int64)
     m = len(x)
     pred = np.empty(m, dtype=np.float64)

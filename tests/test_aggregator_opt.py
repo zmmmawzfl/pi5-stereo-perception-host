@@ -42,7 +42,14 @@ def _reference_fit_ground_plane(
     ok = np.abs(dets) >= 1e-9
     coefs = np.full((n_hyp, 3), np.nan, dtype=np.float64)
     if ok.any():
-        coefs[ok] = np.linalg.solve(A_all[ok], y[idxs[ok]][..., None])[..., 0]
+        try:
+            coefs[ok] = np.linalg.solve(A_all[ok], y[idxs[ok]][..., None])[..., 0]
+        except np.linalg.LinAlgError:
+            for k in np.flatnonzero(ok):
+                try:
+                    coefs[k] = np.linalg.solve(A_all[k], y[idxs[k]])
+                except np.linalg.LinAlgError:
+                    ok[k] = False
     counts = np.full(n_hyp, -1, dtype=np.int64)
     chunk = 32
     for start in range(0, n_hyp, chunk):

@@ -20,7 +20,7 @@
   - 受控 A/B（同一时刻 Mac 完整栈：Pi pi.service + pointcloud_node + Nav2 bench + nav2_viewer，交替 2 轮 × 每轮 8 s/10 s 采样）：旧节点 fps **19.85/19.69、20.03/19.73**（中位 **19.79**）→ 新节点 **20.83/21.02、20.69/20.61**（中位 **20.76，+4.9%**）；新节点 preview 合成/编码 **3.7–5.6 ms**（已不阻塞接收），`age_ms`（Host 收到帧到结果入队）约 **44–48 ms**，pipeline total 约 **42–47 ms**。
   - **未达到 Mac 上 30 fps 的原因**：Mac M2 8 GB 当时 load 6–7（Safari/WebKit ~40% CPU、WindowServer ~40%、Windows App/Activity Monitor 等），单管线 process 在负载下约 32–47 ms；ROS 点云打包/发布与单管线争用 CPU。诊断：关闭 ROS 发布（publish-hz 0.01）时 node 26.30 fps / total 34.36 ms；仅 node 无 Nav2/viewer 时约 23.5 fps；完整栈约 20–21 fps。Pi 采集仍是 30 fps；瓶颈在 Mac 主机消费，不在 Pi 曝光/同步/网络。
 - **噪声没有因优化增加**：默认路径优化前后帧数组逐位一致（30/30，以及审计后默认 7 场景与 `5fee957` 0 数组差异；仅 `sgbm.meta` 新增少量键）。预览看起来“噪声多”来自场景远处的弱纹理深度（噪声随 Z² 放大）、预览色标 2–98% 自适应和 JPEG 质量 80，而不是管线改动；详见第 6 节。
-- **全量验证（2026-12-19，当前工作树）**：Host Pi `unittest discover` **786 tests OK（skipped=1）**、Host Mac **786 tests OK（skipped=10）**；Edge Pi **307 tests OK**；双仓 check_docs Pi **187 refs / 0**、Mac **201 refs / 0**。测试覆盖 NaN/Inf/空图/边界/形状/配置/CLI/协议等。
+- **全量验证（2026-12-19 当时）**：Host Pi `unittest discover` **786 tests OK（skipped=1）**、Host Mac **786 tests OK（skipped=10）**；Edge Pi **307 tests OK**；当时双仓 check_docs Pi **187 refs / 0**、Mac **201 refs / 0**；2026-12-23 文档/硬件归档后 Pi check_docs **219 refs / 0**（Mac 当时不可达，待复跑）。测试覆盖 NaN/Inf/空图/边界/形状/配置/CLI/协议等。
 
 ## 2. 复现环境与命令
 

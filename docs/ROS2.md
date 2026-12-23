@@ -65,7 +65,7 @@ cd pi5-stereo-perception-edge
 `cmd_vel_sink` 默认只绑定 `tcp://127.0.0.1:5560`（仅本机）；跨机部署必须像上面这样显式传
 `--bind tcp://0.0.0.0:5560`，并确保只监听可信网络。
 
-已验收（2026-12-13，Mac `10.42.0.190` / Pi `10.42.0.1`）：`tools.nav2_goal 1.0 0.0` 和 `3.0 2.0` 都返回 status 4；`/cmd_vel` 峰值 0.26 m/s、1.0 rad/s；Pi sink 收到 223 条非零/零指令，看门狗在停发后打印 stop。
+已验收（2026-12-13，**当时**旧热点 IP Mac `10.42.0.190` / Pi `10.42.0.1`）：`tools.nav2_goal 1.0 0.0` 和 `3.0 2.0` 都返回 status 4；`/cmd_vel` 峰值 0.26 m/s、1.0 rad/s；Pi sink 收到 223 条非零/零指令，看门狗在停发后打印 stop。
 
 限制：地图是静态 `ros2/maps/bench_map.yaml`；`map -> odom` 是固定 TF；没有 AMCL/VIO；`fake_base` 不是电机；`cmd_vel_sink` 只校验和记录，不驱动硬件。真实底盘接入时替换 fake_base 和 sink，保留 `/cmd_vel`、`/odom`、`odom -> base_link` 和超时停车契约。
 
@@ -81,14 +81,14 @@ ros2 launch ros2/launch/nav2_bench.launch.py
 ros2 run tf2_ros static_transform_publisher 0 0 0 0 0 0 base_link camera_left
 ros2 run tf2_ros static_transform_publisher 0 0 0 -0.5 0.5 -0.5 0.5 camera_left camera_left_optical
 python3 -m pc.ros2.pointcloud_node --config configs/pc640_live.yaml \
-  --calib data/calib/stereo_calib_640.npz --endpoint tcp://10.42.0.1:5555 \
+  --calib data/calib/stereo_calib_640.npz --endpoint tcp://<Pi-IP>:5555 \
   --publish-hz 30 --frame-id camera_left_optical --no-images
 python3 -m tools.check_nav2_costmap --expect-occupied
 ```
 
 `tools.check_nav2_costmap` 只订阅 `/stereo/obstacle_points` 与 `/local_costmap/costmap`，打印点数、范围、free/unknown/lethal/inscribed/inflated 计数；`--expect-occupied` 在无点云或无 `occ>=50` 格时返回 5。
 
-2026-12-17 实测（Mac `10.42.0.190`，Pi 在线 30 fps）：
+2026-12-17 实测（**当时** Mac `10.42.0.190`，Pi 在线 30 fps）：
 
 - 有感知：`/stereo/obstacle_points` 约 85.7k 点；局部代价地图 60×60、0.05 m，`lethal=53 / inscribed=416 / inflated=632 / occ>=50=917`，占用范围 x 0.03–1.53 m。
 - 去掉 pointcloud 节点、重启同一套 Nav2：`free=3600`，`lethal/inscribed/inflated/occ=0`。
@@ -127,6 +127,7 @@ Edge 端先启动 Pi 推流（Edge 仓库 `scripts/start_service.sh`），然后
 `pointcloud_node`、`base_link -> camera_left`、`camera_left -> camera_left_optical`、
 `nav2_bench.launch.py` 和 `nav2_viewer`；PID 文件、日志在 `/tmp/nav2_demo`，重复启动会拒绝。
 浏览器打开 `http://<Mac_IP>:8090/`（Nav2）和 `http://<Mac_IP>:8080/`（预览）。
+`<Mac_IP>` 会随网络变化：2026-12-23 当前为 `192.168.31.61`（Pi 为 `192.168.31.136`）；旧 `10.42.0.190`/`10.42.0.1` 是之前的热点地址。启动前在 Mac/Pi 上 `hostname -I` 确认，并可用 `PI_ENDPOINT=tcp://<Pi-IP>:5555` 覆盖默认端点。
 停止：`./tools/stop_nav2_demo.sh`；也可用 `make nav2-start` / `make nav2-stop`。
 可用环境变量：`PI_ENDPOINT`、`PREVIEW_PORT`、`VIEWER_PORT`、`CONFIG`、`CALIB`、`ROS_SETUP`、`NICE_LEVEL`。
 

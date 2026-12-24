@@ -33,7 +33,7 @@ Nav2 要闭环，至少需要两段：
 - **odom**：底盘/定位告诉 Nav2 `odom -> base_link` 的位姿和速度；没有它，代价地图和控制器不知道机器人在哪。
 - **Host→Pi 控制回传**：Nav2 算出 `/cmd_vel`，Host 把它送回 Pi，Pi 再驱动电机；没有它，Nav2 只是在自言自语。
 
-没有底盘时，`pc.ros2.fake_base` 用积分模拟 `/odom` 和 `odom -> base_link`，让 planner/controller/BT 真正跑起来；`pc.ros2.cmd_vel_bridge` 把同一份 `/cmd_vel` 通过 ZMQ 发给 Pi 的 `pi.tools.cmd_vel_sink`。两者可以同时开：一个负责 bench 运动，一个验证回传链路。
+没有底盘时，`pc.ros2.fake_base` 用积分模拟 `/odom` 和 `odom -> base_link`，让 planner/controller/BT 真正跑起来；`pc.ros2.cmd_vel_bridge` 把同一份 `/cmd_vel` 通过 ZMQ 发给 Pi 的 `pi.tools.cmd_vel_sink`（仅校验/记录，用于 bench）或 `pi.tools.cmd_vel_drive`（AT8236 双路电机驱动，默认 dry-run）。两者可以同时开：一个负责 bench 运动，一个验证回传链路。
 
 终端 A：
 
@@ -57,17 +57,22 @@ python -m tools.nav2_goal 3.0 2.0
 ros2 launch ros2/launch/nav2_bench.launch.py start_bridge:=true \
   bridge_endpoint:=tcp://<PI_IP>:5560
 
-# Pi
+# Pi：仅验证回传链路（不驱动电机）
 cd pi5-stereo-perception-edge
 .venv/bin/python -m pi.tools.cmd_vel_sink --bind tcp://0.0.0.0:5560
+
+# 或接真实 AT8236（默认 dry-run 只记录；真实输出需 configs/drive/motor_at8236.yaml
+# 设 enable_motors: true、--backend lgpio、--enable 三条件，且先架空车轮）
+.venv/bin/python -m pi.tools.cmd_vel_drive --bind tcp://0.0.0.0:5560 --backend dry
 ```
 
-`cmd_vel_sink` 默认只绑定 `tcp://127.0.0.1:5560`（仅本机）；跨机部署必须像上面这样显式传
-`--bind tcp://0.0.0.0:5560`，并确保只监听可信网络。
+`cmd_vel_sink` 与 `cmd_vel_drive` 都默认只绑定 `tcp://127.0.0.1:5560`（仅本机）；跨机部署必须像上面这样显式传
+`--bind tcp://0.0.0.0:5560`，并确保只监听可信网络。`cmd_vel_drive` 的真实输出联锁、引脚/真值表、看门狗/斜坡/限幅与安全操作顺序见 Edge 的
+[AT8236 双路电机驱动](https://github.com/zmmmawzfl/pi5-stereo-perception-edge/blob/main/docs/motor_drive.md)（当前只有 dry-run/单测，尚未接真实电机与编码器）。
 
 已验收（2026-12-13，**当时**旧热点 IP Mac `10.42.0.190` / Pi `10.42.0.1`）：`tools.nav2_goal 1.0 0.0` 和 `3.0 2.0` 都返回 status 4；`/cmd_vel` 峰值 0.26 m/s、1.0 rad/s；Pi sink 收到 223 条非零/零指令，看门狗在停发后打印 stop。
 
-限制：地图是静态 `ros2/maps/bench_map.yaml`；`map -> odom` 是固定 TF；没有 AMCL/VIO；`fake_base` 不是电机；`cmd_vel_sink` 只校验和记录，不驱动硬件。真实底盘接入时替换 fake_base 和 sink，保留 `/cmd_vel`、`/odom`、`odom -> base_link` 和超时停车契约。
+限制：地图是静态 `ros2/maps/bench_map.yaml`；`map -> odom` 是固定 TF；没有 AMCL/VIO；`fake_base` 不是电机；`cmd_vel_sink` 只校验和记录，不驱动硬件。真实底盘接入时保留 `/cmd_vel`、`/odom`、`odom -> base_link` 和超时停车契约，用 `cmd_vel_drive` 接 AT8236（真实验证前保持 dry-run），并把 `fake_base` 换成真实里程计/编码器或 VIO。
 
 ### 真实感知接入 local_costmap（2026-12-17 bench）
 

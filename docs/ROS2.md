@@ -223,6 +223,7 @@ ros2 run foxglove_bridge foxglove_bridge --ros-args \
 | `/stereo/motion_mask` | `sensor_msgs/Image` (mono8) | 仅 `motion.enabled=true` 时发布 |
 | `/stereo/obstacle_points` | `sensor_msgs/PointCloud2` | 可选；`pointcloud.publish_obstacle_cloud=true` 时发布，去掉不可靠物体框内的点，给 Nav2 用；`/stereo/points` 仍是全景点云 |
 | `/stereo/object_clouds` | `sensor_msgs/PointCloud2` | 可选；`pointcloud.publish_object_clouds=true` 时发布，每个可靠框内局部点云拼接；point_step 20，`object_id:UINT16@16` 对应 `/stereo/objects` 下标 |
+| `/imu/data` | `sensor_msgs/Imu` | Pi ICM-45686 原始六轴（默认 200 Hz；无姿态，`orientation_covariance[0]=-1`）；QoS sensor data；见下节 |
 
 QoS 是 sensor data（best effort）。点云、图像和 `CameraInfo` 的 `frame_id=camera_left_optical`，这是光学系：X 向右、Y 向下、Z 向前，单位米。`camera_left` 是机体系：X 向前、Y 向左、Z 向上；两者不能混用。
 
@@ -240,6 +241,37 @@ ros2 launch ros2/launch/stereo_perception.launch.py \
 ```bash
 ros2 run tf2_ros tf2_echo base_link camera_left_optical
 ```
+
+### IMU 数据链路（`/imu/data`）
+
+Pi 的 ICM-45686（SPI0，8 MHz，ODR 3200 Hz）由 `pi.tools.imu_stream` 以协议 v1 发布到 ZMQ PUB `:5561`；默认每 16 个样本取 1 个，线上 200 Hz，消息 `seq` 每次跳 16（不是丢包）。Host 的 `pc.ros2.imu_node` 订阅并发布 `/imu/data`；默认 `frame_id=imu_link`，默认 `--stamp-source receive`（Pi 与 Mac 时钟未同步，`header.stamp` 取 Host 到达时间；`pi` 仅用于同钟/离线校验）。
+
+Pi 先起流：
+
+```bash
+cd raspberry-pi
+.venv/bin/python -m pi.tools.imu_stream --backend icm45686 \
+  --spi-bus 0 --spi-cs 0 --speed-hz 8000000 --bind tcp://0.0.0.0:5561 --rate-hz 200
+```
+
+Host（Mac，ROS 环境）：
+
+```bash
+ros2 launch ros2/launch/imu.launch.py endpoint:=tcp://10.42.0.1:5561
+# 等价直接运行：
+python -m pc.ros2.imu_node --endpoint tcp://10.42.0.1:5561 --topic /imu/data
+```
+
+节点用 sensor data（best effort）QoS；检查时要显式指定 QoS：
+
+```bash
+ros2 topic echo /imu/data --qos-profile sensor_data --once
+ros2 topic hz /imu/data --qos-profile sensor_data
+```
+
+字段：`linear_acceleration`（m/s²）和 `angular_velocity`（rad/s）是原始测量；协方差目前是命令行占位标准差（`--accel-std` 默认 0.1、`--gyro-std` 默认 0.01，对角阵），不是标定值；不发布温度，也不发布姿态。静态 6 s 基线（模块未做姿态标定）accel 均值约 (1.65, -5.37, -8.02) m/s²、模长 9.79；gyro 均值约 (0.0014, -0.0009, -0.0019) rad/s。
+
+限制：`imu_link` 的 TF 和安装外参尚未标定，`robot_localization`/Nav2 还没接 `/imu/data`，目前链路只到 ROS 发布；2026-12-25 首次带载测试时相机 FPC 未被系统识别，真实 30 fps 相机采集 + 推流同时带载尚未测。
 
 ## Foxglove
 

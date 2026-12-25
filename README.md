@@ -108,7 +108,7 @@ Mac 仓库运行：
 - `overlay_*.png` / `source_*.png`：可视化；
 - `cloud_*.ply`：按 `pointcloud` 配置降采样的彩色点云。
 
-ROS 2 节点发布 `/stereo/points`、`/stereo/depth`、`/stereo/left/image_rect`、`/stereo/left/camera_info`、`/stereo/objects`，开启运动检测时还有 `/stereo/motion_mask`。字段契约见 [接口与数据契约](docs/interfaces.md)。
+ROS 2 节点发布 `/stereo/points`、`/stereo/depth`、`/stereo/left/image_rect`、`/stereo/left/camera_info`、`/stereo/objects`，开启运动检测时还有 `/stereo/motion_mask`。IMU 链路由 `pc.ros2.imu_node` 发布 `/imu/data`（200 Hz，原始六轴，见 [ROS 2 与 Foxglove](docs/ROS2.md) 的“IMU 数据链路”）。字段契约见 [接口与数据契约](docs/interfaces.md)。
 
 ## 目录
 
@@ -141,6 +141,7 @@ docs/         设计、安装、标定、实时档、ROS 2、运行手册
 - Nav2 bench 闭环和 `/stereo/obstacle_points` 进局部代价地图已用假底盘验证（2026-12-17，见 `docs/ROS2.md`）；RTAB-Map 仍是配置片段。
   相机安装外参默认零、未实测；TF 已区分机体系 `camera_left` 和光学系 `camera_left_optical`。真实底盘、AMCL/VIO 仍未验收。
 - 30 fps 依赖多路并行，3 路时单帧 p50 约 61 ms；关掉检测缓存会回到约 79 ms。
+- IMU（ICM-45686）已能经 Pi→Host 发布 `/imu/data`，但 `imu_link` 安装外参/TF 尚未标定，也还没接 `robot_localization`/Nav2；真实相机 30 fps 与 IMU 同时带载尚未测（2026-12-25 相机 FPC 未识别）。
 
 ## 相关仓库
 

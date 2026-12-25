@@ -1,4 +1,4 @@
-# 延迟优化与实时预览性能报告（2026-12-19 最终版）
+# 延迟优化与实时预览性能报告（2026-12-19，2026-12-25 增补 §3.6）
 
 本文件归档 2026-12-13 至 2026-12-19 的默认链路延迟优化、正确性审计修复、预览线程优化、噪声影响与性能验证。约束始终是：不换 IMX219、不为了精度自动降 30 fps、保持默认 3 路 pipeline、5 mm 点云、检测/深度/点云输出语义不变；不提交 runs/data/models。
 
@@ -97,6 +97,18 @@ cd ../raspberry-pi
   - 新增 `--opencv-threads`（默认 2，校验 >=1），在构建 pipeline 前 `cv2.setNumThreads`；与 `pc.receive.live` 的单管线默认一致。
   - `_has_subscribers`：没有订阅者时不打包/发布大消息；`/stereo/points` 无订阅时不再打包（当前 Nav2/viewer 只订阅 obstacle_points）；obstacle 无坏框且只发 obstacle 时复用一个 packed 消息；object_clouds、image/depth/motion/camera_info 也按订阅者跳过；订阅者出现后下一帧自动恢复。测试覆盖 helper、CLI 默认/非法参数、真实 loopback 预览。
 - 结果见第 1 节受控 A/B；诊断数据见第 4 节。
+
+### 3.6 2026-12-25 第三轮：点云体素、覆盖率与相机去重复拷贝（`44f2d3f` / Edge `5fe69ed`）
+
+- **点云 `voxel_downsample`（`pc/depth/pointcloud.py`，`44f2d3f`）**：排序键转置为 `(3, n)` 连续后分轴 `divide/floor/min/max`；新增 int32 混合进制打包档（三轴跨度乘积 `< 2^31` 时 `((kx-lo0)*s1+(ky-lo1))*s2+(kz-lo2)`，稳定 `argsort` 实际走 4 趟 radix；否则保持 int64 21-bit / lexsort fallback）；多点均值改为原地 `np.divide`；颜色改用整数 `reduceat`（`uint32`，`n*255 >= 2^32` 退回 `int64`）再按原 float64 `divide/rint/clip/uint8` 表达式处理。
+  - 逐位验证：6 真实帧×5 档体素（0.0005/0.002/0.005/0.02/0.05）+ `cloud_from_result`（stride 1/2，voxel 0.005/0.02/0）`sha256` 全一致；另独立验证 3 真实帧 + 60 组随机 fuzz + NaN/Inf/-0/大值 fallback 全一致。
+  - 独立交替基准（Pi，`process_time`，2 线程，DSH 负载，172k 点）：`voxel_downsample 0.005` **38.11→31.53 ms（-17.3%）**；`cloud_from_result stride=1 voxel=0.005` **48.36→44.27 ms（-8.5%）**；子代理在另一负载下测得 -23%/-13.3%。
+  - 新增 `tests/test_opt2_io_voxel.py`（11 tests；内嵌 legacy 参考，覆盖 int32 乘积/偏移边界、稳定并列与 float32 求和顺序、颜色 .5 舍入、sNaN fallback、n 跨 50k 阈值、fuzz）。
+- **覆盖率快速路径（`pc/pipeline.py`，`44f2d3f`）**：`float(np.mean(bool))` → `_mean_bool`（`count_nonzero/size`；空数组/非 bool 保留 `np.mean` 语义）。microbench **0.346→0.048 ms**，逐位一致；新增 `tests/test_opt2_pipe_coverage.py`（3 tests）。15 对 reference benchmark 仍 15/15 逐帧等价。
+- **相机去重复拷贝（Edge `pi/capture/picamera2_backend.py`，`5fe69ed`）**：picamera2 `make_array("main")` 本身已返回独立拷贝；旧代码再 `.copy()` 一次是冗余（真机探针约 0.285 ms/帧）。改为 `_owned_capture_array`：仅当数组不拥有数据或非 C 连续时补 `.copy()`。真实相机 `--no-stream --duration 2` smoke：46 对/92 帧、period median 33136 µs（约 30.18 fps）、无错误；新增 `tests/test_capture_copy_opt.py`（3 tests）。
+- **被否决的微优化**：detect 空 hue bin 跳过（bincount 判空，9.039→10.847 ms，慢 1.81 ms）；temporal 用 `flatnonzero` 统一 hold（8.565→8.605 ms，无收益）——均已回滚，不进入代码。
+- **当前全量验证**：Host pytest **816 passed, 1 skipped, 1193 subtests**（Pi；`44f2d3f`）；Edge pytest **879 passed, 808 subtests**、unittest **508 tests OK**（`5fe69ed`）；双仓 `check_docs` **300 refs/0**。
+- **IMU 噪声**：Edge `1dea7a8` 默认启用 ICM-45686 片内 100 Hz UI LPF，静态 ABBA 噪声 accel 降 52–57%、gyro 降 38–55%；实现/测量/限制见 Edge `docs/imu.md` 与 `runs/opt_20261225/imu_noise/`。Host 延迟报告只列交叉引用。
 
 ## 4. 延迟分项与性能瓶颈
 

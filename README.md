@@ -131,7 +131,7 @@ docs/         设计、安装、标定、实时档、ROS 2、运行手册
 - [接口与数据契约](docs/interfaces.md)：坐标、消息、JSON、PLY。
 - [运行手册](docs/runbook.md)：最短链路、排障、测量命令。
 - [工具说明](docs/TOOLS.md)：ROR/SOR、运动速度、离线 skew。
-- [延迟优化归档](docs/latency_optimization.md)：2026-12-18 三轮优化的改前/改后数据、被否决方案与测试记录。
+- [延迟优化归档](docs/latency_optimization.md)：2026-12-18 三轮优化 + 2026-12-25 点云体素/覆盖率/相机去重复拷贝的改前/改后数据、逐位验证、被否决方案与测试记录。
 
 ## 已知限制
 
@@ -141,7 +141,7 @@ docs/         设计、安装、标定、实时档、ROS 2、运行手册
 - Nav2 bench 闭环和 `/stereo/obstacle_points` 进局部代价地图已用假底盘验证（2026-12-17，见 `docs/ROS2.md`）；RTAB-Map 仍是配置片段。
   相机安装外参默认零、未实测；TF 已区分机体系 `camera_left` 和光学系 `camera_left_optical`。真实底盘、AMCL/VIO 仍未验收。
 - 30 fps 依赖多路并行，3 路时单帧 p50 约 61 ms；关掉检测缓存会回到约 79 ms。
-- IMU（ICM-45686）已能经 Pi→Host 发布 `/imu/data`，但 `imu_link` 安装外参/TF 尚未标定，也还没接 `robot_localization`/Nav2；真实相机 30 fps 与 IMU 同时带载尚未测（2026-12-25 相机 FPC 未识别）。
+- IMU（ICM-45686）已能经 Pi→Host 发布 `/imu/data`，Pi 端默认开启 100 Hz 片内 UI LPF（Edge `1dea7a8`，静态噪声约降 38–57%）；但 `imu_link` 安装外参/TF 尚未标定，也还没接 `robot_localization`/Nav2；真实相机 30 fps 与 IMU 同时带载、LPF 动态响应、装车振动尚未测（2026-12-25 相机 FPC 已恢复、真实相机 smoke 通过）。
 
 ## 相关仓库
 

@@ -1,4 +1,4 @@
-# 延迟优化与实时预览性能报告（2026-12-19，2026-12-25 增补 §3.6）
+# 延迟优化与实时预览性能报告（2026-12-19，2026-12-25 增补 §3.6–§3.7）
 
 本文件归档 2026-12-13 至 2026-12-19 的默认链路延迟优化、正确性审计修复、预览线程优化、噪声影响与性能验证。约束始终是：不换 IMX219、不为了精度自动降 30 fps、保持默认 3 路 pipeline、5 mm 点云、检测/深度/点云输出语义不变；不提交 runs/data/models。
 
@@ -109,6 +109,16 @@ cd ../raspberry-pi
 - **被否决的微优化**：detect 空 hue bin 跳过（bincount 判空，9.039→10.847 ms，慢 1.81 ms）；temporal 用 `flatnonzero` 统一 hold（8.565→8.605 ms，无收益）——均已回滚，不进入代码。
 - **当前全量验证**：Host pytest **816 passed, 1 skipped, 1193 subtests**（Pi；`44f2d3f`）；Edge pytest **879 passed, 808 subtests**、unittest **508 tests OK**（`5fe69ed`）；双仓 `check_docs` **300 refs/0**。
 - **IMU 噪声**：Edge `1dea7a8` 默认启用 ICM-45686 片内 100 Hz UI LPF，静态 ABBA 噪声 accel 降 52–57%、gyro 降 38–55%；实现/测量/限制见 Edge `docs/imu.md` 与 `runs/opt_20261225/imu_noise/`。Host 延迟报告只列交叉引用。
+
+
+### 3.7 2026-12-25 第三轮补充：subpixel mapx 复用与 LR 一致性（`4c78851`）
+
+- **`pc/stereo/subpixel.py`**：`_three_right_shifts` 的 `mapx`（3×h×w float32，640×480 约 3.69 MB）和 `xs` 改为线程局部（TLS）scratch，按 `(h, w)` 缓存、每线程最多 4 个 shape；`cv2.remap` 仍返回新数组，返回值不与 scratch 共享；空图形状保持原 `cv2.remap` 行为。
+- **`pc/fuse/router.py`**：`_lr_fast` 的 `np.clip(xr, 0, w-1)` 改为无符号 `np.minimum(xr.view(uint32), uint32(w-1))`（`w==0` 回退 clip）；`abs(diff) <= lr_max_diff` 改为 `diff <= lr_max_diff & diff >= -lr_max_diff`，复用已消费的 `tmp_b`，省去 `abs` 整图读写。越界像素 `evaluated=False`，其 gather 值被 `evaluated` 掩掉，`ok/evaluated` 逐位不变。
+- **等价性**：lead 独立验证 3 真实帧 `refine_disparity_subpixel`、`lr_consistent`、`fuse` 与旧实现完全一致；整段 15 对回放（`--reference`）**15/15 逐帧等价**；LR 边界/NaN/Inf/±0/大视差/空形状 420 组 fuzz 与旧实现一致。新增 `tests/test_opt2_pipe_subpixel.py`（8 tests）与 `tests/test_opt2_pipe_router.py`（7 tests）；聚焦 149 tests OK。
+- **性能**（Pi，2 线程，`process_time` 交替，DSH 负载，3 帧中位数）：subpixel `refine` **33.267→32.069 ms（-1.198 ms，-3.6%）**；`lr_consistent` **6.610→5.999 ms（-0.611 ms，-9.3%）**；`fuse` **7.761→6.592 ms（-1.170 ms，-15.1%）**。子代理在另一负载下测得 subpixel -1.055 ms（5.6%）、lr -0.332 ms（5.5%）、fuse -0.450 ms（6.5%）；方向一致，绝对收益随负载变化。
+- **整轮全量验证（`4c78851`）**：Host Pi pytest **830 passed, 1 skipped, 1193 subtests passed**（84.60s；`runs/opt_20261225/host_pipeline_lead/full_host_tests_after_subpixel.log`）；Edge `5fe69ed` pytest **879 passed, 808 subtests**、unittest **508 tests OK**。
+- **风险/被否决**：TLS scratch 每线程最多 4 个 shape（约 14.8 MB；常规 1 个 shape 约 3.7 MB），有界；router 无符号夹取依赖当前 `_lr_fast` 只用下标 gather 且最终被 `evaluated` 掩掉，若未来提前暴露 `d_r/v_r` 需重审；`w==0` 已回退 `clip`。subpixel 预分配 remap 输出/`dst` 复用、`logical_not+copyto` 清零、`np.any(..., where=~valid)`、router `np.take`/int32 索引 gather 均实测更慢或不稳定，已否决。
 
 ## 4. 延迟分项与性能瓶颈
 

@@ -254,7 +254,7 @@ class StereoPipeline:
             if temporal.source is not None:
                 fused.source = temporal.source
             fused.stats["coverage_before_temporal"] = coverage_before
-            fused.stats["coverage"] = float(np.mean(fused.valid))
+            fused.stats["coverage"] = _mean_bool(fused.valid)
             fused.stats["temporal"] = temporal.to_dict()
             timings["temporal"] = (time.perf_counter() - t) * 1000.0
 
@@ -318,8 +318,16 @@ def _coverage_before_temporal(stats: Dict[str, Any], valid: np.ndarray) -> float
     """覆盖率先用现存 stats；缺失或为 None 时才计算 np.mean(valid)。"""
     raw = stats.get("coverage")
     if raw is None:
-        return float(np.mean(valid))
+        return _mean_bool(valid)
     return float(raw)
+
+
+def _mean_bool(mask: np.ndarray) -> float:
+    """与 np.mean(bool) 逐位一致的快速覆盖率；空数组/非 bool 保留原语义。"""
+    arr = np.asarray(mask)
+    if arr.dtype != bool or arr.size == 0:
+        return float(np.mean(arr))
+    return float(np.count_nonzero(arr)) / float(arr.size)
 
 
 def _gray(img: np.ndarray) -> np.ndarray:

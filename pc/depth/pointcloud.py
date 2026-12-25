@@ -110,6 +110,10 @@ def voxel_downsample(
     """体素栅格降采样：每个体素输出一个质心点与平均颜色。
 
     按 (x, y, z) 体素索引稳定排序后取均值；空点云或 voxel<=0 时原样返回。
+    排序键优先打包成 int32 混合进制（三轴跨度乘积 < 2^31，radix 4 趟），其次
+    int64 21-bit 打包（8 趟），更宽范围/非有限值回退 lexsort；三档都保持与
+    (x,y,z) 字典序一致的稳定排序，因此体素顺序、组内 float32 累加次序与输出
+    逐位不变。
     """
     pts = np.asarray(points, dtype=np.float32)
     cols = np.asarray(colors, dtype=np.uint8)
@@ -119,38 +123,78 @@ def voxel_downsample(
         raise ValueError(f"points/colors 形状不匹配: {pts.shape} vs {cols.shape}")
 
     n = len(pts)
-    keys = pts / float(voxel_size_m)
+    # 体素键转置成 (3, n) 连续存放：分轴 min/max 与打包都扫连续内存，比
+    # (n,3) 按列归约/跨步读取快数倍；逐元素除法与旧表达式逐位一致。
+    keys = np.empty((3, n), dtype=np.float32)
+    vs = float(voxel_size_m)
+    np.divide(pts[:, 0], vs, out=keys[0])
+    np.divide(pts[:, 1], vs, out=keys[1])
+    np.divide(pts[:, 2], vs, out=keys[2])
     np.floor(keys, out=keys)
     new_group = np.empty(n, dtype=bool)
     new_group[0] = True
-    lo = keys.min()
-    hi = keys.max()
+    lo_axis = keys.min(axis=1)
+    hi_axis = keys.max(axis=1)
     fallback = False
-    if lo >= -512 and hi < 512:
-        # 每轴 1024 个连续整数：(x*1024+y)*1024+z 不溢出 int32、无碰撞，
-        # 高位每加 1 都大于全部低位的跨度，含负索引也与 (x,y,z) 字典序相同。
-        keys = keys.astype(np.int32)
-        packed = (keys[:, 0] * 1024 + keys[:, 1]) * 1024 + keys[:, 2]
-        order = np.argsort(packed, kind="stable")  # 同体素内保留原顺序，关系到 float32 累加
-        sorted_keys = packed[order]
-        np.not_equal(sorted_keys[1:], sorted_keys[:-1], out=new_group[1:])
-    elif lo >= -(1 << 20) and hi < (1 << 20):
-        # 5 mm 点云的 z 体素索引能到 ~1200，[-512, 512) 装不下，但仍在
-        # ±2^20 内：每轴 21 bit 拼进 int64，无碰撞且与 (x,y,z) 字典序一致，
-        # 可以继续用 radix 稳定排序，不必退到 int64 lexsort。
-        base = 1 << 21
-        keys = keys.astype(np.int64)
-        packed = (keys[:, 0] * base + keys[:, 1]) * base + keys[:, 2]
-        order = np.argsort(packed, kind="stable")
-        sorted_keys = packed[order]
-        np.not_equal(sorted_keys[1:], sorted_keys[:-1], out=new_group[1:])
-    else:
-        # 大范围、NaN/Inf 等仍使用原 int64 转换、排序及异常语义。
-        fallback = True
-        keys = keys.astype(np.int64)
-        order = np.lexsort((keys[:, 2], keys[:, 1], keys[:, 0]))
-        sorted_keys = keys[order]
-        new_group[1:] = np.any(sorted_keys[1:] != sorted_keys[:-1], axis=1)
+    order = None
+    if np.isfinite(lo_axis).all() and np.isfinite(hi_axis).all():
+        lo_i = [int(v) for v in lo_axis]
+        hi_i = [int(v) for v in hi_axis]
+        # 键是 floor 后的整数；先减各轴最小值，再按 (x,y,z) 字典序混合进制
+        # 打包：packed = ((kx-lo0)*s1 + (ky-lo1))*s2 + (kz-lo2)。三轴跨度
+        # 乘积 < 2^31 时所有中间值都在 [0, 2^31) 内、无碰撞且与旧档字典序
+        # 相同，可安全用 int32：稳定 argsort 对 int32 走 4 趟 radix、对 int64
+        # 走 8 趟，同一输入的稳定排列完全一致（输出/累加次序逐位不变）。
+        if (lo_i[0] >= -(1 << 31) and lo_i[1] >= -(1 << 31) and lo_i[2] >= -(1 << 31)
+                and hi_i[0] <= (1 << 31) - 1 and hi_i[1] <= (1 << 31) - 1
+                and hi_i[2] <= (1 << 31) - 1):
+            s0 = hi_i[0] - lo_i[0] + 1
+            s1 = hi_i[1] - lo_i[1] + 1
+            s2 = hi_i[2] - lo_i[2] + 1
+            if s0 * s1 * s2 < (1 << 31):
+                tmp = np.empty(n, dtype=np.int32)
+                packed = np.empty(n, dtype=np.int32)
+                packed[:] = keys[0]
+                packed -= np.int32(lo_i[0])
+                packed *= np.int32(s1)
+                tmp[:] = keys[1]
+                tmp -= np.int32(lo_i[1])
+                packed += tmp
+                packed *= np.int32(s2)
+                tmp[:] = keys[2]
+                tmp -= np.int32(lo_i[2])
+                packed += tmp
+                order = np.argsort(packed, kind="stable")
+                sorted_keys = packed[order]
+                np.not_equal(sorted_keys[1:], sorted_keys[:-1], out=new_group[1:])
+    if order is None:
+        lo = lo_axis.min()
+        hi = hi_axis.max()
+        if lo >= -(1 << 20) and hi < (1 << 20):
+            # 22-bit/轴档仍装不下时（如 ±2^20 内的大跨度）：每轴 21 bit 拼进
+            # int64，无碰撞且与 (x,y,z) 字典序一致，继续用 radix 稳定排序。
+            base = 1 << 21
+            tmp = np.empty(n, dtype=np.int64)
+            packed = np.empty(n, dtype=np.int64)
+            packed[:] = keys[0]
+            packed *= base
+            tmp[:] = keys[1]
+            packed += tmp
+            packed *= base
+            tmp[:] = keys[2]
+            packed += tmp
+            order = np.argsort(packed, kind="stable")
+            sorted_keys = packed[order]
+            np.not_equal(sorted_keys[1:], sorted_keys[:-1], out=new_group[1:])
+        else:
+            # 大范围、NaN/Inf 等仍使用原 int64 转换、排序及异常语义。
+            fallback = True
+            keys64 = keys.astype(np.int64)
+            order = np.lexsort((keys64[2], keys64[1], keys64[0]))
+            sorted_keys = keys64[:, order]
+            new_group[1:] = np.any(
+                sorted_keys[:, 1:] != sorted_keys[:, :-1], axis=0
+            )
     starts = np.flatnonzero(new_group)
     ng = len(starts)
     # 组大小：只算差值，避免 append+diff 的额外整块拷贝。
@@ -192,11 +236,20 @@ def voxel_downsample(
     starts_el = np.cumsum(cnt_m) - cnt_m
     counts_m = cnt_m[:, None].astype(np.float64)
     psum_m = np.add.reduceat(pm, starts_el, axis=0).astype(np.float64)
-    out_points[idx_m] = (psum_m / counts_m).astype(np.float32)
-    csum_m = np.add.reduceat(cm, starts_el, axis=0, dtype=np.float64)
-    out_colors[idx_m] = np.clip(
-        np.rint(csum_m / counts_m), 0, 255
-    ).astype(np.uint8)
+    np.divide(psum_m, counts_m, out=psum_m)
+    out_points[idx_m] = psum_m.astype(np.float32)
+    # 颜色是整数求和：组内颜色和是精确整数，float64 与整型累加结果相同
+    # （n*255 远小于 2^53），整型 reduceat 比 float64 快；再按旧表达式做
+    # float64 除法 → rint → clip → uint8。n 很大时退回 int64 防 uint32 溢出。
+    csum_m = np.add.reduceat(
+        cm, starts_el, axis=0,
+        dtype=np.uint32 if n * 255 < (1 << 32) else np.int64,
+    )
+    vals = csum_m.astype(np.float64)
+    vals /= counts_m
+    np.rint(vals, out=vals)
+    np.clip(vals, 0, 255, out=vals)
+    out_colors[idx_m] = vals.astype(np.uint8)
     return out_points, out_colors
 
 

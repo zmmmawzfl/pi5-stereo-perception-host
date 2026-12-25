@@ -269,9 +269,9 @@ ros2 topic echo /imu/data --qos-profile sensor_data --once
 ros2 topic hz /imu/data --qos-profile sensor_data
 ```
 
-字段：`linear_acceleration`（m/s²）和 `angular_velocity`（rad/s）是原始测量；协方差目前是命令行占位标准差（`--accel-std` 默认 0.1、`--gyro-std` 默认 0.01，对角阵），不是标定值；不发布温度，也不发布姿态。静态 6 s 基线（模块未做姿态标定）accel 均值约 (1.65, -5.37, -8.02) m/s²、模长 9.79；gyro 均值约 (0.0014, -0.0009, -0.0019) rad/s。
+字段：`linear_acceleration`（m/s²）和 `angular_velocity`（rad/s）是传感器读数；协方差目前是命令行占位标准差（`--accel-std` 默认 0.1、`--gyro-std` 默认 0.01，对角阵），不是标定值；不发布温度，也不发布姿态。Pi 端 Edge `1dea7a8` 起默认开启 ICM-45686 片内 UI LPF（`odr/32` = 100 Hz，可用 Edge `configs/default.yaml` 的 `imu.gyro_ui_lpf`/`imu.accel_ui_lpf` 改 `bypass` 等）；Host 节点不做软件二次滤波。静态 6 s 旧基线（未做姿态标定）accel 均值约 (1.65, -5.37, -8.02) m/s²、模长 9.79；gyro 均值约 (0.0014, -0.0009, -0.0019) rad/s。启用 100 Hz LPF 后反平衡 ABBA 静态噪声约降 52–57%（accel）和 38–55%（gyro），详见 Edge `docs/imu.md` 与 `runs/opt_20261225/imu_noise/`；协方差占位值暂未按新噪声重标。
 
-限制：`imu_link` 的 TF 和安装外参尚未标定，`robot_localization`/Nav2 还没接 `/imu/data`，目前链路只到 ROS 发布；2026-12-25 首次带载测试时相机 FPC 未被系统识别，真实 30 fps 相机采集 + 推流同时带载尚未测。
+限制：`imu_link` 的 TF 和安装外参尚未标定，`robot_localization`/Nav2 还没接 `/imu/data`，目前链路只到 ROS 发布；2026-12-25 相机 FPC 已恢复但真实 30 fps 相机采集 + IMU 并发带载、LPF 动态频率响应、真机 ROS 2 环境（当前验证用 FakeRos + 真实 ZMQ loopback）尚未完成。
 
 ## Foxglove
 

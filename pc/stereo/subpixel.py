@@ -6,6 +6,7 @@ OpenCV SGBM 的原始 int16 以 1/16 像素为单位；上游已换算成像素�
 """
 from __future__ import annotations
 
+import threading
 from functools import lru_cache
 
 import cv2
@@ -28,6 +29,47 @@ def _row_mapy3(h: int, w: int) -> np.ndarray:
     mapy = np.broadcast_to(np.tile(ys, (3, 1)), (3 * h, w)).copy(order="C")
     mapy.flags.writeable = False
     return mapy
+
+
+_TLS = threading.local()
+_MAX_SCRATCH_SHAPES = 4
+
+
+class _Scratch:
+    """同一 shape 下按线程复用的 remap x 坐标缓冲。
+
+    这些数组只在模块内部按帧覆写，绝不作为返回值暴露；_three_right_shifts
+    与 refine_disparity_subpixel 每次仍返回 remap 新建的输出，不与 scratch 共享。
+    """
+
+    __slots__ = ("xs", "mapx")
+
+    def __init__(self, h: int, w: int) -> None:
+        self.xs = np.arange(w, dtype=np.float32)[None, :]
+        self.mapx = np.empty((3 * h, w), dtype=np.float32)
+
+
+def _scratch(h: int, w: int) -> _Scratch:
+    cache = getattr(_TLS, "subpixel_scratch", None)
+    if cache is None:
+        cache = _TLS.subpixel_scratch = {}
+    sc = cache.get((h, w))
+    if sc is None:
+        if len(cache) >= _MAX_SCRATCH_SHAPES:
+            cache.pop(next(iter(cache)))
+        sc = cache[(h, w)] = _Scratch(h, w)
+    return sc
+
+
+def _fill_mapx(sc: _Scratch, d: np.ndarray) -> np.ndarray:
+    """把 -1/0/+1 三次 remap 的 x 坐标写进线程局部 scratch，返回 mapx 视图。"""
+    h = d.shape[0]
+    mapx = sc.mapx
+    mid = mapx[h : 2 * h]
+    np.subtract(sc.xs, d, out=mid)
+    np.add(mid, 1.0, out=mapx[:h])
+    np.subtract(mid, 1.0, out=mapx[2 * h :])
+    return mapx
 
 
 def _right_shifts(right_gray: np.ndarray, disp: np.ndarray, deltas: tuple[float, ...]):
@@ -53,14 +95,12 @@ def _three_right_shifts(right_f: np.ndarray, d: np.ndarray):
 
     d 与 right_f 同形时 base_x = x - d 与旧路径逐元素相同；-1 偏移对应
     base_x - (-1)（即 base_x + 1），+1 偏移对应 base_x - 1。
+
+    mapx 复用线程局部 scratch（省掉每帧 3.7 MB 新分配的首次触页开销）；
+    返回值仍是本次 remap 新建的输出，不与任何内部 scratch 共享。
     """
     h, w = d.shape
-    mapx = np.empty((3 * h, w), dtype=np.float32)
-    mid = mapx[h : 2 * h]
-    xs = np.arange(w, dtype=np.float32)[None, :]
-    np.subtract(xs, d, out=mid)
-    np.add(mid, 1.0, out=mapx[:h])
-    np.subtract(mid, 1.0, out=mapx[2 * h :])
+    mapx = _fill_mapx(_scratch(h, w), d)
     warped = cv2.remap(
         right_f,
         mapx,

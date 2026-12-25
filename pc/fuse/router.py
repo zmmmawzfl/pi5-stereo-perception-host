@@ -226,8 +226,14 @@ class FuseRouter:
         np.less(bufs.xr.view(np.uint32), np.uint32(w), out=bufs.tmp_b)
         evaluated = np.empty((h, w), dtype=np.bool_)
         np.logical_and(left_valid, bufs.tmp_b, out=evaluated)
-        # clip 与旧实现相同；越界像素 evaluated=False，读到什么都不影响 ok。
-        np.clip(bufs.xr, 0, w - 1, out=bufs.xr)
+        # 越界像素 evaluated=False，读到什么都不影响 ok；只需保证 gather 下标
+        # 落在 [0, w-1]。负 int32 按 uint32 看 >= 2^31，一次无符号 minimum
+        # 即可代替 clip 的两次边界比较；w==0 时 uint32(w-1) 非法，退回 clip。
+        if w > 0:
+            xr_u = bufs.xr.view(np.uint32)
+            np.minimum(xr_u, np.uint32(w - 1), out=xr_u)
+        else:
+            np.clip(bufs.xr, 0, w - 1, out=bufs.xr)
         # 行优先下 right[ys, xr] 等价于 right.reshape(-1)[ys * w + xr]。
         # 用 int64 下标避免 NumPy 在 fancy indexing 内部再做 int32→intp 转换；
         # right_disp 非 C 连续时 reshape(-1) 会按 C 顺序拷贝，索引仍逐位一致。
@@ -242,10 +248,13 @@ class FuseRouter:
                 bufs.diff64 = np.empty((h, w), dtype=np.float64)
             diff = bufs.diff64
         np.subtract(left_disp, d_r, out=diff)
-        np.abs(diff, out=diff)
         ok = np.empty((h, w), dtype=np.bool_)
-        # <= 的标量提升规则与旧表达式完全一致（同一个 ufunc 调用）。
+        # |diff| <= lr_max_diff 等价于 diff <= lr_max_diff 且 diff >= -lr_max_diff
+        # （NaN 两边皆 False，-0.0 与 ±inf 也一致），省掉 abs 对整图的读写。
+        # tmp_b 已被 evaluated 消费完，复用作第二次比较的临时掩码。
         np.less_equal(diff, self.lr_max_diff, out=ok)
+        np.greater_equal(diff, -self.lr_max_diff, out=bufs.tmp_b)
+        np.logical_and(ok, bufs.tmp_b, out=ok)
         np.logical_and(ok, v_r, out=ok)
         np.logical_and(ok, evaluated, out=ok)
         return ok, evaluated, True

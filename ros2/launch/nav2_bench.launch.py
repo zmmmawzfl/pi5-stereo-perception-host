@@ -33,6 +33,7 @@ def generate_launch_description():
     autostart = LaunchConfiguration("autostart")
     start_base = LaunchConfiguration("start_base")
     start_bridge = LaunchConfiguration("start_bridge")
+    map_to_odom = LaunchConfiguration("map_to_odom")
     bridge_endpoint = LaunchConfiguration("bridge_endpoint")
     cmd_topic = LaunchConfiguration("cmd_topic")
     odom_topic = LaunchConfiguration("odom_topic")
@@ -50,17 +51,20 @@ def generate_launch_description():
         DeclareLaunchArgument("autostart", default_value="true"),
         DeclareLaunchArgument("start_base", default_value="true"),
         DeclareLaunchArgument("start_bridge", default_value="false"),
+        DeclareLaunchArgument("map_to_odom", default_value="true"),
         DeclareLaunchArgument("bridge_endpoint", default_value="tcp://127.0.0.1:5560"),
         DeclareLaunchArgument("cmd_topic", default_value="/cmd_vel"),
         DeclareLaunchArgument("odom_topic", default_value="/odom"),
         DeclareLaunchArgument("max_linear", default_value="0.6"),
         DeclareLaunchArgument("max_angular", default_value="1.5"),
 
-        # 没有定位时 map->odom 固定；以后接 AMCL/VIO 时删掉这一行。
+        # 没有定位时 map->odom 固定；接 semantic_slam_node 的 --publish-map-to-odom
+        # 或以后的 AMCL/VIO 时传 map_to_odom:=false，避免两个发布者抢 TF。
         Node(
             package="tf2_ros", executable="static_transform_publisher",
             name="map_to_odom", output="screen",
             arguments=["0", "0", "0", "0", "0", "0", "map", "odom"],
+            condition=IfCondition(map_to_odom),
         ),
         Node(
             package="nav2_map_server", executable="map_server",

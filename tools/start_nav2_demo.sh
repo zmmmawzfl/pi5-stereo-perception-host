@@ -6,6 +6,7 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 
 PI_ENDPOINT="${PI_ENDPOINT:-tcp://10.42.0.1:5555}"
+IMU_ENDPOINT="${IMU_ENDPOINT:-tcp://10.42.0.1:5561}"
 CONFIG="${CONFIG:-configs/pc640_live.yaml}"
 CALIB="${CALIB:-data/calib/stereo_calib_640.npz}"
 PREVIEW_PORT="${PREVIEW_PORT:-8080}"
@@ -16,6 +17,19 @@ LOG_DIR="${LOG_DIR:-$RUN_DIR}"
 ROS_SETUP="${ROS_SETUP:-$HOME/micromamba/envs/ros/setup.bash}"
 PYTHON="${PYTHON:-python3}"
 NICE_LEVEL="${NICE_LEVEL:-20}"
+# 可选：WITH_SEMANTIC=1 额外启动可选语义 SLAM 节点（默认关，不影响原演示）；
+# WITH_IMU=1 额外启动 imu_node 并让语义节点融合 /imu/data（默认关）。
+WITH_SEMANTIC="${WITH_SEMANTIC:-0}"
+WITH_IMU="${WITH_IMU:-0}"
+# WITH_SEMANTIC=1 时，SEMANTIC_MAP_TO_ODOM=1 让语义节点发布 map->odom（同时关闭
+# nav2_bench 的静态 map->odom）；默认 0 只发布 /semantic/* 话题，不改 Nav2 TF。
+SEMANTIC_MAP_TO_ODOM="${SEMANTIC_MAP_TO_ODOM:-0}"
+for flag in WITH_SEMANTIC WITH_IMU SEMANTIC_MAP_TO_ODOM; do
+  case "${!flag}" in
+    0|1) ;;
+    *) echo "$flag 必须是 0 或 1，收到: ${!flag}" >&2; exit 2 ;;
+  esac
+done
 
 if [ -f "$RUN_DIR" ]; then
   echo "RUN_DIR=$RUN_DIR 不是目录" >&2; exit 2
@@ -78,8 +92,25 @@ start_proc tf_base_link ros2 run tf2_ros static_transform_publisher \
 start_proc tf_camera_left_optical ros2 run tf2_ros static_transform_publisher \
   --x 0 --y 0 --z 0 --qx -0.5 --qy 0.5 --qz -0.5 --qw 0.5 \
   --frame-id camera_left --child-frame-id camera_left_optical
-start_proc nav2_bench ros2 launch ros2/launch/nav2_bench.launch.py
+if [ "$WITH_SEMANTIC" = 1 ] && [ "$SEMANTIC_MAP_TO_ODOM" = 1 ]; then
+  start_proc nav2_bench ros2 launch ros2/launch/nav2_bench.launch.py map_to_odom:=false
+else
+  start_proc nav2_bench ros2 launch ros2/launch/nav2_bench.launch.py
+fi
 start_proc nav2_viewer "$PYTHON" -m tools.nav2_viewer --host 0.0.0.0 --port "$VIEWER_PORT"
+
+if [ "$WITH_IMU" = 1 ]; then
+  start_proc imu_node "$PYTHON" -m pc.ros2.imu_node \
+    --endpoint "$IMU_ENDPOINT" --topic /imu/data --stats-every 5 --stamp-source receive
+fi
+if [ "$WITH_SEMANTIC" = 1 ]; then
+  # 不用数组拼接可选参数（macOS 自带 bash 3.2 在 set -u 下展开空数组会报错）。
+  set -- --objects-topic /stereo/objects --odom-topic /odom --imu-topic /imu/data \
+    --rate-hz 5.0 --stats-every 5
+  if [ "$WITH_IMU" != 1 ]; then set -- "$@" --no-imu; fi
+  if [ "$SEMANTIC_MAP_TO_ODOM" = 1 ]; then set -- "$@" --publish-map-to-odom; fi
+  start_proc semantic_slam_node "$PYTHON" -m pc.ros2.semantic_slam_node "$@"
+fi
 
 for _ in $(seq 1 20); do
   if lsof -nP -iTCP:"$PREVIEW_PORT" -sTCP:LISTEN >/dev/null 2>&1 && lsof -nP -iTCP:"$VIEWER_PORT" -sTCP:LISTEN >/dev/null 2>&1; then break; fi
@@ -92,6 +123,12 @@ echo ""
 echo "Nav2 viewer : http://${HOST_IP:-<HOST_IP>}:$VIEWER_PORT/"
 echo "Preview     : http://${HOST_IP:-<HOST_IP>}:$PREVIEW_PORT/"
 echo "Endpoint    : $PI_ENDPOINT"
+if [ "$WITH_SEMANTIC" = 1 ]; then
+  echo "Semantic    : on (imu=$([ "$WITH_IMU" = 1 ] && echo "$IMU_ENDPOINT" || echo off), map_to_odom_tf=$SEMANTIC_MAP_TO_ODOM)"
+  if [ "$WITH_IMU" = 1 ]; then echo "IMU stream  : Pi 需运行 pi.tools.imu_stream --backend icm45686 --bind 0.0.0.0:${IMU_ENDPOINT##*:}"; fi
+else
+  echo "Semantic    : off (WITH_SEMANTIC=1 可开启)"
+fi
 echo "Logs        : $LOG_DIR"
 echo "Stop        : $ROOT/tools/stop_nav2_demo.sh"
 echo "若页面无数据，先确认 Edge 已启动：scripts/start_service.sh"

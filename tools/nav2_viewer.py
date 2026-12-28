@@ -1,7 +1,8 @@
 """Nav2 bench 浏览器可视化。
 
-订阅 Nav2/感知话题并在本地 HTTP 页面展示静态地图、局部代价地图、真实障碍点云、
-机器人位姿、全局/局部路径、/cmd_vel 和目标状态；页面可发送 NavigateToPose 目标。
+订阅 Nav2/感知/可选语义 SLAM 话题并在本地 HTTP 页面展示静态地图、局部代价地图、
+真实障碍点云、语义栅格与语义路标、机器人位姿、全局/局部路径、/cmd_vel 和目标状态；
+页面可发送 NavigateToPose 目标。
 运行环境需要 source ROS 2（rclpy、nav_msgs、nav2_msgs 等），见 docs/ROS2.md。
 
 用法：
@@ -180,6 +181,7 @@ class Nav2Viewer:
         from rclpy.action import ActionClient
         from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
         from sensor_msgs.msg import PointCloud2
+        from std_msgs.msg import String
 
         self.node = node
         self.lock = threading.Lock()
@@ -197,6 +199,10 @@ class Nav2Viewer:
         self.goal: Optional[dict] = None
         self._goal_handle: Any = None
         self._stamp = time.time()
+        self.semantic_grid: Optional[dict] = None
+        self.semantic_counts: dict = {}
+        self.semantic_state: Optional[dict] = None
+        self.semantic_landmarks: list = []
 
         map_qos = QoSProfile(
             depth=1,
@@ -219,6 +225,10 @@ class Nav2Viewer:
         node.create_subscription(
             PointCloud2, "/stereo/obstacle_points", self._on_cloud, dynamic_qos
         )
+        # 可选语义 SLAM（pc.ros2.semantic_slam_node）：未启动时不产生任何消息。
+        node.create_subscription(OccupancyGrid, "/semantic/grid", self._on_semantic_grid, dynamic_qos)
+        node.create_subscription(String, "/semantic/state", self._on_semantic_state, dynamic_qos)
+        node.create_subscription(String, "/semantic/landmarks", self._on_semantic_landmarks, dynamic_qos)
         self.client = ActionClient(node, NavigateToPose, "navigate_to_pose")
         self._NavigateToPose = NavigateToPose
 
@@ -316,6 +326,86 @@ class Nav2Viewer:
                 self.cloud_raw_count = raw_count
         except Exception as exc:
             self.node.get_logger().warn(f"点云处理失败: {exc}")
+
+    def _on_semantic_grid(self, msg: Any) -> None:
+        try:
+            arr = np.asarray(msg.data, dtype=np.int8).reshape(-1)
+            ox, oy, yaw, frame = self._origin(msg)
+            payload = grid_to_payload(
+                arr,
+                int(msg.info.width),
+                int(msg.info.height),
+                float(msg.info.resolution),
+                ox,
+                oy,
+                yaw,
+                frame,
+            )
+            counts = grid_counts(arr)
+            summary = {
+                "total": counts["total"],
+                "unknown": counts["unknown"],
+                "free": counts["free"],
+                "occupied": counts["lethal"],
+            }
+            with self.lock:
+                self.semantic_grid = payload
+                self.semantic_counts = summary
+        except Exception as exc:
+            self.node.get_logger().warn(f"语义栅格处理失败: {exc}")
+
+    def _on_semantic_state(self, msg: Any) -> None:
+        try:
+            data = json.loads(getattr(msg, "data", ""))
+            if not isinstance(data, dict):
+                raise ValueError("state 不是 JSON 对象")
+            with self.lock:
+                self.semantic_state = data
+        except Exception as exc:
+            self.node.get_logger().warn(f"语义状态处理失败: {exc}")
+
+    def _on_semantic_landmarks(self, msg: Any) -> None:
+        try:
+            data = json.loads(getattr(msg, "data", ""))
+            raw = data.get("landmarks") if isinstance(data, dict) else None
+            if not isinstance(raw, list):
+                raise ValueError("landmarks 不是列表")
+            landmarks = []
+            for item in raw:
+                if not isinstance(item, dict):
+                    continue
+                try:
+                    x = float(item.get("x"))
+                    y = float(item.get("y"))
+                except (TypeError, ValueError):
+                    continue
+                if not (math.isfinite(x) and math.isfinite(y)):
+                    continue
+                try:
+                    lm_id = int(item.get("id", -1))
+                except (TypeError, ValueError):
+                    lm_id = -1
+                try:
+                    obs = int(item.get("observations", 0) or 0)
+                except (TypeError, ValueError):
+                    obs = 0
+                try:
+                    conf = float(item.get("confidence", 0.0) or 0.0)
+                except (TypeError, ValueError):
+                    conf = 0.0
+                landmarks.append({
+                    "id": lm_id,
+                    "class": str(item.get("class", "object")),
+                    "x": round(x, 4),
+                    "y": round(y, 4),
+                    "status": str(item.get("status", "tentative")),
+                    "observations": obs,
+                    "confidence": round(conf, 4) if math.isfinite(conf) else 0.0,
+                })
+            with self.lock:
+                self.semantic_landmarks = landmarks[:500]
+        except Exception as exc:
+            self.node.get_logger().warn(f"语义路标处理失败: {exc}")
 
     def _set_goal(self, **kwargs: Any) -> None:
         with self.lock:
@@ -417,6 +507,21 @@ class Nav2Viewer:
         out["obstacles"] = base_to_world_xy(cloud_base, pose)
         return out
 
+    def semantic_snapshot(self) -> dict:
+        """语义 SLAM 图层快照（/api/semantic）；未启动 semantic_slam_node 时各字段为空。"""
+        with self.lock:
+            grid = self.semantic_grid
+            counts = self.semantic_counts
+            state = self.semantic_state
+            landmarks = self.semantic_landmarks
+            return {
+                "stamp": time.time(),
+                "grid": None if grid is None else dict(grid),
+                "counts": dict(counts or {}),
+                "state": None if state is None else dict(state),
+                "landmarks": [dict(x) for x in (landmarks or [])],
+            }
+
 
 PAGE = """<!doctype html>
 <html lang="zh-CN">
@@ -458,7 +563,7 @@ PAGE = """<!doctype html>
 </head>
 <body>
 <div id="app">
-  <div id="stage"><canvas id="canvas"></canvas><div id="hint">蓝=全局路径 绿=局部路径 橙/红=局部代价地图 青=真实障碍点云 紫=目标</div></div>
+  <div id="stage"><canvas id="canvas"></canvas><div id="hint">蓝=全局路径 绿=局部路径 橙/红=局部代价地图 青=真实障碍点云 紫=目标 紫红格=语义栅格 彩点=语义路标</div></div>
   <div id="side">
     <h1>Nav2 Bench Viewer <span id="badge">waiting</span></h1>
     <div class="card">
@@ -467,6 +572,8 @@ PAGE = """<!doctype html>
       <div><span class="label">目标:</span> <span id="goalText">-</span></div>
       <div><span class="label">障碍点云:</span> <span id="cloudText" class="mono">-</span></div>
       <div><span class="label">局部 costmap:</span> <span id="costText" class="mono">-</span></div>
+      <div><span class="label">语义 SLAM:</span> <span id="semText" class="mono">-</span></div>
+      <div><span class="label">map→odom:</span> <span id="semPoseText" class="mono">-</span></div>
       <div><span class="label">更新:</span> <span id="timeText" class="mono">-</span></div>
     </div>
     <div class="card">
@@ -491,7 +598,7 @@ PAGE = """<!doctype html>
         <button class="secondary" id="nearBtn">近景视图</button>
         <button class="secondary" id="mapBtn">全图视图</button>
       </div>
-      <div class="label">图例：灰白=静态地图墙；暖色=局部代价地图（通胀/致命）；青色=真实感知障碍点；蓝线=全局规划；绿线=局部规划；紫色=目标；带朝向的圆=机器人位姿。</div>
+      <div class="label">图例：灰白=静态地图墙；暖色=局部代价地图（通胀/致命）；青色=真实感知障碍点；紫红格=语义栅格占据；彩色圆点=语义路标（实心=静态，半透明=暂定，灰叉=动态）；蓝线=全局规划；绿线=局部规划；紫色=目标；带朝向的圆=机器人位姿。</div>
     </div>
     <div class="card">
       <div><span class="label">静态地图:</span> <span id="mapText">-</span></div>
@@ -507,6 +614,7 @@ const ctx = canvas.getContext('2d');
 const S = {
   map: null, mapMeta: null, mapVersion: null,
   costmap: null, costmapData: null,
+  semMeta: null, semData: null, semCounts: {}, semLandmarks: [], semState: null,
   pose: {x: 0, y: 0, yaw: 0},
   goal: null, plans: {global: [], local: []},
   obstacles: [], cmd: {linear: 0, angular: 0},
@@ -515,6 +623,7 @@ const S = {
 let viewMode = 'near';
 let offMap = null, offMapVer = null;
 let offCost = null, offCostVer = null;
+let offSem = null, offSemVer = null;
 let mapPixelsBuilt = false, costPixelsBuilt = false;
 let lastW = 0, lastH = 0;
 let pollBusy = false;
@@ -644,6 +753,64 @@ function drawObstacles() {
     ctx.fillRect(wx(p[0]) - 1.4, wy(p[1]) - 1.4, 2.8, 2.8);
   }
 }
+function drawSemantic() {
+  const m = S.semMeta;
+  if (!m || !S.semData) return;
+  const mw = m.width, mh = m.height;
+  if (!offSem || offSem.width !== mw || offSem.height !== mh) {
+    offSem = document.createElement('canvas'); offSem.width = mw; offSem.height = mh;
+    offSemVer = null;
+  }
+  if (offSemVer !== S.semData) {
+    const ic = offSem.getContext('2d');
+    const img = ic.createImageData(mw, mh);
+    const a = img.data;
+    for (let r = 0; r < mh; r++) {
+      for (let c = 0; c < mw; c++) {
+        const v = S.semData[r * mw + c];
+        let col = [0, 0, 0, 0];
+        if (v >= 100) col = [200, 120, 255, 200];
+        else if (v === 0) col = [120, 200, 160, 24];
+        const idx = ((mh - 1 - r) * mw + c) * 4;
+        a[idx] = col[0]; a[idx + 1] = col[1]; a[idx + 2] = col[2]; a[idx + 3] = col[3];
+      }
+    }
+    ic.putImageData(img, 0, 0);
+    offSemVer = S.semData;
+  }
+  ctx.imageSmoothingEnabled = false;
+  ctx.drawImage(offSem, wx(m.origin_x), wy(m.origin_y + mh * m.resolution),
+                mw * m.resolution * V.scale, mh * m.resolution * V.scale);
+}
+const CLASS_COLORS = ['#ffd479', '#7ee2a8', '#7fb5ff', '#ff9bd2', '#ffa66b', '#b6a0ff', '#8ee6e6'];
+function classColor(name) {
+  let h = 0;
+  for (let i = 0; i < name.length; i++) h = (h * 31 + name.charCodeAt(i)) >>> 0;
+  return CLASS_COLORS[h % CLASS_COLORS.length];
+}
+function drawLandmarks() {
+  if (!S.semLandmarks || !S.semLandmarks.length) return;
+  ctx.font = '11px ui-monospace, Menlo, monospace';
+  for (let i = 0; i < S.semLandmarks.length; i++) {
+    const lm = S.semLandmarks[i];
+    const px = wx(lm.x), py = wy(lm.y);
+    if (lm.status === 'dynamic') {
+      ctx.strokeStyle = 'rgba(150,160,180,0.85)'; ctx.lineWidth = 1.5;
+      ctx.beginPath(); ctx.moveTo(px - 4, py - 4); ctx.lineTo(px + 4, py + 4);
+      ctx.moveTo(px + 4, py - 4); ctx.lineTo(px - 4, py + 4); ctx.stroke();
+      continue;
+    }
+    const cname = lm['class'] || 'object';
+    const col = classColor(cname);
+    ctx.globalAlpha = lm.status === 'static' ? 1.0 : 0.55;
+    ctx.fillStyle = col;
+    ctx.beginPath(); ctx.arc(px, py, lm.status === 'static' ? 4.5 : 3.0, 0, Math.PI * 2); ctx.fill();
+    ctx.strokeStyle = '#0b1020'; ctx.lineWidth = 1; ctx.stroke();
+    ctx.fillStyle = col;
+    ctx.fillText(cname + '#' + lm.id, px + 7, py - 6);
+    ctx.globalAlpha = 1.0;
+  }
+}
 function drawGoal() {
   if (!S.goal) return;
   const g = S.goal;
@@ -682,11 +849,13 @@ function draw() {
   ctx.fillStyle = '#0b1020'; ctx.fillRect(0, 0, V.W, V.H);
   drawGrid();
   drawMap();
+  drawSemantic();
   drawCostmap();
   drawTrail();
   drawPolyline(S.plans.global, '#6ad7ff', 3);
   drawPolyline(S.plans.local, '#8cff8c', 2);
   drawObstacles();
+  drawLandmarks();
   drawGoal();
   drawRobot();
   const b = currentBounds();
@@ -767,6 +936,42 @@ async function fetchMap() {
     mapPixelsBuilt = false;
   } catch (e) { }
 }
+function applySemantic(sem) {
+  if (!sem) return;
+  if (sem.grid && sem.grid.data) {
+    if (!S.semMeta || sem.grid.data !== S.semMeta.data) {
+      S.semMeta = sem.grid;
+      S.semData = b64ToInt8(sem.grid.data);
+    }
+  }
+  S.semCounts = sem.counts || {};
+  S.semLandmarks = Array.isArray(sem.landmarks) ? sem.landmarks : [];
+  S.semState = sem.state || null;
+  const st = S.semState || {};
+  const lm = st.landmarks || {};
+  const c = S.semCounts || {};
+  let line = '-';
+  if (S.semMeta || S.semState) {
+    line = '静态 ' + (lm.static || 0) + ' / 暂定 ' + (lm.tentative || 0) + ' / 动态 ' + (lm.dynamic || 0) +
+      ' · 栅格 ' + (S.semMeta ? S.semMeta.width + 'x' + S.semMeta.height : '-') +
+      ' 占据 ' + (c.occupied || 0) + ' 空闲 ' + (c.free || 0);
+  }
+  document.getElementById('semText').textContent = line;
+  const m2o = st.map_to_odom;
+  document.getElementById('semPoseText').textContent = m2o ?
+    ('x ' + Number(m2o.x).toFixed(3) + ' y ' + Number(m2o.y).toFixed(3) +
+     ' yaw ' + (Number(m2o.yaw) * 180 / Math.PI).toFixed(1) + ' deg') : '-';
+  draw();
+}
+let semBusy = false;
+async function fetchSemantic() {
+  if (semBusy) return;
+  semBusy = true;
+  try {
+    const r = await fetch('/api/semantic', {cache: 'no-store'});
+    if (r.ok) applySemantic(await r.json());
+  } catch (e) { } finally { semBusy = false; }
+}
 async function poll() {
   if (pollBusy) return;
   pollBusy = true;
@@ -820,6 +1025,8 @@ document.getElementById('previewLink').href = 'http://' + window.location.hostna
 window.addEventListener('resize', draw);
 fetchMap();
 setInterval(fetchMap, 3000);
+fetchSemantic();
+setInterval(fetchSemantic, 250);
 setInterval(poll, 100);
 poll();
 </script>
@@ -863,6 +1070,8 @@ class Handler(BaseHTTPRequestHandler):
                 self._send_json(503, {"error": "map 尚未收到"})
             else:
                 self._send_json(200, payload)
+        elif path == "/api/semantic":
+            self._send_json(200, viewer.semantic_snapshot())
         else:
             self._send_json(404, {"error": "not found"})
 

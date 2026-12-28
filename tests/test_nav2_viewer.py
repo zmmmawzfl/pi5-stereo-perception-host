@@ -1,5 +1,6 @@
 """tools.nav2_viewer 的纯函数测试（不需要 ROS 2 环境）。"""
 import base64
+import json
 import math
 import struct
 import types
@@ -135,6 +136,119 @@ class Nav2ViewerHelpersTests(unittest.TestCase):
         self.assertTrue(s["odom_seen"])
         self.assertNotIn("data", s["map"])
         self.assertEqual(v.map_snapshot()["data"], "abc")
+
+
+class SemanticLayerTests(unittest.TestCase):
+    def _viewer(self):
+        class FakeLock:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+        class Logger:
+            def __init__(self):
+                self.warns = []
+
+            def warn(self, message):
+                self.warns.append(message)
+
+        class Node:
+            def __init__(self):
+                self.logger = Logger()
+
+            def get_logger(self):
+                return self.logger
+
+        v = object.__new__(viewer.Nav2Viewer)
+        v.lock = FakeLock()
+        v.node = Node()
+        v.semantic_grid = None
+        v.semantic_counts = {}
+        v.semantic_state = None
+        v.semantic_landmarks = []
+        return v
+
+    @staticmethod
+    def _grid_msg(data, width=2, height=2, resolution=0.05, ox=-6.0, oy=-6.0, frame="map"):
+        return types.SimpleNamespace(
+            data=data,
+            info=types.SimpleNamespace(
+                width=width, height=height, resolution=resolution,
+                origin=types.SimpleNamespace(
+                    position=types.SimpleNamespace(x=ox, y=oy, z=0.0),
+                    orientation=types.SimpleNamespace(x=0.0, y=0.0, z=0.0, w=1.0),
+                ),
+            ),
+            header=types.SimpleNamespace(frame_id=frame),
+        )
+
+    @staticmethod
+    def _str_msg(payload):
+        return types.SimpleNamespace(data=payload if isinstance(payload, str) else json.dumps(payload))
+
+    def test_semantic_snapshot_default(self):
+        v = self._viewer()
+        snap = v.semantic_snapshot()
+        self.assertIsNone(snap["grid"])
+        self.assertIsNone(snap["state"])
+        self.assertEqual(snap["landmarks"], [])
+        self.assertEqual(snap["counts"], {})
+        json.dumps(snap)
+
+    def test_on_semantic_grid(self):
+        v = self._viewer()
+        v._on_semantic_grid(self._grid_msg([-1, 0, 100, 0]))
+        snap = v.semantic_snapshot()
+        self.assertIsNotNone(snap["grid"])
+        self.assertEqual(snap["grid"]["width"], 2)
+        self.assertEqual(snap["grid"]["frame_id"], "map")
+        self.assertEqual(snap["counts"], {"total": 4, "unknown": 1, "free": 2, "occupied": 1})
+        raw = np.frombuffer(base64.b64decode(snap["grid"]["data"]), dtype=np.int8)
+        np.testing.assert_array_equal(raw, np.array([-1, 0, 100, 0], dtype=np.int8))
+        # 坏数据不覆盖已有快照，只记警告
+        v._on_semantic_grid(self._grid_msg([1, 2, 3]))
+        self.assertEqual(len(v.node.get_logger().warns), 1)
+        self.assertEqual(v.semantic_snapshot()["counts"]["occupied"], 1)
+
+    def test_on_semantic_state(self):
+        v = self._viewer()
+        payload = {"pose": {"x": 1.0, "y": 2.0, "yaw": 0.0}, "landmarks": {"static": 2}}
+        v._on_semantic_state(self._str_msg(payload))
+        self.assertEqual(v.semantic_snapshot()["state"], payload)
+        v._on_semantic_state(self._str_msg("{bad"))
+        self.assertEqual(v.semantic_snapshot()["state"], payload)
+        v._on_semantic_state(self._str_msg("[1,2]"))
+        self.assertEqual(v.semantic_snapshot()["state"], payload)
+        self.assertEqual(len(v.node.get_logger().warns), 2)
+
+    def test_on_semantic_landmarks_filters_and_sanitizes(self):
+        v = self._viewer()
+        snapshot = {
+            "landmarks": [
+                {"id": 0, "class": "person", "x": 2.0, "y": -0.2, "status": "static",
+                 "observations": 3, "confidence": 0.95},
+                {"id": 1, "class": "chair", "x": float("nan"), "y": 0.0, "status": "tentative"},
+                {"id": "bad", "class": "thing", "x": 1.23456, "y": -3.45678, "status": "dynamic",
+                 "observations": "x", "confidence": "bad"},
+                "not-a-dict",
+            ]
+        }
+        v._on_semantic_landmarks(self._str_msg(snapshot))
+        lms = v.semantic_snapshot()["landmarks"]
+        self.assertEqual(len(lms), 2)
+        self.assertEqual(lms[0]["class"], "person")
+        self.assertEqual(lms[0]["status"], "static")
+        self.assertEqual(lms[1]["id"], -1)
+        self.assertEqual(lms[1]["x"], 1.2346)
+        self.assertEqual(lms[1]["y"], -3.4568)
+        self.assertEqual(lms[1]["observations"], 0)
+        self.assertEqual(lms[1]["confidence"], 0.0)
+        # 坏 JSON 保留旧值
+        v._on_semantic_landmarks(self._str_msg("not json"))
+        self.assertEqual(len(v.semantic_snapshot()["landmarks"]), 2)
+        self.assertEqual(len(v.node.get_logger().warns), 1)
 
 
 if __name__ == "__main__":

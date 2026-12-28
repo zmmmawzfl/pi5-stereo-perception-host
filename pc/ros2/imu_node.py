@@ -12,6 +12,15 @@ so header.stamp defaults to the Host receive time (--stamp-source receive);
 Usage (needs ROS 2 + rclpy + pyzmq):
     source /opt/ros/humble/setup.bash
     python3 -m pc.ros2.imu_node --endpoint tcp://10.42.0.1:5561
+
+Optional attitude estimation (all off by default; default output is unchanged):
+    --estimate-orientation   fill orientation + orientation_covariance from a
+                             Mahony-style AttitudeEstimator; raw accel/gyro stay raw
+    --remove-gyro-bias       subtract the estimated gyro bias from published
+                             angular_velocity (usable alone; enables the estimator)
+    --calibrate-bias-s N     startup static gyro bias calibration window (0=off)
+    --attitude-gain G        accelerometer gravity-correction gain (default 0.1)
+    --bias-tau-s T           runtime bias adaptation time constant (0=off, default 10)
 """
 from __future__ import annotations
 
@@ -33,6 +42,10 @@ DEFAULT_ACCEL_STD = 0.1
 DEFAULT_GYRO_STD = 0.01
 DEFAULT_STATS_EVERY_S = 5.0
 DEFAULT_DURATION_S = 0.0
+
+DEFAULT_ATTITUDE_GAIN = 0.1
+DEFAULT_BIAS_TAU_S = 10.0
+DEFAULT_CALIBRATE_BIAS_S = 0.0
 
 
 @dataclass(frozen=True)
@@ -165,8 +178,19 @@ def _split_ns(ns: int) -> tuple[int, int]:
 
 def build_imu_msg(sample: ImuSampleData, *, frame_id: str, stamp_ns: int,
                   accel_std: float, gyro_std: float,
-                  imu_cls: Any = None, time_cls: Any = None) -> Any:
-    """Build sensor_msgs/Imu. orientation is marked unavailable (REP-145)."""
+                  imu_cls: Any = None, time_cls: Any = None,
+                  orientation: Optional[tuple[float, float, float, float]] = None,
+                  orientation_covariance: Optional[list[float]] = None,
+                  angular_velocity: Optional[tuple[float, float, float]] = None) -> Any:
+    """Build sensor_msgs/Imu.
+
+    Defaults keep the original contract: orientation is marked unavailable
+    (REP-145: orientation_covariance[0] = -1, orientation = (0, 0, 0, 1)) and
+    angular_velocity/linear_acceleration are the raw readings.  Passing
+    orientation + orientation_covariance publishes an estimated attitude;
+    passing angular_velocity publishes a debiased rate.  Linear acceleration is
+    always the raw accelerometer reading.
+    """
     if not isinstance(frame_id, str) or not frame_id.strip():
         raise ValueError(f"frame_id 必须是非空字符串：{frame_id!r}")
     if imu_cls is None:
@@ -177,20 +201,52 @@ def build_imu_msg(sample: ImuSampleData, *, frame_id: str, stamp_ns: int,
     msg = imu_cls()
     msg.header.frame_id = frame_id.strip()
     msg.header.stamp = time_cls(sec=sec, nanosec=nanosec)
-    # Raw 6-axis IMU has no orientation estimate.
-    msg.orientation.x = 0.0
-    msg.orientation.y = 0.0
-    msg.orientation.z = 0.0
-    msg.orientation.w = 1.0
-    orientation_cov = [0.0] * 9
-    orientation_cov[0] = -1.0
+    if orientation is None:
+        # Raw 6-axis IMU has no orientation estimate.
+        ori = (0.0, 0.0, 0.0, 1.0)
+        orientation_cov = [0.0] * 9
+        orientation_cov[0] = -1.0
+    else:
+        if orientation_covariance is None:
+            raise ValueError("发布估计姿态时必须提供 orientation_covariance")
+        try:
+            ori_raw = tuple(float(v) for v in orientation)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("orientation 必须是 4 个有限数值") from exc
+        if len(ori_raw) != 4 or not all(math.isfinite(v) for v in ori_raw):
+            raise ValueError("orientation 必须是 4 个有限数值")
+        norm = math.sqrt(sum(v * v for v in ori_raw))
+        if norm < 1e-9:
+            raise ValueError("orientation 不能是零模长四元数")
+        ori = tuple(v / norm for v in ori_raw)
+        try:
+            cov_raw = tuple(float(v) for v in orientation_covariance)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("orientation_covariance 必须是 9 个有限数值") from exc
+        if len(cov_raw) != 9 or not all(math.isfinite(v) for v in cov_raw):
+            raise ValueError("orientation_covariance 必须是 9 个有限数值")
+        orientation_cov = list(cov_raw)
+    msg.orientation.x = ori[0]
+    msg.orientation.y = ori[1]
+    msg.orientation.z = ori[2]
+    msg.orientation.w = ori[3]
     msg.orientation_covariance = orientation_cov
     msg.linear_acceleration.x = float(sample.accel[0])
     msg.linear_acceleration.y = float(sample.accel[1])
     msg.linear_acceleration.z = float(sample.accel[2])
-    msg.angular_velocity.x = float(sample.gyro[0])
-    msg.angular_velocity.y = float(sample.gyro[1])
-    msg.angular_velocity.z = float(sample.gyro[2])
+    if angular_velocity is None:
+        gyro = sample.gyro
+    else:
+        try:
+            gyro_raw = tuple(float(v) for v in angular_velocity)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("angular_velocity 必须是 3 个有限数值") from exc
+        if len(gyro_raw) != 3 or not all(math.isfinite(v) for v in gyro_raw):
+            raise ValueError("angular_velocity 必须是 3 个有限数值")
+        gyro = gyro_raw
+    msg.angular_velocity.x = float(gyro[0])
+    msg.angular_velocity.y = float(gyro[1])
+    msg.angular_velocity.z = float(gyro[2])
     msg.linear_acceleration_covariance = covariance_from_std(accel_std)
     msg.angular_velocity_covariance = covariance_from_std(gyro_std)
     return msg
@@ -212,6 +268,16 @@ def parse_args(argv: Optional[list[str]] = None) -> argparse.Namespace:
                     help="seconds between stats logs; 0 disables periodic logs")
     ap.add_argument("--duration-s", type=float, default=DEFAULT_DURATION_S,
                     help="stop after N seconds; 0 = run until SIGINT/SIGTERM")
+    ap.add_argument("--estimate-orientation", action="store_true", default=False,
+                    help="publish AttitudeEstimator orientation + covariance; raw accel/gyro stay raw")
+    ap.add_argument("--remove-gyro-bias", action="store_true", default=False,
+                    help="subtract estimated gyro bias from published angular_velocity (enables estimator)")
+    ap.add_argument("--calibrate-bias-s", type=float, default=DEFAULT_CALIBRATE_BIAS_S,
+                    help="startup static gyro bias calibration window in seconds; 0 disables")
+    ap.add_argument("--attitude-gain", type=float, default=DEFAULT_ATTITUDE_GAIN,
+                    help="accelerometer gravity correction gain for AttitudeEstimator (>=0)")
+    ap.add_argument("--bias-tau-s", type=float, default=DEFAULT_BIAS_TAU_S,
+                    help="runtime gyro bias adaptation time constant in seconds; 0 disables")
     return ap.parse_args(argv)
 
 
@@ -228,6 +294,19 @@ def validate_args(args: argparse.Namespace) -> None:
     _require_number(args.duration_s, "--duration-s", non_negative=True)
     if args.stamp_source not in ("receive", "pi"):
         raise ValueError("--stamp-source 必须是 receive 或 pi")
+    _require_number(getattr(args, "calibrate_bias_s", DEFAULT_CALIBRATE_BIAS_S),
+                    "--calibrate-bias-s", non_negative=True)
+    _require_number(getattr(args, "attitude_gain", DEFAULT_ATTITUDE_GAIN),
+                    "--attitude-gain", non_negative=True)
+    _require_number(getattr(args, "bias_tau_s", DEFAULT_BIAS_TAU_S),
+                    "--bias-tau-s", non_negative=True)
+    estimate_orientation = bool(getattr(args, "estimate_orientation", False))
+    remove_gyro_bias = bool(getattr(args, "remove_gyro_bias", False))
+    calibrate_bias_s = getattr(args, "calibrate_bias_s", DEFAULT_CALIBRATE_BIAS_S)
+    if calibrate_bias_s > 0 and not (estimate_orientation or remove_gyro_bias):
+        raise ValueError(
+            "--calibrate-bias-s 需要同时启用 --estimate-orientation 或 --remove-gyro-bias"
+        )
 
 
 def _load_ros() -> SimpleNamespace:
@@ -243,7 +322,7 @@ def _load_ros() -> SimpleNamespace:
 
 
 def _stats_snapshot(stats: dict[str, Any]) -> dict[str, Any]:
-    return {
+    snap = {
         "received": stats["received"],
         "published": stats["published"],
         "invalid": stats["invalid"],
@@ -253,6 +332,14 @@ def _stats_snapshot(stats: dict[str, Any]) -> dict[str, Any]:
         "pub_hz": round(stats["pub_hz"], 3),
         "elapsed_s": round(stats["elapsed_s"], 3),
     }
+    bias = stats.get("gyro_bias")
+    if bias is not None:
+        # Only present when attitude estimation is enabled, so the default
+        # stats/final JSON stays identical to the original fields.
+        snap["estimating"] = bool(stats.get("estimating", False))
+        snap["calibrating"] = bool(stats.get("calibrating", False))
+        snap["gyro_bias"] = [round(float(v), 6) for v in bias]
+    return snap
 
 
 def run(args: argparse.Namespace, *, ros: Any = None,
@@ -268,6 +355,22 @@ def run(args: argparse.Namespace, *, ros: Any = None,
             ros = _load_ros()
         except ImportError as exc:
             print(f"[imu_node] 需要 ROS 2/rclpy: {exc}", file=sys.stderr)
+            return 2
+    estimator = None
+    estimate_orientation = bool(getattr(args, "estimate_orientation", False))
+    remove_gyro_bias = bool(getattr(args, "remove_gyro_bias", False))
+    if estimate_orientation or remove_gyro_bias:
+        try:
+            from pc.imu.attitude import AttitudeEstimator
+            estimator = AttitudeEstimator(
+                gain=getattr(args, "attitude_gain", DEFAULT_ATTITUDE_GAIN),
+                calibrate_s=getattr(args, "calibrate_bias_s", DEFAULT_CALIBRATE_BIAS_S),
+                bias_tau_s=getattr(args, "bias_tau_s", DEFAULT_BIAS_TAU_S),
+                accel_std=getattr(args, "accel_std", DEFAULT_ACCEL_STD),
+                gyro_std=getattr(args, "gyro_std", DEFAULT_GYRO_STD),
+            )
+        except (ImportError, ValueError) as exc:
+            print(f"[imu_node] 无法启用姿态估计: {exc}", file=sys.stderr)
             return 2
     rclpy = ros.rclpy
     stop = stop_event if stop_event is not None else threading.Event()
@@ -294,6 +397,12 @@ def run(args: argparse.Namespace, *, ros: Any = None,
         "first_seq": None, "last_seq": None,
         "rx_hz": 0.0, "pub_hz": 0.0, "elapsed_s": 0.0,
     }
+    if estimator is not None:
+        stats["gyro_bias"] = [0.0, 0.0, 0.0]
+        stats["estimating"] = True
+        stats["calibrating"] = estimator.calibrating
+    prev_sample_t_ns: Optional[int] = None
+    prev_stamp_ns: Optional[int] = None
     started = time.monotonic()
     next_stats = (started + args.stats_every) if args.stats_every > 0 else 0.0
     rclpy_initialized = False
@@ -312,9 +421,20 @@ def run(args: argparse.Namespace, *, ros: Any = None,
         sock.setsockopt(zmq.RCVTIMEO, 100)
         sock.setsockopt(zmq.SUBSCRIBE, b"")
         sock.connect(args.endpoint)
+        attitude_info = ""
+        if estimator is not None:
+            modes = []
+            if estimate_orientation:
+                modes.append("orientation")
+            if remove_gyro_bias:
+                modes.append("remove-gyro-bias")
+            attitude_info = (
+                f" attitude={'+'.join(modes)} gain={estimator.gain:g}"
+                f" calibrate_s={estimator.calibrate_s:g} bias_tau_s={estimator.bias_tau_s:g}"
+            )
         print(
             f"[imu_node] endpoint={args.endpoint} topic={args.topic} "
-            f"frame_id={args.frame_id} stamp={args.stamp_source}",
+            f"frame_id={args.frame_id} stamp={args.stamp_source}{attitude_info}",
             file=sys.stderr, flush=True,
         )
         while not stop.is_set():
@@ -343,6 +463,27 @@ def run(args: argparse.Namespace, *, ros: Any = None,
                             stats["first_seq"] = sample.seq
                         stats["last_seq"] = sample.seq
                         stamp_ns = stamp_ns_for(sample, args.stamp_source, now_ns)
+                        orientation = None
+                        orientation_covariance = None
+                        angular_velocity = None
+                        if estimator is not None:
+                            dt_s = 0.0
+                            if prev_sample_t_ns is not None:
+                                delta_ns = sample.t_ns - prev_sample_t_ns
+                                if delta_ns > 0:
+                                    dt_s = delta_ns * 1e-9
+                                elif prev_stamp_ns is not None and stamp_ns > prev_stamp_ns:
+                                    dt_s = (stamp_ns - prev_stamp_ns) * 1e-9
+                            prev_sample_t_ns = sample.t_ns
+                            prev_stamp_ns = stamp_ns
+                            estimate = estimator.update(sample.accel, sample.gyro, dt_s)
+                            stats["gyro_bias"] = list(estimate.gyro_bias)
+                            stats["calibrating"] = estimate.calibrating
+                            if estimate_orientation:
+                                orientation = estimate.quaternion
+                                orientation_covariance = estimator.orientation_covariance()
+                            if remove_gyro_bias:
+                                angular_velocity = estimate.angular_velocity
                         msg = build_imu_msg(
                             sample,
                             frame_id=args.frame_id,
@@ -351,6 +492,9 @@ def run(args: argparse.Namespace, *, ros: Any = None,
                             gyro_std=args.gyro_std,
                             imu_cls=ros.Imu,
                             time_cls=ros.Time,
+                            orientation=orientation,
+                            orientation_covariance=orientation_covariance,
+                            angular_velocity=angular_velocity,
                         )
                         publisher.publish(msg)
                         stats["published"] += 1

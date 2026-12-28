@@ -112,3 +112,29 @@ python -m tools.transport_budget --width 640 --height 480 --fps 30
 ```
 
 640 JPEG q90 约 24–49 KB/帧，30 fps 约 23–24 Mbps，15 fps 约 11.7 Mbps；1640 JPEG 42–50 Mbps，1640 raw BGR 约 1.45 Gbps，超过千兆网可用带宽。raw 只用于离线 A/B。
+
+## 语义 SLAM 离线评估
+
+`tools.eval_semantic_slam` 用纯 Python/numpy 评估 `pc/semantic` 的 2D EKF-SLAM，不依赖 ROS 或录制数据。
+
+```bash
+python -m tools.eval_semantic_slam --steps 500 --seed 0 --json
+python -m tools.eval_semantic_slam --mode replay \
+  --replay-objects ../runs/skew_motion_20261213/n20/objects.jsonl
+```
+
+- `--mode synthetic`（默认）：按 `velocity_profile` 生成 20 Hz 轨迹、静态路标、动态行人、带比例误差的 odom（2%/3%）和 200 Hz IMU（偏置+噪声）；分别输出 raw odom、SLAM(仅 odom)、SLAM+IMU 的 ATE/heading/路标 RMSE/动态计数/`observe` 耗时。seed 0、500 步结果：raw odom ATE 0.285 m → SLAM 0.111 m / SLAM+IMU 0.123 m，heading 2.54° → 1.31°/1.35°，匹配 GT 8/8、动态仅 person。
+- `--mode replay`：逐行读真实 `objects.jsonl`（如 `pc.receive.live` 录制），合成带漂移的 odom 与静止路标基准；无 GT，只检查路标/动态/耗时与确定性。静止场景录制（如 `perf-color-rXNP4Zea/live150`、`v4-fox-ZopTdZoV/field02/mac/live`）实测 `observe` p50 约 0.18–0.23 ms、路标 1–4 个；`skew_motion_20261213/n20`（含明显运动/抖动）p50 约 0.9 ms、动态标记较多，不能把动态计数当真实行人检测率。
+- 关键参数：`--steps`、`--seed`、`--imu-bias-z`、`--odom-yaw-scale`、`--odom-dist-scale`、`--no-dynamic`、`--out`、`--json`。
+
+数据是合成/半合成，不能代替真实底盘定位验收；测试见 `tests/test_eval_semantic_slam.py`，记录格式见 `docs/ROS2.md` 的 `/stereo/objects` 与“语义 SLAM”一节。
+
+## IMU 姿态自检
+
+`tools.imu_attitude_check` 用合成 200 Hz 静止/小机动数据验证 `pc.imu.attitude.AttitudeEstimator`（Mahony 互补滤波、启动零偏校准、轴映射与协方差）：
+
+```bash
+python -m tools.imu_attitude_check
+```
+
+默认 15 s 场景下：无偏置 RMS(roll,pitch,yaw) 约 (4.5e-4, 2.4e-4, 1.0e-3) rad；加常值偏置并 0.5 s 静止校准后约 (4.9e-4, 2.5e-4, 8.6e-4) rad，bias_est≈(0.030,-0.020,0.040) rad/s；不校准直接积分 yaw 误差可达 0.33 rad；单次 `update` 约 60–125 µs（随负载）。无磁力计，yaw 是相对启动的航向；真实 IMU/振动/外参未验证。测试见 `tests/test_imu_attitude.py`，ROS 节点用法见 `docs/ROS2.md` 的 IMU 节。

@@ -98,6 +98,8 @@ while true; do
   printf '  5) 查看运行状态 / 地址\n'
   printf '  6) 查看日志（最近 15 行）\n'
   printf '  7) 显示配置说明\n'
+  printf '  8) 启动全部服务 + 语义 SLAM（含 IMU 输入）\n'
+  printf '  9) 启动全部服务 + 语义 SLAM（仅 odom，无需 IMU）\n'
   printf '  q) 退出菜单（后台进程保持运行）\n\n'
   printf '请选择: '
   read -r choice || exit 0
@@ -129,18 +131,27 @@ while true; do
       ;;
     7)
       printf '\n脚本: %s/tools/{start,stop}_nav2_demo.sh\n' "$ROOT"
-      printf '可覆盖环境变量: PI_ENDPOINT PREVIEW_PORT VIEWER_PORT CONFIG CALIB ROS_SETUP NICE_LEVEL\n'
+      printf '可覆盖环境变量: PI_ENDPOINT IMU_ENDPOINT PREVIEW_PORT VIEWER_PORT CONFIG CALIB ROS_SETUP NICE_LEVEL\n'
+      printf '可选语义/IMU: WITH_SEMANTIC=1 WITH_IMU=1 SEMANTIC_MAP_TO_ODOM=1（默认全关）\n'
       printf '默认 ROS_SETUP: %s\n' "${ROS_SETUP:-$HOME/micromamba/envs/ros/setup.bash}"
       printf '默认 CONFIG: %s\n' "${CONFIG:-configs/pc640_live.yaml}"
       printf '默认 CALIB: %s\n' "${CALIB:-data/calib/stereo_calib_640.npz}"
       printf 'Pi 端服务需先用 Edge 仓库的 scripts/start_service.sh 启动。\n'
       pause
       ;;
+    8)
+      if WITH_SEMANTIC=1 WITH_IMU=1 bash "$ROOT/tools/start_nav2_demo.sh"; then printf '\n已启动（语义 SLAM + IMU）。\n'; else printf '\n启动失败，请查看日志。\n'; fi
+      pause
+      ;;
+    9)
+      if WITH_SEMANTIC=1 WITH_IMU=0 bash "$ROOT/tools/start_nav2_demo.sh"; then printf '\n已启动（语义 SLAM 仅 odom）。\n'; else printf '\n启动失败，请查看日志。\n'; fi
+      pause
+      ;;
     q|Q)
       exit 0
       ;;
-    *)
-      printf '无效选择，请输入 1-7 或 q。\n'
+     *)
+      printf '无效选择，请输入 1-9 或 q。\n'
       pause
       ;;
   esac

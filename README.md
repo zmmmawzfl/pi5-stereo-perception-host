@@ -88,6 +88,9 @@ Mac 仓库运行：
 
 停止：`./tools/stop_nav2_demo.sh`（或 `make nav2-stop`）。可用环境变量覆盖
 `PI_ENDPOINT`、`PREVIEW_PORT`、`VIEWER_PORT`、`CONFIG`、`CALIB`、`ROS_SETUP`。
+可选语义/IMU（默认全关，不改变原演示）：`WITH_SEMANTIC=1` 额外启动语义 SLAM 节点；
+`WITH_IMU=1` 额外启动 `imu_node`（需 Pi 端 `pi.tools.imu_stream`）；`SEMANTIC_MAP_TO_ODOM=1`
+让语义节点发布 `map->odom` 并自动关掉 bench 的静态 `map->odom`。详见 [ROS 2 与 Foxglove](docs/ROS2.md)。
 8080 预览默认显示左图、深度和 3D 点云三格；不需要点云面板时可给
 `pointcloud_node` 加 `--no-preview-cloud`。
 
@@ -108,7 +111,7 @@ Mac 仓库运行：
 - `overlay_*.png` / `source_*.png`：可视化；
 - `cloud_*.ply`：按 `pointcloud` 配置降采样的彩色点云。
 
-ROS 2 节点发布 `/stereo/points`、`/stereo/depth`、`/stereo/left/image_rect`、`/stereo/left/camera_info`、`/stereo/objects`，开启运动检测时还有 `/stereo/motion_mask`。IMU 链路由 `pc.ros2.imu_node` 发布 `/imu/data`（200 Hz，原始六轴，见 [ROS 2 与 Foxglove](docs/ROS2.md) 的“IMU 数据链路”）。字段契约见 [接口与数据契约](docs/interfaces.md)。
+ROS 2 节点发布 `/stereo/points`、`/stereo/depth`、`/stereo/left/image_rect`、`/stereo/left/camera_info`、`/stereo/objects`，开启运动检测时还有 `/stereo/motion_mask`。IMU 链路由 `pc.ros2.imu_node` 发布 `/imu/data`（200 Hz，默认原始六轴；可选 Mahony 姿态/零偏估计，见 [ROS 2 与 Foxglove](docs/ROS2.md) 的“IMU 数据链路”）。可选语义 SLAM 节点订阅 `/stereo/objects` + `/odom` + `/imu/data`，发布 `/semantic/landmarks`、`/semantic/grid`、`/semantic/state`（默认不启动）；离线评估见 `tools/eval_semantic_slam.py`。字段契约见 [接口与数据契约](docs/interfaces.md)。
 
 ## 目录
 
@@ -127,11 +130,11 @@ docs/         设计、安装、标定、实时档、ROS 2、运行手册
 - [安装与运行](docs/SETUP.md)：Linux / macOS / 实时流 / 常见错误。
 - [标定](docs/calibration_capture.md)：采集、体检、标定、640 缩放、验收。
 - [动态实时档](docs/live_tuning.md)：并行、预览、时域滤波、点云线程。
-- [ROS 2 与 Foxglove](docs/ROS2.md)：发布、bridge、只读中继、Nav2 边界。
+- [ROS 2 与 Foxglove](docs/ROS2.md)：发布、bridge、只读中继、Nav2 边界、IMU 姿态/零偏与可选语义 SLAM。
 - [接口与数据契约](docs/interfaces.md)：坐标、消息、JSON、PLY。
 - [运行手册](docs/runbook.md)：最短链路、排障、测量命令。
 - [工具说明](docs/TOOLS.md)：ROR/SOR、运动速度、离线 skew。
-- [延迟优化归档](docs/latency_optimization.md)：2026-12-18 三轮优化 + 2026-12-25 点云体素/覆盖率/相机去重复拷贝/subpixel mapx/LR 一致性的改前/改后数据、逐位验证、被否决方案与测试记录。
+- [延迟优化归档](docs/latency_optimization.md)：2026-12-18 三轮优化 + 2026-12-25 点云体素/覆盖率/相机去重复拷贝/subpixel mapx/LR 一致性 + 2026-12-28 第四轮 subpixel/temporal 零拷贝的改前/改后数据、逐位验证、被否决方案与测试记录。
 
 ## 已知限制
 
@@ -141,7 +144,7 @@ docs/         设计、安装、标定、实时档、ROS 2、运行手册
 - Nav2 bench 闭环和 `/stereo/obstacle_points` 进局部代价地图已用假底盘验证（2026-12-17，见 `docs/ROS2.md`）；RTAB-Map 仍是配置片段。
   相机安装外参默认零、未实测；TF 已区分机体系 `camera_left` 和光学系 `camera_left_optical`。真实底盘、AMCL/VIO 仍未验收。
 - 30 fps 依赖多路并行，3 路时单帧 p50 约 61 ms；关掉检测缓存会回到约 79 ms。
-- IMU（ICM-45686）已能经 Pi→Host 发布 `/imu/data`，Pi 端默认开启 100 Hz 片内 UI LPF（Edge `1dea7a8`，静态噪声约降 38–57%）；但 `imu_link` 安装外参/TF 尚未标定，也还没接 `robot_localization`/Nav2；真实相机 30 fps 与 IMU 同时带载、LPF 动态响应、装车振动尚未测（2026-12-25 相机 FPC 已恢复、真实相机 smoke 通过）。
+- IMU（ICM-45686）已能经 Pi→Host 发布 `/imu/data`，Pi 端默认开启 100 Hz 片内 UI LPF（Edge `1dea7a8`，静态噪声约降 38–57%）；Host 新增可选 Mahony 姿态/零偏估计（默认关，`--estimate-orientation`/`--remove-gyro-bias`/`--calibrate-bias-s`）和可选 2D 语义 EKF-SLAM 节点（用原始 gyro 偏航增量 + 里程计 + 目标观测，默认不启动）。仍无磁力计、`imu_link`/相机安装外参未标定、未接 `robot_localization`/VIO/Nav2 定位；真实相机 30 fps 与 IMU/语义节点并发、语义 SLAM 真实 bench、装车振动尚未测（合成/回放评估见 `tools/eval_semantic_slam.py`）。
 
 ## 相关仓库
 

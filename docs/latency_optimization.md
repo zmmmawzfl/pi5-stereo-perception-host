@@ -277,7 +277,7 @@ SGBM 仍是单项最大（约 55–58%）；第二轮 3.29 ms 的下降主要来
 
 ### 2026-12-28 证据项验证
 
-- Host 全量：**997 passed, 1 skipped, 1302 subtests passed**（90.58 s，Pi；含新增 `tests/test_zmq_drain.py` 10 项）；Edge 全量：pytest **909 passed / 814 subtests**（12.36 s）、`unittest discover` **538 tests OK**（10.10 s）；`check_docs` 默认 **396 refs / 0**（Pi 工作区）。
+- Host 全量：**997 passed, 1 skipped, 1302 subtests passed**（90.58 s，Pi；含新增 `tests/test_zmq_drain.py` 10 项）；Edge 全量：pytest **909 passed / 814 subtests**（12.36 s）、`unittest discover` **538 tests OK**（10.10 s）；`check_docs` 默认 **394 refs / 0**（Pi 工作区）。
 - 行为等价：drain 只影响接收端选帧（配对/丢帧计数与 summary 字段有变化），不改 pipeline 数值；SyncMode 只改相机帧同步方式，30 s/90 s 实测均 0 掉帧、30.0 fps，`skew` 更小；`pc640_live.yaml` 默认点云、检测、SGBM 输出未改。Mac 全量与跨机 A/B 待上线补跑。
 
 ## 8. 风险与后续

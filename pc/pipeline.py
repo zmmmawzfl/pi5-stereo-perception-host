@@ -239,7 +239,15 @@ class StereoPipeline:
 
         if self.cfg.sgbm.subpixel and np.any(fused.valid):
             t = time.perf_counter()
-            sub = refine_disparity_subpixel(gray_l, gray_r, fused.disp, fused.valid)
+            # learned=None 时 fuse 保证 fused.disp 在无效处恒为 0（where/zeros
+            # + copyto），可让 subpixel 跳过重复的整幅 np.where 拷贝。
+            sub = refine_disparity_subpixel(
+                gray_l,
+                gray_r,
+                fused.disp,
+                fused.valid,
+                invalid_is_zero=self.learned is None,
+            )
             # refine 已把无效像素置 0，无需再走一遍全图 where。
             fused.disp = sub
             timings["subpixel"] = (time.perf_counter() - t) * 1000.0

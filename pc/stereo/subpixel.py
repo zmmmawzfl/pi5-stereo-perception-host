@@ -118,8 +118,16 @@ def refine_disparity_subpixel(
     valid: np.ndarray,
     window: int = 5,
     max_offset: float = 0.5,
+    *,
+    invalid_is_zero: bool = False,
 ) -> np.ndarray:
-    """对 valid 像素做 ±1 px 代价抛物线拟合，返回细化后的 float32 视差。"""
+    """对 valid 像素做 ±1 px 代价抛物线拟合，返回细化后的 float32 视差。
+
+    invalid_is_zero=True 是调用方给出的前置条件：disp 在 valid 为 False 处必须
+    全为 0（例如 fuse 在 learned=None 时的不变量）。此时跳过 np.where(valid, disp,
+    0) 的整幅拷贝，直接只读复用 disp；输出与默认路径逐位相同。默认 False 保持
+    原有行为（无效处非零会被清零）。
+    """
     if left_gray.ndim == 3:
         left_gray = cv2.cvtColor(left_gray, cv2.COLOR_BGR2GRAY)
     if right_gray.ndim == 3:
@@ -149,11 +157,13 @@ def refine_disparity_subpixel(
     all_valid = bool(valid_out.all())
     if (
         disp.dtype == np.float32
-        and all_valid
         and valid.shape == disp.shape
         and valid.shape == out_shape
+        and (all_valid or invalid_is_zero)
     ):
-        # valid 全真时 np.where 只是拷贝；d 后续不会被写入，可直接复用输入视图。
+        # valid 全真或调用方保证无效处已为 0 时，np.where 只是拷贝/恒等；
+        # d 后续只读（fast 路径用 np.add(..., out=offset) 写到新数组，其余分支
+        # 结尾按 valid_out 重新屏蔽），可直接复用输入视图。
         d = disp
     else:
         d = np.where(valid, disp, 0.0).astype(np.float32, copy=False)

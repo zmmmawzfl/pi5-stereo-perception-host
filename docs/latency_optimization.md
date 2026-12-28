@@ -1,4 +1,4 @@
-# 延迟优化与实时预览性能报告（2026-12-19，2026-12-25 增补 §3.6–§3.7）
+# 延迟优化与实时预览性能报告（2026-12-19，2026-12-25 增补 §3.6–§3.7，2026-12-28 增补 §3.8）
 
 本文件归档 2026-12-13 至 2026-12-19 的默认链路延迟优化、正确性审计修复、预览线程优化、噪声影响与性能验证。约束始终是：不换 IMX219、不为了精度自动降 30 fps、保持默认 3 路 pipeline、5 mm 点云、检测/深度/点云输出语义不变；不提交 runs/data/models。
 
@@ -10,6 +10,7 @@
   - 2026-12-18 第一轮 `d187208`（2 线程）：p50 32.591 / p95 40.154 ms，30.12 FPS；基线 `5fee957` t8 为 44.057 / 49.056 ms、22.61 FPS。
   - 2026-12-18 第二轮 `f97f5f8` vs `d187208` 同机交替 3 轮：p50 **31.084 → 27.791 ms（-10.6%）**，p95 **32.865 → 29.283 ms（-10.9%）**，mean 31.016 → 27.848 ms，回放 **32.24 → 35.91 FPS（+11.4%）**，30/30 帧 `check.frames` 完全一致。
   - 2026-12-19 审计修复后当前代码（同样 30 对、2 线程、Mac 当时仍有后台负载）：p50 **32.018 ms**，p95 **35.069 ms**，31.09 FPS；阶段 p50：rectify 0.52、sgbm 18.68、fuse 1.68、subpixel 3.36、temporal 1.76、detect 0.92、aggregate 4.25、depth 0.33。绝对毫秒受 Mac 后台负载影响，比较用同机 A/B。
+  - 2026-12-28 第四轮（§3.8，subpixel 零拷贝 + temporal 省拷贝）：Pi 2 线程交替 A/B p50 **116.12→115.31 ms**（truth_075）/ **113.83→112.82 ms**（wall_174），30/30 逐帧等价；Mac 离线未复测，待上线补同命令 A/B。新增的 IMU 姿态估计与语义 SLAM 都是可选独立进程，默认不启动、不改默认管线。
 - **点云/ROS 发布路径**：
   - `cloud_from_result`（5 mm/stride1）Mac **52.20 → 19.21 ms**（15/15 输出哈希相同；后续在 Mac 当前负载下实测约 28–30 ms）；
   - `exclude_points_in_boxes` **5.85 → 2.45 ms**（逐字节相同）；
@@ -119,6 +120,15 @@ cd ../raspberry-pi
 - **性能**（Pi，2 线程，`process_time` 交替，DSH 负载，3 帧中位数）：subpixel `refine` **33.267→32.069 ms（-1.198 ms，-3.6%）**；`lr_consistent` **6.610→5.999 ms（-0.611 ms，-9.3%）**；`fuse` **7.761→6.592 ms（-1.170 ms，-15.1%）**。子代理在另一负载下测得 subpixel -1.055 ms（5.6%）、lr -0.332 ms（5.5%）、fuse -0.450 ms（6.5%）；方向一致，绝对收益随负载变化。
 - **整轮全量验证（`4c78851`）**：Host Pi pytest **830 passed, 1 skipped, 1193 subtests passed**（84.60s；`runs/opt_20261225/host_pipeline_lead/full_host_tests_after_subpixel.log`）；Edge `5fe69ed` pytest **879 passed, 808 subtests**、unittest **508 tests OK**。
 - **风险/被否决**：TLS scratch 每线程最多 4 个 shape（约 14.8 MB；常规 1 个 shape 约 3.7 MB），有界；router 无符号夹取依赖当前 `_lr_fast` 只用下标 gather 且最终被 `evaluated` 掩掉，若未来提前暴露 `d_r/v_r` 需重审；`w==0` 已回退 `clip`。subpixel 预分配 remap 输出/`dst` 复用、`logical_not+copyto` 清零、`np.any(..., where=~valid)`、router `np.take`/int32 索引 gather 均实测更慢或不稳定，已否决。
+
+### 3.8 2026-12-28 第四轮：subpixel 无效值零拷贝与 temporal 省重复拷贝（opt4）
+
+- **`pc/stereo/subpixel.py`**：`refine_disparity_subpixel` 新增 keyword-only `invalid_is_zero=False`；调用方保证 `disp` 在 `valid=False` 处已为 0 时跳过 `np.where(valid, disp, 0)` 的整幅 float32 分配/拷贝，直接只读复用输入视图；默认 `False` 行为与原路径逐位一致。
+- **`pc/pipeline.py`**：`learned is None` 时传 `invalid_is_zero=True`（`fuse` 在 learned=None 的两条路径均保证无效处 disp=0）；learned 非空时保持默认路径。
+- **`pc/temporal/filter.py`**：`cur_disp = np.where(cur_valid, disp, 0.0).astype(np.float32, copy=False)`，省掉一次整幅 float32 重复拷贝；返回数组仍不与输入/历史共享内存（`_prev_valid.copy()` 保留，现有测试明确断言隔离）。
+- **逐位等价**：`truth_075` 30 帧 + `weak_wall/wall_174` 30 帧 `--reference` 全部 **30/30 逐帧等价**；新增 `tests/test_opt4_subpixel_invalid_zero.py`（7 项，含 frozen 参考与边界 fuzz）和 `tests/test_opt4_temporal_copy.py`（3 项）；聚焦回归 109 passed/243 subtests，lead 复跑 71 passed/140 subtests。
+- **Pi A/B**（load≈1.5–2.0 干净窗口，30 帧，2 线程，base=`9fc24ac` 副本，base/new/new/base 交替）：`truth_075` process p50 **116.12→115.31 ms（-0.81 ms）**、mean 117.82→116.54 ms；`weak_wall/wall_174` p50 **113.83→112.82 ms（-1.01 ms）**、mean 119.16→113.25 ms。分阶段中位：truth subpixel 16.42→15.98（-0.44 ms）、temporal 5.66→5.29（-0.36 ms）；weak subpixel 16.50→15.68（-0.82 ms）、temporal 5.26→4.94（-0.32 ms）。SGBM 自身 ±0.5 ms 波动；同进程交替 microbench subpixel -0.42 ms、temporal 8 帧序列 45.39→41.20 ms（约 -0.34 ms/帧）。Mac 实测待上线后补（代码路径与平台无关，预期同量级）。
+- **本轮回退/否决**：`voxel_downsample` combo 排序（单次 int64 排序拼原下标）虽逐位等价，但整函数同进程交替 A/B 反而更慢（0.005: 23.64→24.16 ms；0.03: 20.93→23.03 ms），已回退 `pc/depth/pointcloud.py`；RANSAC 分块并行、subpixel cv2 公式替换、voxel lean 取数、点+色 struct/列/融合 gather、colored_pointcloud 变体、temporal 去 `_prev_copy`、live `left_mean` 均否决（证据见提交说明/opt4 报告）。SGBM 右目无无效后处理可省（raw_r 后处理仅约 0.68 ms，SGBM 本身占 65–75%）。
 
 ## 4. 延迟分项与性能瓶颈
 

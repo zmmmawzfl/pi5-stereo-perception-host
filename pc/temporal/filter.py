@@ -135,7 +135,9 @@ class TemporalDisparityFilter:
         np.isfinite(disp, out=mask_b)
         np.logical_and(valid, mask_a, out=cur_valid)
         np.logical_and(cur_valid, mask_b, out=cur_valid)
-        cur_disp = np.where(cur_valid, disp, 0.0).astype(np.float32)
+        # np.where 必然返回新数组（float32 输入时结果已是 float32），copy=False
+        # 省掉一次整幅重复拷贝；输出语义/别名关系不变（不会与 disp 共享内存）。
+        cur_disp = np.where(cur_valid, disp, 0.0).astype(np.float32, copy=False)
         self._frames += 1
         warm = self._frames >= self.warmup_frames
 

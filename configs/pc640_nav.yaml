@@ -1,0 +1,47 @@
+# 导航/ROS 点云档（可选）：给 Nav2 / 纯避障用，预览点云比 pc640_live 稍稀但快很多。
+# 2026-12-28 Pi 弱纹理墙回放实测 cloud_from_result：
+#   0.005/stride1/6m ≈ 44.8 ms、180.6k 点；0.03/stride2/6m ≈ 9.2 ms、13.7k 点；
+#   0.03/stride2/4m ≈ 9.2 ms、13.7k 点（墙在 1.73m 内，4m 外裁掉的主要是背景）。
+# 用法：
+#   python -m pc.ros2.pointcloud_node --config configs/pc640_nav.yaml ...
+# 仍需要 5 mm 稠密预览/重建时继续用默认 configs/pc640_live.yaml。
+camera:
+  width: 640
+  height: 480
+  fps: 30
+
+# 与采集端 30 fps 同步窗口一致；Host 侧用于离线同步仿真。
+sync:
+  kp: 0.05
+  min_frame_us: 31667
+  max_frame_us: 34667
+
+calib:
+  calib_path: data/calib/stereo_calib_640.npz
+
+sgbm:
+  min_depth_m: 0.5
+  texture_threshold: 4.0
+  fuse_texture_gate: false
+  postprocess: none
+
+temporal:
+  enabled: true
+  alpha: 0.35
+  warmup_frames: 3
+  max_gap: 3
+  jump_reset_px: 1.5
+  hold_frames: 1
+
+detect:
+  backend: color
+  every: 2
+
+pointcloud:
+  # 导航用：5 cm 栅格/体素尺度的起点；点云点数降一个数量级，建图/打包/发布更快。
+  voxel_size_m: 0.03
+  stride: 2
+  max_depth_m: 4.0
+  publish_obstacle_cloud: true
+  obstacle_cloud_topic: /stereo/obstacle_points
+  publish_rate_hz: 30.0

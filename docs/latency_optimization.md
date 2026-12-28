@@ -1,4 +1,4 @@
-# 延迟优化与实时预览性能报告（2026-12-19，2026-12-25 增补 §3.6–§3.7，2026-12-28 增补 §3.8）
+# 延迟优化与实时预览性能报告（2026-12-19，2026-12-25 增补 §3.6–§3.7，2026-12-28 增补 §3.8–§3.9）
 
 本文件归档 2026-12-13 至 2026-12-19 的默认链路延迟优化、正确性审计修复、预览线程优化、噪声影响与性能验证。约束始终是：不换 IMX219、不为了精度自动降 30 fps、保持默认 3 路 pipeline、5 mm 点云、检测/深度/点云输出语义不变；不提交 runs/data/models。
 
@@ -11,6 +11,12 @@
   - 2026-12-18 第二轮 `f97f5f8` vs `d187208` 同机交替 3 轮：p50 **31.084 → 27.791 ms（-10.6%）**，p95 **32.865 → 29.283 ms（-10.9%）**，mean 31.016 → 27.848 ms，回放 **32.24 → 35.91 FPS（+11.4%）**，30/30 帧 `check.frames` 完全一致。
   - 2026-12-19 审计修复后当前代码（同样 30 对、2 线程、Mac 当时仍有后台负载）：p50 **32.018 ms**，p95 **35.069 ms**，31.09 FPS；阶段 p50：rectify 0.52、sgbm 18.68、fuse 1.68、subpixel 3.36、temporal 1.76、detect 0.92、aggregate 4.25、depth 0.33。绝对毫秒受 Mac 后台负载影响，比较用同机 A/B。
   - 2026-12-28 第四轮（§3.8，subpixel 零拷贝 + temporal 省拷贝）：Pi 2 线程交替 A/B p50 **116.12→115.31 ms**（truth_075）/ **113.83→112.82 ms**（wall_174），30/30 逐帧等价；Mac 离线未复测，待上线补同命令 A/B。新增的 IMU 姿态估计与语义 SLAM 都是可选独立进程，默认不启动、不改默认管线。
+- **2026-12-28 证据项优化（§3.9）**：
+  - ZMQ 接收端默认 `drain_latest`（清空已到达积压、只配对最新完整帧，旧帧计入 `PairingStats.discarded`；`--no-drain-latest` 可关）。Pi 环回、30 fps 推流 + 模拟 ~20 fps 慢消费（每对 45 ms）8 s：收包时刻相对采集的年龄 p50 **1238→22 ms**、p95 **2010→36 ms**，处理完后 p50 **1284→67 ms**、p95 **2055→81 ms**；推流/配对不丢整对。
+  - Pi libcamera `SyncMode`（左目 Server=1/右目 Client=2，`SyncFrames=100`）作为可选同步模式并写入 `configs/pi_stream640_live.yaml`：30 s 同机 A/B（各 900 对、0 掉帧、30.0 fps）skew 中位 **-0.098→-0.017 ms**、p90 **-0.091→0.019 ms**、p95 **-0.090→0.020 ms**；90 s 默认 live 配置生产服务（同时推流）2700 对 0 掉帧、30.0 fps，skew 中位 -0.017 ms、p95 0.028 ms。
+  - SGBM ROI 实测（Pi，同机 14 帧）：裁掉上下 12% 的区域（`0.0,0.12,1.0,0.76`）总耗时约 -12~-17%，目标区深度中位/MAD 不变，但全帧点云与部分可靠目标减少（墙 180.6k→132.7k 点、3→2 可靠；2 m 棋盘 4→2 可靠），**不默认开启**。
+  - 点云体素/裁剪实测（Pi，wall_174）：`0.005/stride1/6m` 44.8 ms、180.6k 点；`0.03/stride2/6m` **9.2 ms、13.7k 点（约 4.9×）**；新增可选 `configs/pc640_nav.yaml`（默认 `pc640_live.yaml` 5 mm 不变）。
+  - Pi 安装 chrony（默认 `pool` + `rtcsync` + `makestep 1 3`，卸载 systemd-timesyncd）：NTP 偏移从 +48 ms/jitter 48 ms 降到 RMS offset 约 1–3 ms；Mac 离线，跨机对齐待上线后验。
 - **点云/ROS 发布路径**：
   - `cloud_from_result`（5 mm/stride1）Mac **52.20 → 19.21 ms**（15/15 输出哈希相同；后续在 Mac 当前负载下实测约 28–30 ms）；
   - `exclude_points_in_boxes` **5.85 → 2.45 ms**（逐字节相同）；
@@ -130,6 +136,79 @@ cd ../raspberry-pi
 - **Pi A/B**（load≈1.5–2.0 干净窗口，30 帧，2 线程，base=`9fc24ac` 副本，base/new/new/base 交替）：`truth_075` process p50 **116.12→115.31 ms（-0.81 ms）**、mean 117.82→116.54 ms；`weak_wall/wall_174` p50 **113.83→112.82 ms（-1.01 ms）**、mean 119.16→113.25 ms。分阶段中位：truth subpixel 16.42→15.98（-0.44 ms）、temporal 5.66→5.29（-0.36 ms）；weak subpixel 16.50→15.68（-0.82 ms）、temporal 5.26→4.94（-0.32 ms）。SGBM 自身 ±0.5 ms 波动；同进程交替 microbench subpixel -0.42 ms、temporal 8 帧序列 45.39→41.20 ms（约 -0.34 ms/帧）。Mac 实测待上线后补（代码路径与平台无关，预期同量级）。
 - **本轮回退/否决**：`voxel_downsample` combo 排序（单次 int64 排序拼原下标）虽逐位等价，但整函数同进程交替 A/B 反而更慢（0.005: 23.64→24.16 ms；0.03: 20.93→23.03 ms），已回退 `pc/depth/pointcloud.py`；RANSAC 分块并行、subpixel cv2 公式替换、voxel lean 取数、点+色 struct/列/融合 gather、colored_pointcloud 变体、temporal 去 `_prev_copy`、live `left_mean` 均否决（证据见提交说明/opt4 报告）。SGBM 右目无无效后处理可省（raw_r 后处理仅约 0.68 ms，SGBM 本身占 65–75%）。
 
+### 3.9 2026-12-28 证据项：ZMQ 接收清积压、libcamera SyncMode、ROI/点云与 chrony
+
+约束不变：不换 IMX219/不降 30 fps/不改变默认 5 mm 点云与默认管线输出；Mac 当时离线，以下均在 Pi 5 实测，Mac 上线后补跨机 A/B。
+
+#### （1）ZMQ 接收端清积压 `drain_latest`（Host）
+
+- **诊断**：`ZmqPairSource` 每次只 `recv_multipart()` 一条消息；当 Host 消费慢于 Pi 30 fps 时（例如每对 45 ms ≈ 20 fps），ZMQ 内部队列之外的 TCP 内核缓冲会积累~1.3 s 的旧帧。`RCVHWM=8` 不能阻止内核缓冲积压；实测 `CONFLATE` 会把 multipart 包截成单段（只剩 header 或 payload）、`SNDHWM=1` 会半对丢左右帧，均不可用于当前 `[header_json, payload]` 协议。
+- **实现**：`ZmqPairSource` 新增 `drain_latest`（`PairFeed` 默认 `True`；`record_pairs`/直接构造仍默认 `False` 无损）与 `max_drain=4096`；每次唤醒后用 `NOBLOCK` 清空已到达消息，若批内存在完整帧对则只把最新完整对交给 `PairAssembler`（无完整对时保留全部，等待另一侧到达）；丢弃的帧计入 `PairingStats.discarded`（同时计入 `received`）。`live`/`pointcloud_node` 默认开启，可 `--no-drain-latest` 关闭；`live` summary 的 `prefetch` 增加 `drain_latest`，`pairing` 增加 `discarded`。
+- **Pi 环回 A/B**（`pi.service` 30 fps 推流；消费脚本每对 sleep 45 ms，8 s；base/drain 各两轮）：
+
+| 指标 | base（无 drain） | drain_latest |
+|---|---:|---:|
+| 收包相对采集年龄 p50 | 1238 / 1221 ms | **22.2 / 21.4 ms** |
+| 收包相对采集年龄 p95 | 2010 / 2005 ms | **36.3 / 36.1 ms** |
+| 处理完（+45 ms）年龄 p50 | 1284 / 1266 ms | **67.3 / 66.4 ms** |
+| 处理完年龄 p95 | 2055 / 2050 ms | **81.4 / 81.2 ms** |
+| emitted / discarded | 163–164 / 0 | 162–165 / 148–152 |
+
+- **在线 live 环回**（Pi 上同机 `pc.receive.live`，`--max-pairs 8 --prefetch 2`）：配对 `received=20, emitted=8, discarded=4, duplicates=orphans=0`，`ts_diff_ms` 中位 0.018 ms（同时验证 SyncMode）；`drain_latest=true` 生效。
+
+#### （2）libcamera SyncMode 同步（Edge）
+
+- **可用性**：rpicam-apps v1.15.0 / libcamera v0.8.0+rpt20261104；两台 IMX219 均暴露 `SyncMode (0, 2, 0)` 与 `SyncFrames (100, 100000, 1000)`。
+- **实现**：`SyncConfig` 增加 `mode: p_controller|libcamera`（默认 `p_controller` 兼容）与 `sync_frames: int=100`（100..100000）；`Picamera2Backend` 在 `libcamera` 模式下对左目写 `SyncMode=1`、右目写 `SyncMode=2` 与 `SyncFrames`，`pi.service` 跳过逐对 P 环（`ctl=None`）但保留坏对收敛预算；`pi.service --sync-mode/--sync-frames` 可覆盖。`configs/pi_stream640_live.yaml` 已启用 `mode: libcamera`、`sync_frames: 100`；回退改 `mode: p_controller` 或加 CLI 参数即可。
+- **30 s 同机 A/B**（`--no-stream --duration 30`，各 900 对、0 dropped、30.0 fps）：
+
+| 指标 | P 控制器 | libcamera SyncMode |
+|---|---:|---:|
+| skew 中位 | -0.098 ms | **-0.017 ms** |
+| skew p90 | -0.091 ms | **0.019 ms** |
+| skew p95 | -0.090 ms | **0.020 ms** |
+| skew min / max | -2.282 / -0.079 ms | -3.193 / 0.056 ms |
+| 逐对控制调用 p50 | 0.031 ms | 无（0 次） |
+
+- **90 s 生产配置带载实测**（`pi.service` 默认 live 配置，30 fps 推流 + SyncMode）：2700 对、0 dropped、30.0 fps；skew 中位 -0.017 ms、p95 0.028 ms、min -0.093 ms、max 1.339 ms；publisher 0 dropped，encode p50 2.84 ms、send p50 0.128 ms、queue_age p50 0.045 ms、平均 25.3 KB/帧；`control.call_ms` n=0。
+- **限制**：SyncMode 依赖当前 libcamera 支持；启动最初若干帧可能出现 ~1–3 ms 瞬态（本机 max_skew_ms=10 内、不丢帧）；若旧驱动报不支持需回退 `p_controller`。
+
+#### （3）SGBM ROI 与点云体素/裁剪评估（未改默认输出）
+
+- **SGBM ROI**（已有 `sgbm.roi_xywh`，Pi 每数据集 14 帧，DSH 负载下绝对毫秒偏大、看相对值）：
+
+| 数据集 | 配置 | total p50 | SGBM p50 | 目标覆盖 | 目标 z 中位 | 点云点数 | 可靠目标中位 |
+|---|---|---:|---:|---:|---:|---:|---:|
+| truth_075 | base | 259.6 ms | 205.1 | 1.000 | 0.7505 | 107085 | 1.0 |
+| truth_075 | 0,0.12,1,0.76 | 207.2 (-20%) | 159.4 | 1.000 | 0.7505 | 70702 | 1.0 |
+| truth_200 | base | 250.9 ms | 199.2 | 1.000 | 1.9793 | 179775 | 4.0 |
+| truth_200 | 0,0.12,1,0.76 | 217.9 (-13%) | 157.3 | 1.000 | 1.9793 | 136377 | 2.0 |
+| wall_174 | base | 252.4 ms | 199.1 | 0.802 | 1.7296 | 180555 | 3.0 |
+| wall_174 | 0,0.12,1,0.76 | 209.2 (-17%) | 150.4 | 0.799 | 1.7291 | 132705 | 2.0 |
+| wall_174 | 0,0.2,1,0.6 | 184.7 (-27%) | 136.2 | 0.686 | 1.7303 | 104294 | 1.0 |
+| sheet_0725 | base | 250.2 ms | 201.9 | 0.9999 | 0.7280 | 120326 | 1.0 |
+| sheet_0725 | 0,0.12,1,0.76 | 220.5 (-12%) | 171.3 | 0.9998 | 0.7277 | 82263 | 0.0 |
+
+  ROI 会裁掉画面上下/两侧；目标区中心精度基本不变，但全景点云和靠近 ROI 边缘的检测框会减少/变成不可靠，无法满足“保持全场景输出”，因此**不作为默认**，仅保留配置项给固定 ROI 场景。
+- **点云体素/裁剪**（Pi，wall_174，5 帧×2 轮，`cloud_from_result`；当前默认 `0.005/stride1/max_depth6.0`）：
+
+| 配置 | p50 | 点数中位 |
+|---|---:|---:|
+| 0.005 / s1 / 6 m（默认） | 44.8 ms | 180606 |
+| 0.005 / s1 / 4 m | 33.0 ms | 180599 |
+| 0.005 / s1 / 2 m | 26.9 ms | 141265 |
+| 0.03 / s1 / 6 m | 37.8 ms | 17599 |
+| 0.03 / s2 / 6 m | **9.2 ms** | 13703 |
+| 0.05 / s2 / 6 m | 7.6 ms | 5048 |
+| 0.03 / s3 / 6 m | 4.1 ms | 10420 |
+
+  按“voxel≈最小特征尺寸”的移动导航规则，5 cm 栅格用 0.03/stride2 已足够且点云打包/发布更轻；为不改变默认 5 mm 演示云，新增可选 `configs/pc640_nav.yaml`（0.03/s2/4 m），默认 `pc640_live.yaml` 不变。
+
+#### （4）Pi chrony + rtcsync
+
+- 安装前：systemd-timesyncd，NTP 偏移 **+48.04 ms**、jitter 47.6 ms、root distance 296 µs；RTC 与系统基本同步。
+- 安装 chrony（Debian 13 `4.6.1`，默认 `pool 2.debian.pool.ntp.org iburst`、`rtcsync`、`makestep 1 3`，自动卸载 systemd-timesyncd）后：4 个 NTP 源在线，`chronyc tracking` 显示 system time 快约 0.3–2.5 ms、RMS offset 约 **1.17 ms**（运行约 2 min 后），RTC 与系统一致；`timedatectl` 显示 NTP active。Mac 离线，Pi↔Mac 跨机对齐与 chrony 对 Mac 的效果待上线后测；回退可 `sudo apt-get install systemd-timesyncd`。
+
 ## 4. 延迟分项与性能瓶颈
 
 ### 4.1 离线阶段 p50（Mac，30 对，2 线程）
@@ -167,6 +246,9 @@ SGBM 仍是单项最大（约 55–58%）；第二轮 3.29 ms 的下降主要来
 - 去掉右目 SGBM / `no_lr` / `border_only` / `lv_only`：接受大量真不一致点；`border_only` 接受 3.5–8.4% 真不一致点。
 - photometric/梯度/NCC/局部平滑替代 LR：dmis 召回仅 7–34%，误拒棋盘好点。
 - `roi_m` 裁剪：全景点云 -54~-71%、物体数归零，仅适合固定 ROI。
+- `roi_xywh` 小裁剪（2026-12-28 补测）：`0,0.12,1,0.76` 省 12–20% 总耗时但可靠目标/点云减少，仅保留给固定 ROI 场景，不默认。
+- 点云默认改 0.03/stride2：cloud 快约 4.9×，但默认 5 mm 稠密预览/重建语义会变，默认不改；仅在可选 `configs/pc640_nav.yaml` 提供。
+- ZMQ `CONFLATE`/`SNDHWM=1`：`CONFLATE` 破坏 multipart 包，`SNDHWM=1` 会半对丢左右帧，均已实验否决；只保留接收端 `drain_latest`。
 - 右目视差时间复用（N=2）：省约 23% SGBM，但静态 mask 闪烁/运动时新增点不可信。
 - SGBM 左右目并发线程：输出一致但更慢（seq 19.24 ms vs parallel 33.56 ms）。
 - 多管线 worker 并行：未默认启用（会增加 CPU 占用；当前用户要求不增加现有性能占用）。
@@ -193,6 +275,11 @@ SGBM 仍是单项最大（约 55–58%）；第二轮 3.29 ms 的下降主要来
 - `read_ply` 只接受项目严格格式；`points_in_bbox` ROI 与整云数值一致（≤1–2 ulp）；`is_dense` 按实际有限性。
 - 详情见 Host `docs/ROS2.md`、`docs/interfaces.md`、`docs/TOOLS.md` 与测试文件。
 
+### 2026-12-28 证据项验证
+
+- Host 全量：**997 passed, 1 skipped, 1302 subtests passed**（90.58 s，Pi；含新增 `tests/test_zmq_drain.py` 10 项）；Edge 全量：pytest **909 passed / 814 subtests**（12.36 s）、`unittest discover` **538 tests OK**（10.10 s）；`check_docs` 默认 **396 refs / 0**（Pi 工作区）。
+- 行为等价：drain 只影响接收端选帧（配对/丢帧计数与 summary 字段有变化），不改 pipeline 数值；SyncMode 只改相机帧同步方式，30 s/90 s 实测均 0 掉帧、30.0 fps，`skew` 更小；`pc640_live.yaml` 默认点云、检测、SGBM 输出未改。Mac 全量与跨机 A/B 待上线补跑。
+
 ## 8. 风险与后续
 
 - 离线绝对毫秒受 Mac 后台负载影响；在线预览 A/B 也受 Safari/WebKit/WindowServer 等系统进程波动影响，报告中的中位数来自交替 4 次采样。
@@ -200,3 +287,4 @@ SGBM 仍是单项最大（约 55–58%）；第二轮 3.29 ms 的下降主要来
 - ROS 点云发布在 Pi 上默认约 41–45 ms/次，仍高于 33 ms 周期；若强制 30 Hz 发布需要优化发布线程/降低频率或分辨率（配置决策）。
 - 异步预览会丢旧帧以保持最新（队列 1），不补播；预览线程错误仍会使节点退出并打印 stderr。
 - 输出逐字节一致性测试基于现有真实数据与边界 fuzz；NumPy 未来若改变分位数/稳定排序内部实现，需要重跑本归档列出的测试。
+- 2026-12-28 证据项测试均在 Pi 上完成；Mac 离线期间新增的 IMU/语义 SLAM、SyncMode 真机、drain_latest、chrony 跨机与第四轮 Mac A/B 需在上线后补跑/复测。

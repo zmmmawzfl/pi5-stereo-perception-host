@@ -237,6 +237,7 @@ class PairingStats:
     duplicates: int = 0
     orphans: int = 0
     out_of_order: int = 0
+    discarded: int = 0
     ts_diff_ms: List[float] = field(default_factory=list)
 
     def as_dict(self) -> Dict[str, Any]:
@@ -248,6 +249,7 @@ class PairingStats:
             "duplicates": self.duplicates,
             "orphans": self.orphans,
             "out_of_order": self.out_of_order,
+            "discarded": self.discarded,
             "ts_diff_ms": summarize(self.ts_diff_ms),
         }
 

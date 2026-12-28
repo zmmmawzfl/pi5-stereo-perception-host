@@ -469,6 +469,7 @@ def run(args: argparse.Namespace) -> int:
         replay_root=args.replay_root,
         max_pairs=args.max_pairs,
         idle_timeout_s=args.idle_timeout,
+        drain_latest=not bool(getattr(args, "no_drain_latest", False)),
     )
 
     # PairFeed 可能仍在等网络帧。只在 ROS 发布段持锁，销毁节点无需等到网络超时。
@@ -708,6 +709,8 @@ def main(argv: Optional[list[str]] = None) -> int:
     ap.add_argument("--replay-root", default=None)
     ap.add_argument("--max-pairs", type=int, default=None)
     ap.add_argument("--idle-timeout", type=float, default=15.0)
+    ap.add_argument("--no-drain-latest", action="store_true",
+                    help="关闭 ZMQ 接收端清空积压并只取最新完整对（默认开启）")
     ap.add_argument("--frame-id", default=None)
     ap.add_argument("--cloud-colors", choices=("separate", "packed-rgb"), default="separate",
                     help="默认使用独立 r/g/b 字段；packed-rgb 为 Foxglove 提供小端 uint32 rgb 字段")

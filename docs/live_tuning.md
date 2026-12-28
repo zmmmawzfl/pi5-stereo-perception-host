@@ -207,6 +207,13 @@ ssh -N -L 127.0.0.1:8080:127.0.0.1:8080 <USER>@<HOST_IP>
 - 本轮仍保持 30 fps、默认 3 路、5 mm 点云、输出语义与精度；在线 Pi 推流尚未用最终代码复测。
 - 完整改前/改后数据、被否决方案和测试记录见 [延迟优化结果归档](latency_optimization.md)。
 
+## 2026-12-28 证据项（ZMQ 清积压、SyncMode、chrony、ROI/点云）
+
+- **接收端默认 `drain_latest`**：`pc.receive.live` 与 `pc.ros2.pointcloud_node` 会清空 ZMQ 已到达积压，只配最新完整帧对；`--no-drain-latest` 关闭，`record_pairs` 默认保持无损。Pi 环回、30 fps 推流 + 模拟 ~20 fps 慢消费（每对 45 ms）8 s：收包年龄 p50 1238→22 ms、p95 2010→36 ms；处理完 p50 1284→67 ms、p95 2055→81 ms。`PairingStats` 新增 `discarded`，live summary `prefetch` 新增 `drain_latest`。
+- **libcamera SyncMode**：Pi 生产配置已改用 `sync.mode: libcamera`、`sync_frames: 100`（左 Server/右 Client），30 s A/B 各 900 对 0 掉帧、30.0 fps：skew 中位 -0.098→-0.017 ms、p95 -0.090→0.020 ms；90 s 带载 2700 对中位 -0.017 ms、p95 0.028 ms。回退：YAML 改 `mode: p_controller` 或 `--sync-mode p_controller`；旧驱动不支持 SyncMode 时也会走回退值。
+- **Pi 时间同步**：已安装 chrony（默认 pool + `rtcsync` + `makestep 1 3`），NTP 偏移从 +48 ms 降到 RMS offset ~1 ms；Mac 上线后再测跨机对齐。
+- **未改默认**：SGBM ROI 小裁剪省 12–20% 但减少全景点云/边缘可靠目标；点云 0.03/stride2 快约 4.9×，放在可选 `configs/pc640_nav.yaml`，默认仍 `pc640_live.yaml` 的 5 mm。完整表格与限制见 [延迟优化报告 §3.9](latency_optimization.md)。
+
 ## 还没解决
 
 - 30 fps 已在有线、3 路、七格异步预览下验收；Host 解码后→结果 p95 age 103 ms，低于 4 帧预算 133 ms。

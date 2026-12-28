@@ -10,6 +10,10 @@
   而是通过 done 标志让消费者排空队列后自然结束；
 - 消费方提前退出或调用 ``close()`` 时，通过停止事件让 ZMQ poll 分片尽快返回，
   并在 join 后保留源侧 ``stats``。
+
+ZMQ 接收默认开启 ``drain_latest``：一次唤醒先清空已到达的全部消息，只保留
+最新完整帧对，较老的积压帧计入 ``PairingStats.discarded``。慢消费（例如 Mac
+同时跑 Nav2/预览）时避免延迟随积压线性增长；离线无损录制可显式关闭。
 """
 from __future__ import annotations
 
@@ -55,6 +59,7 @@ class PairFeed:
         idle_timeout_s: float = 15.0,
         stale_s: float = 1.0,
         prefetch: int = 0,
+        drain_latest: bool = True,
     ) -> None:
         self.endpoint = endpoint
         self.replay_root = replay_root
@@ -74,6 +79,9 @@ class PairFeed:
             raise ValueError("stale_s 必须为非负数")
         self.stale_s = stale
         self.prefetch = max(0, int(prefetch))
+        if not isinstance(drain_latest, bool):
+            raise ValueError("drain_latest 必须是 bool")
+        self.drain_latest = drain_latest
         self._stats: Optional[PairingStats] = None
         self._prefetch_dropped = 0
         self._prefetch_error: Optional[BaseException] = None
@@ -168,7 +176,9 @@ class PairFeed:
                 break
 
     def _iter_zmq(self) -> Iterator[PairFrame]:
-        src = ZmqPairSource(self.endpoint, stale_s=self.stale_s)
+        src = ZmqPairSource(
+            self.endpoint, stale_s=self.stale_s, drain_latest=self.drain_latest
+        )
         try:
             for rp in src.pairs(max_pairs=self.max_pairs, idle_timeout_s=self.idle_timeout_s,
                                 stop_event=self._close_event):

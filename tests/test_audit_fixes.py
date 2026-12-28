@@ -603,7 +603,7 @@ class LiveFixesTest(unittest.TestCase):
                 self.assertEqual(cols.shape, (len(pts), 3))
             summary = json.loads((out / "summary.json").read_text(encoding="utf-8"))
             self.assertEqual(summary["pairs"], 4)
-            self.assertEqual(summary["prefetch"], {"queue": 0, "dropped": 0})
+            self.assertEqual(summary["prefetch"], {"queue": 0, "dropped": 0, "drain_latest": True})
             self.assertEqual(summary["cloud"]["save_failed"], 0)
             self.assertIsNone(summary["cloud"]["error"])
             self.assertEqual(summary["overlay"], {"workers": 0})

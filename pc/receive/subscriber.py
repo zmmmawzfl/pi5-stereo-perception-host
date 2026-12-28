@@ -8,7 +8,7 @@ from __future__ import annotations
 import math
 import threading
 from dataclasses import dataclass
-from typing import Iterator, Optional, Tuple
+from typing import Dict, Iterator, List, Optional, Set, Tuple
 
 import cv2
 import numpy as np
@@ -47,12 +47,48 @@ class ReceivedPair:
         return self.pair.ts_diff_ns
 
 
+def select_latest_complete_packets(
+    packets: List[FramePacket],
+) -> Tuple[List[FramePacket], List[FramePacket]]:
+    """从一批已到达的帧包中选出最新完整帧对，返回 (keep, dropped)。
+
+    接收端一次唤醒可能读到多帧积压（左右帧是两条独立 multipart 消息）。
+    只要这批里出现完整帧对，较老的帧对和更晚但还不完整的零散边都直接丢弃，
+    只把最新完整帧对交给 PairAssembler；这样慢消费时不会在 ZMQ/TCP 队列里
+    越积越旧。若这批里没有任何完整帧对（例如正常 30 fps 下只先到左帧），
+    原样全部保留，交给 PairAssembler 等另一侧到达。
+    """
+    if not packets:
+        return [], []
+    sides: Dict[int, Set[str]] = {}
+    for packet in packets:
+        sides.setdefault(packet.pair_id, set()).add(packet.side)
+    complete = [pid for pid, seen in sides.items() if "left" in seen and "right" in seen]
+    if not complete:
+        return list(packets), []
+    latest = max(complete)
+    keep = [p for p in packets if p.pair_id == latest]
+    dropped = [p for p in packets if p.pair_id != latest]
+    return keep, dropped
+
+
 class ZmqPairSource:
-    def __init__(self, endpoint: str, stale_s: float = 1.0, poll_ms: int = 100) -> None:
+    def __init__(
+        self,
+        endpoint: str,
+        stale_s: float = 1.0,
+        poll_ms: int = 100,
+        drain_latest: bool = False,
+        max_drain: int = 4096,
+    ) -> None:
         try:
             import zmq
         except ImportError as exc:
             raise RuntimeError("缺少 pyzmq：pip install pyzmq（或 python3-zmq）") from exc
+        if not isinstance(drain_latest, bool):
+            raise ValueError("drain_latest 必须是 bool")
+        if isinstance(max_drain, bool) or not isinstance(max_drain, int) or max_drain < 1:
+            raise ValueError("max_drain 必须是 >=1 的整数")
         self.zmq = zmq
         self.ctx = zmq.Context.instance()
         self.sock = self.ctx.socket(zmq.SUB)
@@ -64,10 +100,26 @@ class ZmqPairSource:
         self.assembler = PairAssembler(stale_s=stale_s)
         self.poll_ms = max(1, int(poll_ms))
         self.endpoint = endpoint
+        self.drain_latest = drain_latest
+        self.max_drain = max_drain
 
     @property
     def stats(self) -> PairingStats:
         return self.assembler.stats
+
+    def _recv_batch(self) -> List[FramePacket]:
+        """非阻塞读完当前已经到达的所有消息，最多 max_drain 条。"""
+        packets: List[FramePacket] = []
+        while len(packets) < self.max_drain:
+            sock = self.sock
+            if sock is None:
+                break
+            try:
+                parts = sock.recv_multipart(flags=self.zmq.NOBLOCK)
+            except self.zmq.Again:
+                break
+            packets.append(FramePacket.from_parts(parts))
+        return packets
 
     def pairs(
         self,
@@ -98,9 +150,20 @@ class ZmqPairSource:
                 if stop_event is not None and stop_event.is_set():
                     break
                 if self.sock in events:
-                    parts = self.sock.recv_multipart()
-                    packet = FramePacket.from_parts(parts)
-                    for pair in self.assembler.add(packet):
+                    if self.drain_latest:
+                        packets = self._recv_batch()
+                        keep, dropped = select_latest_complete_packets(packets)
+                        if dropped:
+                            stats = self.assembler.stats
+                            stats.received += len(dropped)
+                            stats.discarded += len(dropped)
+                    else:
+                        parts = self.sock.recv_multipart()
+                        keep = [FramePacket.from_parts(parts)]
+                    pairs = []
+                    for packet in keep:
+                        pairs.extend(self.assembler.add(packet))
+                    for pair in pairs:
                         if stop_event is not None and stop_event.is_set():
                             break
                         yield ReceivedPair(pair, decode_packet(pair.left), decode_packet(pair.right))

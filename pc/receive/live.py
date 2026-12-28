@@ -292,6 +292,8 @@ def main(argv: Optional[list[str]] = None) -> int:
                     help="预览显示 raw 左/右、校正左/右、深度、掩膜和整幅点云；默认开")
     ap.add_argument("--prefetch", type=int, default=2,
                     help="接收/解码线程预取队列长度；默认 2")
+    ap.add_argument("--no-drain-latest", action="store_true",
+                    help="关闭 ZMQ 接收端清空积压并只取最新完整对（默认开启；录制无损时用）")
     ap.add_argument("--workers", type=int, default=0,
                     help="并行 pipeline 数；0=按帧率自动（30 fps 用 3 路）")
     ap.add_argument("--opencv-threads", type=int, default=0,
@@ -356,6 +358,7 @@ def main(argv: Optional[list[str]] = None) -> int:
         max_pairs=args.max_pairs,
         idle_timeout_s=args.idle_timeout,
         prefetch=args.prefetch,
+        drain_latest=not bool(getattr(args, "no_drain_latest", False)),
     )
     preview_worker = PreviewWorker(preview).start() if preview is not None else None
 
@@ -557,7 +560,8 @@ def main(argv: Optional[list[str]] = None) -> int:
             "stride": cfg.pointcloud.stride,
             "max_depth_m": cfg.pointcloud.max_depth_m,
         },
-        "prefetch": {"queue": feed.prefetch, "dropped": feed.prefetch_dropped},
+        "prefetch": {"queue": feed.prefetch, "dropped": feed.prefetch_dropped,
+                     "drain_latest": bool(getattr(feed, "drain_latest", False))},
         "cloud": {
             "workers": 1 if cloud_worker is not None else 0,
             "dropped": cloud_worker.dropped if cloud_worker is not None else 0,

@@ -211,6 +211,18 @@ python -m pc.ros2.pointcloud_node \
 30 Hz 是上限，不是保证值，实际会被点云打包和订阅端消费速度限制。预览性能与延迟报告见
 [`docs/latency_optimization.md`](latency_optimization.md)。
 
+接收端默认开启 `drain_latest`：每次唤醒清空 ZMQ 已到达积压，只把最新完整帧对交给配对
+（旧帧计入 `/stereo/objects` 同目录的 `pairing.discarded`；`--no-drain-latest` 可关闭，
+`record_pairs` 默认无损）。因此当节点/宿主机消费慢于 Pi 30 fps 时，显示的是接近当前时刻的帧，
+而不是几百毫秒到秒级的旧帧。若点云只用于导航、不需要 5 mm 稠密预览，可改用可选
+`configs/pc640_nav.yaml`（0.03 m 体素、stride 2、4 m 截断，其余与 `pc640_live.yaml` 相同）。
+
+Pi 侧相机同步默认用 libcamera `SyncMode`（见 Edge 仓库 `configs/pi_stream640_live.yaml`：
+左目 Server/右目 Client，`sync_frames: 100`），并已安装软件 `chrony`（`rtcsync`）；
+静态/动态时间戳都由 Pi 采集时刻发出。`imu_node` 的 `--stamp-source receive` 使用 Host 接收时刻，
+多机融合时保持 Pi/Mac 的 NTP 对齐（见 [`docs/live_tuning.md`](live_tuning.md) 与
+[`docs/latency_optimization.md`](latency_optimization.md) §3.9）。
+
 终端 B：bridge 只绑回环。
 
 ```bash

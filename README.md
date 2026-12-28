@@ -67,6 +67,12 @@ python -m pc.receive.live --endpoint tcp://<EDGE_IP>:5555
 
 浏览器打开 `http://<HOST_IP>:8080/`。默认 640×480、30 fps、3 路 pipeline、异步预览；输出目录、标定和端点都可以用参数覆盖。
 
+接收端默认 `drain_latest`：消费慢于 Pi 30 fps 时会清掉已到达的旧帧，只处理最新完整帧对
+（`--no-drain-latest` 可关，`PairingStats.discarded` 记录丢弃数）；导航/建图可改用可选
+`configs/pc640_nav.yaml`（0.03 m 体素、stride 2、4 m 截断），默认 `pc640_live.yaml` 的 5 mm 不变。
+Pi 侧默认用 libcamera `SyncMode` 同步两目并安装了 `chrony`（`rtcsync`）；细节与实测见
+[动态实时档](docs/live_tuning.md) 与 [延迟优化归档](docs/latency_optimization.md) §3.9。
+
 没有现成标定时，先跑 `make synth-calib` 验证链路，再按 [标定](docs/calibration_capture.md) 采集。
 
 ## 一键启动 Nav2 浏览器演示（Mac）
@@ -134,7 +140,7 @@ docs/         设计、安装、标定、实时档、ROS 2、运行手册
 - [接口与数据契约](docs/interfaces.md)：坐标、消息、JSON、PLY。
 - [运行手册](docs/runbook.md)：最短链路、排障、测量命令。
 - [工具说明](docs/TOOLS.md)：ROR/SOR、运动速度、离线 skew。
-- [延迟优化归档](docs/latency_optimization.md)：2026-12-18 三轮优化 + 2026-12-25 点云体素/覆盖率/相机去重复拷贝/subpixel mapx/LR 一致性 + 2026-12-28 第四轮 subpixel/temporal 零拷贝的改前/改后数据、逐位验证、被否决方案与测试记录。
+- [延迟优化归档](docs/latency_optimization.md)：2026-12-18 三轮优化 + 2026-12-25 点云体素/覆盖率/相机去重复拷贝/subpixel mapx/LR 一致性 + 2026-12-28 第四轮 subpixel/temporal 零拷贝与证据项（ZMQ `drain_latest`、libcamera SyncMode、ROI/点云体素、chrony）的改前/改后数据、逐位验证、被否决方案与测试记录。
 
 ## 已知限制
 

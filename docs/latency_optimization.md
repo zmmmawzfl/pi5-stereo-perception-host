@@ -286,7 +286,7 @@ SGBM 仍是单项最大（约 55–58%）；第二轮 3.29 ms 的下降主要来
 
 ### 2026-12-28 证据项验证
 
-- Host 全量：**998 passed, 1 skipped, 1302 subtests passed**（90.23 s，Pi；含 `tests/test_zmq_drain.py` 10 项与 `test_check_docs` 新增 make 目标并集测试）；Edge 全量：pytest **914 passed / 814 subtests**（26.51 s，并行跑测时；单独约 15 s）、`unittest discover` **543 tests OK**（10.65 s）；`check_docs` 默认 **412 refs / 0**（Pi 工作区，脚本合并 Host+Edge Makefile 目标并纳入 models/README；根文档本轮再整理后计数见根 README/RESULTS_ARCHIVE）。
+- Host 全量：**998 passed, 1 skipped, 1302 subtests passed**（90.23 s，Pi；含 `tests/test_zmq_drain.py` 10 项与 `test_check_docs` 新增 make 目标并集测试）；Edge 全量：pytest **914 passed / 814 subtests**（26.51 s 并行；单独约 15 s）、`unittest discover` **543 tests OK**（10.65 s）；`check_docs` 默认 **414 refs / 0**（Pi 工作区，含根 README/docs；脚本合并 Host+Edge Makefile 目标并纳入 models/README），显式 `--paths . ../raspberry-pi` **388 refs / 0**。
 - 行为等价：drain 只影响接收端选帧（配对/丢帧计数与 summary 字段有变化），不改 pipeline 数值；SyncMode 只改相机帧同步方式，30 s/90 s 实测均 0 掉帧、30.0 fps，`skew` 更小；`pc640_live.yaml` 默认点云、检测、SGBM 输出未改。Mac 全量与跨机 A/B 待上线补跑。
 
 ## 8. 风险与后续

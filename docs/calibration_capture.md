@@ -4,8 +4,8 @@
 
 ## 器材与姿态
 
-- 标定板：`artifacts/calibration/board_9x6_30mm_a3.pdf`，9×6 内角点、30 mm 方格、A3；板面必须平整，翘曲就重做。
-- 相机：fpc_down 支架，两目刚性固定，光心距约 80 mm；先确认没有松动。
+- 标定板：`artifacts/calibration/board_9x6_30mm_a3.pdf`（先运行 `make checker` 生成），9×6 内角点、30 mm 方格、A3；板面必须平整，翘曲就重做。
+- 相机：v6.3.3 支架（fpc_down 布局），两目刚性固定，光心距约 80 mm；先确认没有松动。
 - 距离：0.35–0.8 m，让棋盘占画面宽度 35%–68%。
 - 光照：两侧均匀侧光，别让灯直射板面；角点被高光吃掉是最常见的漏检。
 
@@ -33,7 +33,7 @@ cd pi5-stereo-perception-edge
     --out data/recordings/calib_board --resume
 ```
 
-fpc_down 支架的基线是横的，**不要加 `--rotate`**。只有旧 v4 竖基线录制才需要 `--rotate 90`。
+v6.3.3 支架（fpc_down 布局）的基线是横的，**不要加 `--rotate`**。只有旧 v4 竖基线录制才需要 `--rotate 90`。
 
 采之前建议先跑装配体检：
 
@@ -107,7 +107,7 @@ python3 -m pc.calib.cli calibrate \
 python3 -m pc.calib.cli inspect --calib data/calib/stereo_calib_640.npz
 ```
 
-除了 npz 里的 RMS，最好再用一对真实场景看校正后的极线残差：`pc.pipeline` 的 `epipolar_dy` 应接近 0；有纹理的场景有效覆盖应明显高于白墙。标定自报的 RMS 小，不等于深度一定准，最终还要看已知距离的误差。
+除了 npz 里的 RMS，最好再用一对真实场景看校正后的极线残差：`python -m pc.calib.cli inspect <npz>`（标定 meta）输出的 `epipolar_dy` 应接近 0；有纹理的场景有效覆盖应明显高于白墙。标定自报的 RMS 小，不等于深度一定准，最终还要看已知距离的误差。
 
 ## 常见失败
 

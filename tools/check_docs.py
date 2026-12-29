@@ -9,7 +9,7 @@
 - 路径在候选根（文档目录、所属仓库根、两个仓库根、工作区根）里都找不到，
   按 basename 在整棵树里也找不到，且它不是运行时产物；
 - `python -m X` 里的 X 在两个仓库里都没有对应 .py/包（stdlib 自动放过）；
-- `make X` 里的 X 不在 macos-pc/Makefile 的目标里。
+- `make X` 里的 X 不在 macos-pc 或 raspberry-pi 的 Makefile 目标里。
 
 运行时产物（录制、标定、报告、渲染输出）写在 RUNTIME_PATTERNS 里，不算错。
 """
@@ -183,15 +183,16 @@ def module_exists(mod):
 
 
 def make_targets():
-    mk = os.path.join(HOST_ROOT, "Makefile")
-    if not os.path.isfile(mk):
-        return set()
+    """Host/Edge 两个 Makefile 的目标并集（文档可能引用另一仓库的 make 目标）。"""
     out = set()
-    with open(mk, encoding="utf-8") as fh:
-        for line in fh:
-            m = re.match(r"^([A-Za-z0-9][\w.-]*):", line)
-            if m:
-                out.add(m.group(1))
+    for mk in (os.path.join(HOST_ROOT, "Makefile"), os.path.join(EDGE_ROOT, "Makefile")):
+        if not os.path.isfile(mk):
+            continue
+        with open(mk, encoding="utf-8") as fh:
+            for line in fh:
+                m = re.match(r"^([A-Za-z0-9][\w.-]*):", line)
+                if m:
+                    out.add(m.group(1))
     return out
 
 
@@ -257,6 +258,7 @@ def main(argv=None):
         paths = [
             os.path.join(HOST_ROOT, "README.md"),
             os.path.join(HOST_ROOT, "docs"),
+            os.path.join(HOST_ROOT, "models", "README.md"),
             os.path.join(WORKSPACE, "README.md"),
             os.path.join(WORKSPACE, "docs"),
             os.path.join(EDGE_ROOT, "README.md"),

@@ -24,12 +24,13 @@ make demo
 ## macOS
 
 ```bash
-python3 -m venv .venv-macos
-source .venv-macos/bin/activate
+python3 -m venv .venv
+source .venv/bin/activate
 pip install -r requirements-macos.txt
+# 跑全量 pytest 时：pip install -r requirements-dev.txt
 pip install --force-reinstall --no-deps opencv-contrib-python
 python -m pc.runtime
-python -m unittest discover -s tests -t .
+pytest -q  # 需先 pip install -r requirements-dev.txt
 python -m tools.run_demo --out runs/demo --frames 8 --compression
 ```
 
@@ -69,7 +70,7 @@ python -m pc.receive.live
 
 浏览器打开 `http://<HOST_IP>:8080/`。默认已经用 3 路 pipeline、异步点云和异步全画面预览；页面只显示处理结果和状态栏读数，结果图等比放大到窗口，不滚动。要改端点、标定或输出目录时再传 `--endpoint`、`--calib`、`--out`。
 
-1640 全分辨率用于精细测量，配置换 `configs/pc.yaml`、标定换 `data/calib/stereo_calib.npz`；端到端约 2.2 fps。
+1640 全分辨率用于精细测量，`configs/pc.yaml` 仍是 640×480；1640 需自建配置（`camera.width/height: 1640×1232`、`isp_output: false`、`calib_path: data/calib/stereo_calib.npz`，并按需调 `sgbm.max_disparities`）；端到端约 2.2 fps 是旧环境单管线参考。
 
 ## 标定文件放哪
 

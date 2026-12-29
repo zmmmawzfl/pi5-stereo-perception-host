@@ -2,13 +2,15 @@
 
 这些工具不接实时主线，用来做 A/B、参数扫描和边界测量。默认管线不会因为跑过它们而改变。
 
+> 数据前置：回放/证据数据在本地工作区顶层（如 `../runs/`、`../data/`，不入库）；本仓库只自带少量 `data/recordings/synth6`。下文相对路径以 `macos-pc` 仓库目录为 cwd。
+
 ## 固定回放基准
 
 `tools/benchmark_pipeline.py` 用固定录制目录逐帧回放，分别记录 `process` 墙钟和各阶段耗时，
 并输出非耗时字段的等价指纹；加 `--reference` 可检查两份报告的输出是否逐位一致。
 
 ```bash
-python -m tools.benchmark_pipeline --replay-root data/recordings/real_desk \
+python -m tools.benchmark_pipeline --replay-root data/recordings/synth6 \
   --config configs/pc640_live.yaml --calib data/calib/stereo_calib_640.npz \
   --max-pairs 30 --warmup 2 --repeats 3 --opencv-threads 2 --out runs/bench.json
 ```
@@ -22,7 +24,7 @@ python -m tools.benchmark_pipeline --replay-root data/recordings/real_desk \
 `tools.jpeg_quality_ab` 把同一批录制帧按 q90/q80/q75 重编码，再跑同一条 pipeline，报告覆盖率、深度中位、相邻帧抖动、编码耗时和每对大小。没有真实距离真值，只能看相对变化。
 
 ```bash
-python -m tools.jpeg_quality_ab --replay-root data/recordings/real_desk \
+python -m tools.jpeg_quality_ab --replay-root data/recordings/synth6 \
   --qualities 90 80 75 --max-pairs 30
 ```
 
@@ -55,7 +57,7 @@ python3 -m tools.pointcloud_filter_ab \
 
 ```bash
 python -m tools.tune_num_disparities \
-  --replay-root data/recordings/real_desk \
+  --replay-root data/recordings/synth6 \
   --calib data/calib/stereo_calib_640.npz \
   --config configs/pc640.yaml \
   --candidates 64,80,96,112,128 --max-pairs 30 --repeats 2 \
@@ -87,7 +89,7 @@ python -m tools.motion_speed --replay-root data/recordings/motion/slow \
 
 看 `fit_robust_slope`（正常接近 1.0，偏离 0.4 以上先查推板方向/跟踪）、`boundaries`（5%/10% 阈值对应的速度）和静止段 `depth_std_mm`。近静止数据会拒绝拟合，这是保护，不是失败。
 
-当前只有工具和合成自检，实机运动段还没录；换 fpc_down 新件后必须用新标定重录。
+当前只有工具和合成自检，实机运动段还没录；换相机支架（如 v6.3.3）后必须用新标定重录。
 
 ## 离线 skew 扫描
 
@@ -125,7 +127,7 @@ python -m tools.eval_semantic_slam --mode replay \
 
 - `--mode synthetic`（默认）：按 `velocity_profile` 生成 20 Hz 轨迹、静态路标、动态行人、带比例误差的 odom（2%/3%）和 200 Hz IMU（偏置+噪声）；分别输出 raw odom、SLAM(仅 odom)、SLAM+IMU 的 ATE/heading/路标 RMSE/动态计数/`observe` 耗时。seed 0、500 步结果：raw odom ATE 0.285 m → SLAM 0.111 m / SLAM+IMU 0.123 m，heading 2.54° → 1.31°/1.35°，匹配 GT 8/8、动态仅 person。
 - `--mode replay`：逐行读真实 `objects.jsonl`（如 `pc.receive.live` 录制），合成带漂移的 odom 与静止路标基准；无 GT，只检查路标/动态/耗时与确定性。静止场景录制（如 `perf-color-rXNP4Zea/live150`、`v4-fox-ZopTdZoV/field02/mac/live`）实测 `observe` p50 约 0.18–0.23 ms、路标 1–4 个；`skew_motion_20261213/n20`（含明显运动/抖动）p50 约 0.9 ms、动态标记较多，不能把动态计数当真实行人检测率。
-- 关键参数：`--steps`、`--seed`、`--imu-bias-z`、`--odom-yaw-scale`、`--odom-dist-scale`、`--no-dynamic`、`--out`、`--json`。
+- 关键参数：`--mode`、`--steps`、`--seed`、`--imu-bias-z`、`--odom-yaw-scale`、`--no-dynamic`、`--replay-objects`、`--max-lines`、`--out`、`--json`。
 
 数据是合成/半合成，不能代替真实底盘定位验收；测试见 `tests/test_eval_semantic_slam.py`，记录格式见 `docs/ROS2.md` 的 `/stereo/objects` 与“语义 SLAM”一节。
 

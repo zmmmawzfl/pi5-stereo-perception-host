@@ -22,10 +22,10 @@ python -m pc.receive.live
 
 旧实现里有两个问题叠在一起：
 
-1. `shared/config.py` 的 `sync.max_frame_us` **旧默认**是 40 ms，而旧默认 15 fps 的周期是 66.7 ms。P 环输出被夹到 40 ms，采集后端又按 0.8–1.2× 夹，左右周期不一致。现在默认是 120 ms。
+1. `shared/config.py` 的 `sync.max_frame_us` **旧默认**是 40 ms，而旧默认 15 fps 的周期是 66.7 ms。P 环输出被夹到 40 ms，采集后端又按 0.8–1.2× 夹，左右周期不一致。实时档 `configs/pc640_live.yaml` 是 31667–34667 µs（30 fps）；`shared/config.py` 的 120000 µs 只是旧 15 fps/离线默认。
 2. `picamera2_backend` 先左后右串行 `capture_array`，右目天然晚 20–50 ms。P 环只能改周期，不能改相位，30 ms 配对门限于是丢掉约一半的帧。
 
-修复分两部分：`max_frame_us` 放到 120 ms；每台相机一个采集线程，各自保留最近 4 帧，主线程按 `SensorTimestamp` 选最近的一对，超过 `max_skew_ms` 就丢更旧的一侧。P 环只负责周期，配对负责相位。
+修复分两部分：`max_frame_us` 收窄到 31667–34667 µs（30 fps）；每台相机一个采集线程，各自保留最近 4 帧，主线程按 `SensorTimestamp` 选最近的一对，超过 `max_skew_ms` 就丢更旧的一侧。P 环只负责周期，配对负责相位。
 
 修复后 15 fps 参考测试为 0 drop、skew 中位约 -0.02 ms；30 fps 参考测试为 0 drop、skew 中位小于 0.1 ms、周期约 33.3 ms。
 

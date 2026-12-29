@@ -167,6 +167,11 @@ FusedDisparity(disp, valid, source: uint8 HxW, stats: dict)
 | `/stereo/objects` | `std_msgs/String` | JSON：`pair_id/objects/coverage/timings_ms/skew_ms`；每个 object 带 `depth_mad_m/depth_iqr_m/reliable/reliability`；`motion.enabled=true` 时多一个 `motion` |
 | `/stereo/obstacle_points` | `sensor_msgs/msg/PointCloud2` | 可选；仅 `pointcloud.publish_obstacle_cloud=true` 时发布；从全景点云中剔除 `reliable=false` 的 2D 框内的点，给 Nav2 避障；`/stereo/points` 不变 |
 | `/stereo/object_clouds` | `sensor_msgs/msg/PointCloud2` | 可选；仅 `pointcloud.publish_object_clouds=true` 时发布；每个 `reliable=true` 框内局部点云拼接，`point_step=20`，额外字段 `object_id@16:UINT16`，颜色规则同 `/stereo/points` |
+| `/imu/data` | sensor_msgs/msg/Imu | 可选 IMU 节点（`pc.ros2.imu_node`）；默认原始六轴，可选姿态/零偏，见 [ROS 2 与 Foxglove](ROS2.md) |
+| `/semantic/landmarks` | std_msgs/msg/String (JSON) | 可选语义 SLAM 路标快照（位置/类别/状态/观测数） |
+| `/semantic/grid` | nav_msgs/msg/OccupancyGrid | 可选语义栅格（-1 未知/0 空闲/100 占据；类别见 landmarks） |
+| `/semantic/state` | std_msgs/msg/String (JSON) | 可选语义状态：pose、odom_pose、map_to_odom、路标计数、stats |
+| TF `map->odom` | tf2 | 语义节点可选发布（`--publish-map-to-odom`）；默认关闭 |
 
 点云与 PLY 均为左相机光学坐标（米；X 右、Y 下、Z 前），不发布 normals。两种 ROS 格式**在同一个话题上二选一**：小端（`is_bigendian=false`），`height=1`，`row_step=16 × width`；`x/y/z:FLOAT32` 位于偏移 0/4/8，所有字段 `count=1`。
 
@@ -192,13 +197,13 @@ FusedDisparity(disp, valid, source: uint8 HxW, stats: dict)
 
 算力相关的三项：
 
-- `sgbm.num_disparities`：dataclass 默认 96（必须是 16 的倍数）；`pc640*.yaml` 同时设了 `min_depth_m: 0.5`，实际自动取 N=80，自动值优先。
+- `sgbm.num_disparities`：dataclass 默认 96（必须是 16 的倍数）；`pc640_live.yaml`/`pc640.yaml` 设 `min_depth_m: 0.5` 时自动取 N=80；`pc640_near.yaml` 设 `min_depth_m: 0.35` 时自动取 N=112；自动值优先。
 - `sgbm.block_size` / `sgbm.p1` / `sgbm.p2`：`p1=0`/`p2=0` 时按 `8*bs²`/`32*bs²` 自动跟块大小；改 `block_size` 不需要再手改 200/800。
 - `sgbm.min_depth_m` / `sgbm.max_disparities`：>0 时按 `f*B/Z` 自动算视差范围（向上取 16 的倍数，
   上限 max_disparities，默认 256），解决"96 只够测到 ~1 m"的近距盲区；0 = 关闭自动。
 - `sgbm.postprocess`：`none | median | wls`，默认 none。median 用 3/5 中值去孤立尖刺并补 1 px 洞
   （`median_ksize`）；wls 是边缘感知滤波（`wls_lambda` / `wls_sigma_color`，需 opencv-contrib）。
-  两者都会改变"有效像素"的定义，默认关；实测数据见 runbook §3.2。
+  两者都会改变"有效像素"的定义，默认关；实测数据见 [延迟优化归档](latency_optimization.md) 与 [动态实时档](live_tuning.md)。
  - `sgbm.fuse_texture_gate`：默认 `false`。只有为 `true` 时才按 5×5 局部纹理和
    `sgbm.texture_threshold` 再卡一道门；SGBM 本身不使用这个阈值。实测开启会把通过左右
    一致性、但纹理偏低的点也丢掉（640×480 覆盖 32% → 16%），所以默认关。

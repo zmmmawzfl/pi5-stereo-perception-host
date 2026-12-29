@@ -39,7 +39,7 @@ Nav2 要闭环，至少需要两段：
 
 ```bash
 micromamba activate ros
-cd /Users/chenai/stereo/macos-pc
+cd pi5-stereo-perception-host
 ros2 launch ros2/launch/nav2_bench.launch.py
 ```
 
@@ -80,7 +80,7 @@ cd pi5-stereo-perception-edge
 
 ```bash
 # Mac，已 source ROS；Pi 端先起 pi.service（30 fps）
-cd /Users/chenai/stereo/macos-pc
+cd pi5-stereo-perception-host
 export ROS_LOCALHOST_ONLY=1
 ros2 launch ros2/launch/nav2_bench.launch.py
 ros2 run tf2_ros static_transform_publisher 0 0 0 0 0 0 base_link camera_left
@@ -108,7 +108,7 @@ python3 -m tools.check_nav2_costmap --expect-occupied
 `nav2_bench`，再开一个终端运行：
 
 ```bash
-cd /Users/chenai/stereo/macos-pc
+cd pi5-stereo-perception-host
 python3 -m tools.nav2_viewer --host 0.0.0.0 --port 8090
 ```
 
@@ -138,7 +138,7 @@ Edge 端先启动 Pi 推流（Edge 仓库 `scripts/start_service.sh`），然后
 浏览器打开 `http://<Mac_IP>:8090/`（Nav2）和 `http://<Mac_IP>:8080/`（预览）。
 `<Mac_IP>` 会随网络变化：2026-12-23 为 `192.168.31.61`（Pi `192.168.31.136`），2026-12-27 直连热点为 Mac `10.42.0.190` / Pi `10.42.0.1`；2026-12-28 Pi 仅 wlan0 `192.168.31.136`、eth0 未连、Mac 离线。启动前在 Mac/Pi 上 `hostname -I` 确认，并可用 `PI_ENDPOINT=tcp://<Pi-IP>:5555` 覆盖默认端点。
 停止：`./tools/stop_nav2_demo.sh`；也可用 `make nav2-start` / `make nav2-stop`。
-可用环境变量：`PI_ENDPOINT`、`IMU_ENDPOINT`、`PREVIEW_PORT`、`VIEWER_PORT`、`CONFIG`、`CALIB`、`ROS_SETUP`、`NICE_LEVEL`。
+可用环境变量：`PI_ENDPOINT`、`IMU_ENDPOINT`、`PREVIEW_PORT`、`VIEWER_PORT`、`CONFIG`、`CALIB`、`ROS_SETUP`、`NICE_LEVEL`、`PUBLISH_HZ`。
 可选语义/IMU（默认全关，保持原启动内容与性能）：`WITH_SEMANTIC=1` 额外启动 `pc.ros2.semantic_slam_node`；`WITH_IMU=1` 额外启动 `pc.ros2.imu_node`（连 `IMU_ENDPOINT`，默认 `tcp://10.42.0.1:5561`；Pi 侧需先起真实或 synthetic `pi.tools.imu_stream`），否则语义节点以 `--no-imu` 只用 odom；`SEMANTIC_MAP_TO_ODOM=1` 让语义节点发布 `map->odom` 并自动给 `nav2_bench` 传 `map_to_odom:=false`。例：
 
 ```bash
@@ -186,7 +186,7 @@ WITH_SEMANTIC=1 WITH_IMU=1 ./tools/start_nav2_demo.sh
 
 ## 启动节点
 
-前提：Edge 已在 `tcp://<EDGE_IP>:5555` 推 640×480 双目流，`data/calib/stereo_calib_640.npz` 是当前支架的标定。
+前提：Edge 已在 `tcp://<EDGE_IP>:5555` 推 640×480 双目流，`data/calib/stereo_calib_640.npz` 是当前支架的标定（现有 npz 来自 fpc_down 布局；换成 v6.3.3 支架或移动相机后需按 Edge 文档重录重标，见 [标定采集](calibration_capture.md)）。
 
 Host 终端 A、B 使用同一个 ROS 环境和 `ROS_DOMAIN_ID`：
 
@@ -343,11 +343,11 @@ ros2 launch ros2/launch/semantic_slam.launch.py use_imu:=true rate_hz:=5.0
 #   --odom-topic /odom --imu-topic /imu/data --rate-hz 5.0
 ```
 
-常用参数：`--camera-x/y/z/yaw/pitch/roll`（`base_link -> camera_left` 外参，默认全零，未标定）、`--no-imu`（只用 odom）、`--imu-axis x|y|z --imu-sign ±1`（选择偏航轴/符号，适配安装方向）、`--imu-yaw-weight`（默认 0.7）、`--only-reliable/--no-only-reliable`、`--max-range-m`（默认 6）、`--dynamic-residual-m`/`--dynamic-confirm`（动态物体判据）、`--gate-chi2`/`--max-assoc-dist-m`（关联门限）、`--landmark-radius-m`/`--grid-resolution-m`/`--max-landmarks`。`--imu-axis`/`--imu-sign` 必须与 IMU 安装轴一致（当前 v6 支架传感器旋转 90°，实车要以实测轴映射为准）；`semantic` 节点直接使用原始 gyro 积分偏航增量，不依赖 `imu_node` 的姿态输出。
+常用参数：`--camera-x/y/z/yaw/pitch/roll`（`base_link -> camera_left` 外参，默认全零，未标定）、`--no-imu`（只用 odom）、`--imu-axis x|y|z --imu-sign ±1`（选择偏航轴/符号，适配安装方向）、`--imu-yaw-weight`（默认 0.7）、`--only-reliable/--no-only-reliable`、`--max-range-m`（默认 6）、`--dynamic-residual-m`/`--dynamic-confirm`（动态物体判据）、`--gate-chi2`/`--max-assoc-dist-m`（关联门限）、`--landmark-radius-m`/`--grid-resolution-m`/`--max-landmarks`。`--imu-axis`/`--imu-sign` 必须与 IMU 安装轴一致（当前 v6.3.3 支架（底面全平）传感器旋转 90°，实车要以实测轴映射为准）；`semantic` 节点直接使用原始 gyro 积分偏航增量，不依赖 `imu_node` 的姿态输出。
 
 与 IMU 的结合方式：SLAM 预测的 yaw 增量为 `(1-w)*Δyaw_odom + w*Δyaw_imu`（`w=--imu-yaw-weight`），IMU 静止时在线估计 gyro 零偏；无 `/imu/data` 或样本不足时自动只用 odom。`imu_node` 与 `semantic_slam_node` 是两个独立进程（前者把原始 IMU 发到 `/imu/data`，后者订阅并积分），互不阻塞；语义节点没有订阅者时仍会计算（轻量，单次 observe 约 0.2–1.2 ms + 5 Hz 栅格编码），是否常驻由启动者决定。
 
-浏览器查看：`tools.nav2_viewer` 会叠加语义栅格/路标与 `map→odom` 偏移（见上文 viewer 段）；`nav2_bench` 若同时用 `--publish-map-to-odom`，需 `ros2 launch ros2/launch/nav2_bench.launch.py map_to_odom:=false`。当前 `start_nav2_demo.sh`/菜单默认**不**启动 IMU 与语义节点，不改变原有性能与行为；需要时按上面命令另开终端。
+浏览器查看：`tools.nav2_viewer` 会叠加语义栅格/路标与 `map→odom` 偏移（见上文 viewer 段）；`semantic_slam_node` 若同时用 `--publish-map-to-odom`，需 `ros2 launch ros2/launch/nav2_bench.launch.py map_to_odom:=false`。当前 `start_nav2_demo.sh`/菜单默认**不**启动 IMU 与语义节点，不改变原有性能与行为；需要时按上面命令另开终端。
 
 离线评估与合成验证：
 
@@ -358,7 +358,7 @@ python -m tools.eval_semantic_slam --mode replay \
 python -m tools.imu_attitude_check
 ```
 
-合成场景（seed 0、500 步、20 Hz，8 个静态 GT 路标 + 动态行人 + odom 2%/3% 比例误差 + IMU 偏置）：原始 odom ATE RMSE 0.285 m / heading 2.54°；SLAM（仅 odom）0.111 m / 1.31°；SLAM+IMU 0.123 m / 1.35°；匹配 GT 8/8、路标 RMSE 0.11–0.13 m，动态仅标出 person，`observe` p50≈0.43 ms。360 步时 ATE 0.169→0.065 m、matched 4/4。replay 模式把真实录制的 `/stereo/objects` 逐帧回放（无 GT，仅检查路标/动态/性能）。这些是合成/半合成数字，不是真实底盘定位精度；`runs/` 数据不提交。
+合成场景（seed 0、500 步、20 Hz，8 个静态 GT 路标 + 动态行人 + odom 2%/3% 比例误差 + IMU 偏置）：原始 odom ATE RMSE 0.285 m / heading 2.54°；SLAM（仅 odom）0.111 m / 1.31°；SLAM+IMU 0.123 m / 1.35°；匹配 GT 8/8、路标 RMSE 0.11–0.13 m，动态仅标出 person，`observe` p50≈0.26 ms（当前 Pi，随负载变化）。360 步时 ATE 0.169→0.065 m、matched 4/4。replay 模式把真实录制的 `/stereo/objects` 逐帧回放（无 GT，仅检查路标/动态/性能）。这些是合成/半合成数字，不是真实底盘定位精度；`runs/` 数据不提交。
 
 限制：相机外参/IMU 轴映射未标定；没有闭环检测、回环或全局地图优化；语义栅格只是路标圆盘，不喂给 Nav2 代价地图；`fake_base` 的 `/odom` 不是真实里程计；动态判定对遮挡/误检敏感；真实 bench 上的 ATE 无真值，尚未验收。
 

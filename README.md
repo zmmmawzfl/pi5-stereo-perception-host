@@ -3,7 +3,7 @@
 双 IMX219 前向立体感知的 Host 端：接收 Edge 推来的同步帧，做校正、SGBM、物体 3D、点云和 ROS 2 输出。
 
 ![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB?logo=python&logoColor=white)
-![OpenCV](https://img.shields.io/badge/OpenCV-4.6%2B%20contrib-5C3EE8?logo=opencv&logoColor=white)
+![OpenCV](https://img.shields.io/badge/OpenCV-4.8%2B%20contrib-5C3EE8?logo=opencv&logoColor=white)
 ![ROS 2](https://img.shields.io/badge/ROS%202-Humble%20(robostack)-22314E?logo=ros&logoColor=white)
 
 ![物体级 3D 输出](docs/images/demo_overlay.jpg)
@@ -16,7 +16,7 @@
 - 浏览器二维预览（MJPEG）；
 - ROS 2 话题与 Foxglove 只读中继。
 
-它不是三维建模软件，也不是 SLAM。默认只重建相机前方可见的表面，不补背面，不做全局地图。
+它不是三维建模软件，也不是完整 SLAM 后端。默认只重建相机前方可见的表面，不补背面，不做全局地图；另提供可选的 2D 语义 EKF-SLAM（`pc/semantic`，无回环/全局图，默认不启动），见 [ROS 2 与 Foxglove](docs/ROS2.md)。
 
 ## 架构
 
@@ -93,11 +93,11 @@ Mac 仓库运行：
 - 实时双目/深度预览：`http://<MAC_IP>:8080/`
 
 停止：`./tools/stop_nav2_demo.sh`（或 `make nav2-stop`）。可用环境变量覆盖
-`PI_ENDPOINT`、`PREVIEW_PORT`、`VIEWER_PORT`、`CONFIG`、`CALIB`、`ROS_SETUP`。
+`PI_ENDPOINT`、`PREVIEW_PORT`、`VIEWER_PORT`、`CONFIG`、`CALIB`、`ROS_SETUP`、`IMU_ENDPOINT`、`NICE_LEVEL`、`PUBLISH_HZ`（完整列表见 [ROS 2 与 Foxglove](docs/ROS2.md)）。
 可选语义/IMU（默认全关，不改变原演示）：`WITH_SEMANTIC=1` 额外启动语义 SLAM 节点；
 `WITH_IMU=1` 额外启动 `imu_node`（需 Pi 端 `pi.tools.imu_stream`）；`SEMANTIC_MAP_TO_ODOM=1`
 让语义节点发布 `map->odom` 并自动关掉 bench 的静态 `map->odom`。详见 [ROS 2 与 Foxglove](docs/ROS2.md)。
-8080 预览默认显示左图、深度和 3D 点云三格；不需要点云面板时可给
+pointcloud_node 的 8080 预览默认显示左图、深度和 3D 点云三格；不需要点云面板时可给
 `pointcloud_node` 加 `--no-preview-cloud`。
 
 也可以使用持续运行的交互式控制台（启动/停止/重启/状态/打开网页/日志）：
@@ -115,9 +115,9 @@ Mac 仓库运行：
 - `objects.jsonl`：每对的物体、覆盖率、耗时、时域统计和低照度标记；
 - `summary.json`：帧率、耗时分布、标定、资源；
 - `overlay_*.png` / `source_*.png`：可视化；
-- `cloud_*.ply`：按 `pointcloud` 配置降采样的彩色点云。
+- `cloud_*.ply`：按 `pointcloud` 配置降采样的彩色点云（默认不写；加 `--save-cloud-every N` 才写）。
 
-ROS 2 节点发布 `/stereo/points`、`/stereo/depth`、`/stereo/left/image_rect`、`/stereo/left/camera_info`、`/stereo/objects`，开启运动检测时还有 `/stereo/motion_mask`。IMU 链路由 `pc.ros2.imu_node` 发布 `/imu/data`（200 Hz，默认原始六轴；可选 Mahony 姿态/零偏估计，见 [ROS 2 与 Foxglove](docs/ROS2.md) 的“IMU 数据链路”）。可选语义 SLAM 节点订阅 `/stereo/objects` + `/odom` + `/imu/data`，发布 `/semantic/landmarks`、`/semantic/grid`、`/semantic/state`（默认不启动）；离线评估见 `tools/eval_semantic_slam.py`。字段契约见 [接口与数据契约](docs/interfaces.md)。
+ROS 2 节点发布 `/stereo/points`、`/stereo/depth`、`/stereo/left/image_rect`、`/stereo/left/camera_info`、`/stereo/objects`、`/stereo/obstacle_points`（默认开）、`/stereo/object_clouds`（可选），开启运动检测时还有 `/stereo/motion_mask`。IMU 链路由 `pc.ros2.imu_node` 发布 `/imu/data`（200 Hz，默认原始六轴；可选 Mahony 姿态/零偏估计，见 [ROS 2 与 Foxglove](docs/ROS2.md) 的“IMU 数据链路”）。可选语义 SLAM 节点订阅 `/stereo/objects` + `/odom` + `/imu/data`，发布 `/semantic/landmarks`、`/semantic/grid`、`/semantic/state`（默认不启动）；离线评估见 `tools/eval_semantic_slam.py`。字段契约见 [接口与数据契约](docs/interfaces.md)。
 
 ## 目录
 
@@ -128,6 +128,10 @@ configs/      不同距离和平台的配置
 tools/        标定、基准、点云/运动测量、离线工具
 tests/        单元与集成测试
 docs/         设计、安装、标定、实时档、ROS 2、运行手册
+ros2/         ROS 2 launch、地图、参数
+models/       可选 YOLO 模型与说明
+runs/         本地实验/回放（不入库）
+data/         本地录制（不入库）
 ```
 
 ## 文档
@@ -140,7 +144,8 @@ docs/         设计、安装、标定、实时档、ROS 2、运行手册
 - [接口与数据契约](docs/interfaces.md)：坐标、消息、JSON、PLY。
 - [运行手册](docs/runbook.md)：最短链路、排障、测量命令。
 - [工具说明](docs/TOOLS.md)：ROR/SOR、运动速度、离线 skew。
-- [延迟优化归档](docs/latency_optimization.md)：2026-12-18 三轮优化 + 2026-12-25 点云体素/覆盖率/相机去重复拷贝/subpixel mapx/LR 一致性 + 2026-12-28 第四轮 subpixel/temporal 零拷贝与证据项（ZMQ `drain_latest`、libcamera SyncMode、ROI/点云体素、chrony）的改前/改后数据、逐位验证、被否决方案与测试记录。
+- [模型说明](models/README.md)：YOLO 模型文件、哈希与限制。
+- [延迟优化归档](docs/latency_optimization.md)：2026-12-13～12-29 多轮优化 + 2026-12-25 点云体素/覆盖率/相机去重复拷贝/subpixel mapx/LR 一致性 + 2026-12-28 第四轮 subpixel/temporal 零拷贝与证据项（ZMQ `drain_latest`、libcamera SyncMode、ROI/点云体素、chrony）的改前/改后数据、逐位验证、被否决方案与测试记录。
 
 ## 已知限制
 

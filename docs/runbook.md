@@ -6,12 +6,12 @@
 
 ```bash
 cd pi5-stereo-perception-host
-source .venv-macos/bin/activate
-python -m unittest discover -s tests -t .
+source .venv/bin/activate
+pytest -q  # 或 make test（unittest discover）
 python -m tools.run_demo --out runs/demo --frames 8
 ```
 
-没有 `.venv-macos` 就按 [安装与运行](SETUP.md) 建一个。demo 不碰相机；它失败就不要接 Pi。
+没有 `.venv` 就按 [安装与运行](SETUP.md) 建一个。demo 不碰相机；它失败就不要接 Pi。
 
 ## 2. Pi 采集与体检
 
@@ -22,7 +22,7 @@ cd pi5-stereo-perception-edge
   --out data/recordings/calib_board --target 20 --attempts 600
 ```
 
-当前 fpc_down 支架不要加 `--rotate`。拍完在 Mac 体检：
+当前 v6.3.3 支架（底面全平，fpc_down 布局）不要加 `--rotate`。拍完在 Mac 体检：
 
 ```bash
 cd pi5-stereo-perception-host
@@ -59,7 +59,7 @@ ssh -N -L 127.0.0.1:8080:127.0.0.1:8080 <USER>@<HOST_IP>
 ```bash
 micromamba activate ros
 python -m pc.ros2.pointcloud_node \
-  --config configs/pc640.yaml --calib data/calib/stereo_calib_640.npz \
+  --config configs/pc640_live.yaml --calib data/calib/stereo_calib_640.npz \
   --endpoint tcp://<EDGE_IP>:5555 --cloud-colors packed-rgb --publish-hz 30 \
   --preview-port 8080
 
@@ -72,7 +72,7 @@ ros2 run foxglove_bridge foxglove_bridge --ros-args \
 
 ## 5. 只看二维 / 保存 PLY
 
-不要 ROS 时用 `pc.receive.live` 就行；要保存点云加 `--save-cloud` 或直接保留默认输出。PLY 的点数由 `pointcloud` 配置的体素和 stride 决定：
+不要 ROS 时用 `pc.receive.live` 就行；要保存点云加 `--save-cloud-every N`（默认 0，不写 PLY）。PLY 的点数由 `pointcloud` 配置的体素和 stride 决定：
 
 - `configs/pc640.yaml`：0.03 m，约 600–900 点；
 - `configs/pc640_live.yaml`：5 mm，约 10k–13k 点；
@@ -85,7 +85,7 @@ ros2 run foxglove_bridge foxglove_bridge --ros-args \
 | `check_calib` 退出 1 | 覆盖/尺寸/重复姿态，按报告补拍，不要带病标定 |
 | 标定 RMS 大 | 糊片、板不平、反光；按锐度挑掉再标 |
 | 640 深度全错 | 用了 1640 的 npz；换 `stereo_calib_640.npz` |
-| 实时稳态 fps 明显低于采集 fps | 看 `summary.json` 的 `fps`/`fps_wall`、worker 数和 age；旧 9–10 的读法见 [动态实时档](live_tuning.md) |
+| 实时稳态 fps 明显低于采集 fps | 看 `summary.json` 的 `fps`/`fps_wall`（实际完成帧率）和 `age_ms`（相对接收时刻的滞后）；读法见 [动态实时档](live_tuning.md) |
 | 覆盖只有 10% | 先看场景是不是白墙/低光；0.35 lux 下这是正常上限 |
 | 预览打不开 | `live` 默认监听 `0.0.0.0`；若加了 `--preview-host 127.0.0.1`，从远端看要 SSH 隧道 |
 | ROS 没有点云 | 节点和 bridge 是否同一 ROS 环境/域；bridge 是否绑了 127.0.0.1 |

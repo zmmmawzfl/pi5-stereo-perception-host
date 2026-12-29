@@ -21,6 +21,7 @@ from tools.check_docs import (  # noqa: E402
     is_runtime,
     looks_like_path,
     main,
+    make_targets,
     resolves,
 )
 
@@ -102,6 +103,11 @@ class RepoDocsAreCleanTest(unittest.TestCase):
 
 
 class CheckDocsCliTest(unittest.TestCase):
+    def test_make_targets_are_merged_from_host_and_edge_makefiles(self):
+        targets = set(make_targets())
+        for tok in ("test", "demo", "nav2-start", "day1", "service-bg", "drive-dry"):
+            self.assertIn(tok, targets)
+
     def test_missing_path_returns_2(self):
         with tempfile.TemporaryDirectory() as td, redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()) as err:
             code = main(["--paths", str(Path(td) / "missing.md")])

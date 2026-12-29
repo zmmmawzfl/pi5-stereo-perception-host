@@ -42,12 +42,12 @@
 
 Mac 回放环境：Mac M2、8 GB、Python 3.11.9、OpenCV 5.1.0、numpy 2.4.6、`.venv/bin/python`。Pi 为 4 核 Cortex-A76（4 GB）。
 
-固定回放基准（30 对 `runs/bench_wall`，2 线程）：
+固定回放基准（30 对；证据回放在工作区顶层 `../runs/bench_wall` 或自录 30 对，均不入库；命令 cwd=`macos-pc`，2 线程）：
 
 ```bash
 cd /path/to/macos-pc
 PYTHONPATH=. .venv/bin/python -m tools.benchmark_pipeline \
-  --replay-root runs/bench_wall --config configs/pc640_live.yaml \
+  --replay-root ../runs/bench_wall --config configs/pc640_live.yaml \
   --calib data/calib/stereo_calib_640.npz \
   --max-pairs 30 --warmup 2 --repeats 3 --opencv-threads 2 \
   --out /tmp/mac_ab.json
@@ -123,8 +123,8 @@ cd ../raspberry-pi
 - **覆盖率快速路径（`pc/pipeline.py`，`44f2d3f`）**：`float(np.mean(bool))` → `_mean_bool`（`count_nonzero/size`；空数组/非 bool 保留 `np.mean` 语义）。microbench **0.346→0.048 ms**，逐位一致；新增 `tests/test_opt2_pipe_coverage.py`（3 tests）。15 对 reference benchmark 仍 15/15 逐帧等价。
 - **相机去重复拷贝（Edge `pi/capture/picamera2_backend.py`，`5fe69ed`）**：picamera2 `make_array("main")` 本身已返回独立拷贝；旧代码再 `.copy()` 一次是冗余（真机探针约 0.285 ms/帧）。改为 `_owned_capture_array`：仅当数组不拥有数据或非 C 连续时补 `.copy()`。真实相机 `--no-stream --duration 2` smoke：46 对/92 帧、period median 33136 µs（约 30.18 fps）、无错误；新增 `tests/test_capture_copy_opt.py`（3 tests）。
 - **被否决的微优化**：detect 空 hue bin 跳过（bincount 判空，9.039→10.847 ms，慢 1.81 ms）；temporal 用 `flatnonzero` 统一 hold（8.565→8.605 ms，无收益）——均已回滚，不进入代码。
-- **当前全量验证**：Host pytest **816 passed, 1 skipped, 1193 subtests**（Pi；`44f2d3f`）；Edge pytest **879 passed, 808 subtests**、unittest **508 tests OK**（`5fe69ed`）；双仓 `check_docs` **300 refs/0**。
-- **IMU 噪声**：Edge `1dea7a8` 默认启用 ICM-45686 片内 100 Hz UI LPF，静态 ABBA 噪声 accel 降 52–57%、gyro 降 38–55%；实现/测量/限制见 Edge `docs/imu.md` 与 `runs/opt_20261225/imu_noise/`。Host 延迟报告只列交叉引用。
+- **2026-12-25 当时全量验证（历史）**：Host pytest **816 passed, 1 skipped, 1193 subtests**（Pi；`44f2d3f`）；Edge pytest **879 passed, 808 subtests**、unittest **508 tests OK**（`5fe69ed`）；双仓 `check_docs` **300 refs/0**。
+- **IMU 噪声**：Edge `1dea7a8` 默认启用 ICM-45686 片内 100 Hz UI LPF，静态 ABBA 噪声 accel 降 52–57%、gyro 降 38–55%；实现/测量/限制见 Edge `docs/imu.md` 与 `../runs/opt_20261225/imu_noise/`。Host 延迟报告只列交叉引用。
 
 
 ### 3.7 2026-12-25 第三轮补充：subpixel mapx 复用与 LR 一致性（`4c78851`）
@@ -133,7 +133,7 @@ cd ../raspberry-pi
 - **`pc/fuse/router.py`**：`_lr_fast` 的 `np.clip(xr, 0, w-1)` 改为无符号 `np.minimum(xr.view(uint32), uint32(w-1))`（`w==0` 回退 clip）；`abs(diff) <= lr_max_diff` 改为 `diff <= lr_max_diff & diff >= -lr_max_diff`，复用已消费的 `tmp_b`，省去 `abs` 整图读写。越界像素 `evaluated=False`，其 gather 值被 `evaluated` 掩掉，`ok/evaluated` 逐位不变。
 - **等价性**：lead 独立验证 3 真实帧 `refine_disparity_subpixel`、`lr_consistent`、`fuse` 与旧实现完全一致；整段 15 对回放（`--reference`）**15/15 逐帧等价**；LR 边界/NaN/Inf/±0/大视差/空形状 420 组 fuzz 与旧实现一致。新增 `tests/test_opt2_pipe_subpixel.py`（8 tests）与 `tests/test_opt2_pipe_router.py`（7 tests）；聚焦 149 tests OK。
 - **性能**（Pi，2 线程，`process_time` 交替，DSH 负载，3 帧中位数）：subpixel `refine` **33.267→32.069 ms（-1.198 ms，-3.6%）**；`lr_consistent` **6.610→5.999 ms（-0.611 ms，-9.3%）**；`fuse` **7.761→6.592 ms（-1.170 ms，-15.1%）**。子代理在另一负载下测得 subpixel -1.055 ms（5.6%）、lr -0.332 ms（5.5%）、fuse -0.450 ms（6.5%）；方向一致，绝对收益随负载变化。
-- **整轮全量验证（`4c78851`）**：Host Pi pytest **830 passed, 1 skipped, 1193 subtests passed**（84.60s；`runs/opt_20261225/host_pipeline_lead/full_host_tests_after_subpixel.log`）；Edge `5fe69ed` pytest **879 passed, 808 subtests**、unittest **508 tests OK**。
+- **整轮全量验证（`4c78851`）**：Host Pi pytest **830 passed, 1 skipped, 1193 subtests passed**（84.60s；`../runs/opt_20261225/host_pipeline_lead/full_host_tests_after_subpixel.log`）；Edge `5fe69ed` pytest **879 passed, 808 subtests**、unittest **508 tests OK**。
 - **风险/被否决**：TLS scratch 每线程最多 4 个 shape（约 14.8 MB；常规 1 个 shape 约 3.7 MB），有界；router 无符号夹取依赖当前 `_lr_fast` 只用下标 gather 且最终被 `evaluated` 掩掉，若未来提前暴露 `d_r/v_r` 需重审；`w==0` 已回退 `clip`。subpixel 预分配 remap 输出/`dst` 复用、`logical_not+copyto` 清零、`np.any(..., where=~valid)`、router `np.take`/int32 索引 gather 均实测更慢或不稳定，已否决。
 
 ### 3.8 2026-12-28 第四轮：subpixel 无效值零拷贝与 temporal 省重复拷贝（opt4）
@@ -286,7 +286,7 @@ SGBM 仍是单项最大（约 55–58%）；第二轮 3.29 ms 的下降主要来
 
 ### 2026-12-28 证据项验证
 
-- Host 全量：**997 passed, 1 skipped, 1302 subtests passed**（90.58 s，Pi；含新增 `tests/test_zmq_drain.py` 10 项）；Edge 全量：pytest **909 passed / 814 subtests**（12.36 s）、`unittest discover` **538 tests OK**（10.10 s）；`check_docs` 默认 **394 refs / 0**（Pi 工作区）。
+- Host 全量：**998 passed, 1 skipped, 1302 subtests passed**（90.23 s，Pi；含 `tests/test_zmq_drain.py` 10 项与 `test_check_docs` 新增 make 目标并集测试）；Edge 全量：pytest **914 passed / 814 subtests**（26.51 s，并行跑测时；单独约 15 s）、`unittest discover` **543 tests OK**（10.65 s）；`check_docs` 默认 **412 refs / 0**（Pi 工作区，脚本合并 Host+Edge Makefile 目标并纳入 models/README；根文档本轮再整理后计数见根 README/RESULTS_ARCHIVE）。
 - 行为等价：drain 只影响接收端选帧（配对/丢帧计数与 summary 字段有变化），不改 pipeline 数值；SyncMode 只改相机帧同步方式，30 s/90 s 实测均 0 掉帧、30.0 fps，`skew` 更小；`pc640_live.yaml` 默认点云、检测、SGBM 输出未改。Mac 全量与跨机 A/B 待上线补跑。
 
 ## 8. 风险与后续
@@ -296,4 +296,4 @@ SGBM 仍是单项最大（约 55–58%）；第二轮 3.29 ms 的下降主要来
 - ROS 点云发布在 Pi 上默认约 41–45 ms/次，仍高于 33 ms 周期；若强制 30 Hz 发布需要优化发布线程/降低频率或分辨率（配置决策）。
 - 异步预览会丢旧帧以保持最新（队列 1），不补播；预览线程错误仍会使节点退出并打印 stderr。
 - 输出逐字节一致性测试基于现有真实数据与边界 fuzz；NumPy 未来若改变分位数/稳定排序内部实现，需要重跑本归档列出的测试。
-- 2026-12-28 证据项测试均在 Pi 上完成；Mac 离线期间新增的 IMU/语义 SLAM、SyncMode 真机、drain_latest、chrony 跨机与第四轮 Mac A/B 需在上线后补跑/复测。
+- 2026-12-28/29 证据项（ZMQ drain_latest、libcamera SyncMode、chrony、ROI/点云档位）均在 Pi 上实测；Mac 离线期间仍未做：Mac 全量/check_docs、第四轮 Mac A/B、真 ROS 2 launch smoke（imu/semantic/viewer）、IMU 与相机 30 fps 并发带载、chrony 跨机、真实运动/实车、语义真 bench ATE、MD-AT8236 上电。

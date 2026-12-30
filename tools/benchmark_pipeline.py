@@ -79,7 +79,7 @@ def _summary(ms):
     return {"count": len(ms), "p50": float(p50), "p95": float(p95), "mean": float(np.mean(ms))}
 
 
-def _measure(cfg, calib, pairs, warmup, repeats):
+def _measure(cfg, calib, pairs, warmup, repeats, samples=False):
     pipe = build_pipeline(cfg, calib)
     for i in range(warmup):
         _, left, right = pairs[i % len(pairs)]
@@ -97,8 +97,13 @@ def _measure(cfg, calib, pairs, warmup, repeats):
                 stages[name].append(ms)
             del result  # 不把释放旧结果的时间算到下一次 process 上
     total_ms = sum(wall)
-    return {"wall_ms": _summary(wall), "total_wall_ms": total_ms, "fps": len(wall) * 1000 / total_ms,
-            "stages_ms": {k: _summary(v) for k, v in stages.items()}}
+    timing = {"wall_ms": _summary(wall), "total_wall_ms": total_ms, "fps": len(wall) * 1000 / total_ms,
+              "stages_ms": {k: _summary(v) for k, v in stages.items()}}
+    if samples:
+        # 外部 A/B 工具需要逐帧配对样本；默认不写入，保持历史报告格式稳定。
+        timing["wall_samples_ms"] = wall
+        timing["stage_samples_ms"] = {k: list(v) for k, v in stages.items()}
+    return timing
 
 
 def _frames(cfg, calib, pairs):
@@ -129,6 +134,8 @@ def main(argv=None) -> int:
     ap.add_argument("--repeats", type=int, default=3, help="完整帧序列的计时次数")
     ap.add_argument("--opencv-threads", type=int, default=None,
                     help="仅此进程设置 OpenCV 线程数；省略则沿用环境默认")
+    ap.add_argument("--samples", action="store_true",
+                    help="在报告 timing 中额外输出逐帧耗时样本（供 A/B 配对统计；不影响 check）")
     ap.add_argument("--out", type=Path, required=True, help="写入 JSON 报告（耗时和等价指纹）")
     ap.add_argument("--reference", type=Path, help="本工具生成的基线 JSON；非耗时输出或配置/标定不同时返回 1")
     args = ap.parse_args(argv)
@@ -159,7 +166,7 @@ def main(argv=None) -> int:
     if args.opencv_threads is not None:
         cv2.setNumThreads(args.opencv_threads)
     try:
-        timing = _measure(cfg, calib, pairs, args.warmup, args.repeats)
+        timing = _measure(cfg, calib, pairs, args.warmup, args.repeats, samples=bool(args.samples))
         check = {"schema": 1, "calib_sha256": hashlib.sha256(args.calib.read_bytes()).hexdigest(),
                  "config": _snapshot(config_to_dict(cfg)), "frames": _frames(cfg, calib, pairs)}
     except (OSError, ValueError, KeyError) as exc:
@@ -176,7 +183,7 @@ def main(argv=None) -> int:
                         "ximgproc": hasattr(cv2, "ximgproc")},
         "run": {"replay_root": str(args.replay_root), "calib": str(args.calib), "config": str(args.config),
                 "max_pairs": args.max_pairs, "pairs": len(pairs), "warmup": args.warmup, "repeats": args.repeats,
-                "opencv_threads": effective_threads},
+                "opencv_threads": effective_threads, "samples": bool(args.samples)},
         "timing": timing, "check": check,
     }
     diff = None

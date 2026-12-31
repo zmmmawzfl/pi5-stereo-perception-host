@@ -19,6 +19,25 @@ python -m tools.benchmark_pipeline --replay-root data/recordings/synth6 \
 `run.opencv_threads`；不传时沿用环境默认。`--reference <baseline.json>` 比较的是 `check` 字段
 （配置/标定/逐帧输出），不比较耗时；配置新增字段也会让指纹变化。
 
+## A/B 基准（同机交替、逐帧配对、逐位输出）
+
+`tools/ab_benchmark.py` 在同一台机器上交替运行基线 git worktree 与当前工作树（或候选 ref），
+汇总 p50/p95/FPS/分阶段中位数、逐帧配对差值与近似 Wilcoxon，并核对逐帧输出是否逐位一致；
+速度（p50/p95/FPS）在容差内不得倒退，默认容差 0%。`tools/benchmark_pointcloud.py` 是点云路径
+（建云+体素 / 避障剔除 / 框内点云）的配套基准，可用 `--benchmark-module` 直接接入。
+完整用法、Mac 命令、退出码和判定标准见 [AB_BENCHMARK.md](AB_BENCHMARK.md)。
+
+```bash
+PYTHONPATH=. python -m tools.ab_benchmark \
+  --baseline-ref <baseline-commit> --replay bench_wall=runs/bench_wall \
+  --config configs/pc640_live.yaml --calib data/calib/stereo_calib_640.npz \
+  --max-pairs 30 --warmup 2 --repeats 3 --rounds 3 --opencv-threads 2 \
+  --out runs/ab/ab.json
+```
+
+`benchmark_pipeline.py`/`benchmark_pointcloud.py` 加 `--samples` 输出逐帧原始耗时供配对统计；
+默认不写，旧报告格式不变。A/B 只接受“输出逐位一致且不更慢”的候选，不能拿降精度换速度。
+
 ## JPEG 质量 A/B
 
 `tools.jpeg_quality_ab` 把同一批录制帧按 q90/q80/q75 重编码，再跑同一条 pipeline，报告覆盖率、深度中位、相邻帧抖动、编码耗时和每对大小。没有真实距离真值，只能看相对变化。

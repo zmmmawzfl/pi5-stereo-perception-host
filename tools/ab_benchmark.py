@@ -118,6 +118,40 @@ def _safe_name(text: str) -> str:
     return cleaned or "data"
 
 
+def unique_run_names(names: list[str]) -> list[str]:
+    """为每个数据集生成文件名安全且互不碰撞的名称（保留可读名称，冲突时加序号）。"""
+    used: set[str] = set()
+    out: list[str] = []
+    for name in names:
+        base = _safe_name(name)
+        candidate = base
+        n = 2
+        while candidate in used:
+            candidate = f"{base}_{n}"
+            n += 1
+        used.add(candidate)
+        out.append(candidate)
+    return out
+
+
+def resolve_python(raw: str, cwd: Path) -> str:
+    """解析 --python：显式相对路径按调用方 cwd 转绝对路径，裸命令名交给 PATH。
+
+    候选/基线基准进程的 cwd 是各自的 worktree/目录，若把 `.venv/bin/python`
+    这样的相对路径原样传给子进程，会在 worktree 里找不到虚拟环境。
+    """
+    text = str(raw).strip()
+    if not text:
+        raise ValueError("--python 不能为空")
+    path = Path(text)
+    if path.is_absolute():
+        return str(path)
+    has_separator = bool(path.parent != Path(".")) or "/" in text or "\\" in text
+    if has_separator or (cwd / path).exists():
+        return str((cwd / path).resolve())
+    return text
+
+
 def _git(repo: Path, *args: str, timeout: float = 120.0) -> subprocess.CompletedProcess:
     return subprocess.run(["git", "-C", str(repo), *args], text=True, capture_output=True, timeout=timeout)
 
@@ -182,26 +216,53 @@ def _label_stats(runs: list[dict]) -> dict:
 
 
 def _paired_stats(a_runs: list[dict], b_runs: list[dict]) -> dict:
+    if not isinstance(a_runs, list) or not isinstance(b_runs, list) or not a_runs or not b_runs:
+        return {"available": False, "reason": "缺少基线或候选运行报告"}
+    if len(a_runs) != len(b_runs):
+        return {"available": False,
+                "reason": f"基线/候选轮数不一致: {len(a_runs)} vs {len(b_runs)}"}
     a_all: list[float] = []
     b_all: list[float] = []
+    pairs = None
     for runs, dest, label in ((a_runs, a_all, "基线"), (b_runs, b_all, "候选")):
-        for rep in runs:
-            timing, _, _, _ = split_run(rep)
+        for idx, rep in enumerate(runs):
+            timing, _, run, _ = split_run(rep)
+            run_pairs = run.get("pairs")
+            if not isinstance(run_pairs, int) or isinstance(run_pairs, bool) or run_pairs <= 0:
+                return {"available": False,
+                        "reason": f"{label}第 {idx + 1} 轮报告缺少有效 run.pairs"}
+            if pairs is None:
+                pairs = run_pairs
+            elif run_pairs != pairs:
+                return {"available": False,
+                        "reason": f"{label}第 {idx + 1} 轮 pairs={run_pairs} 与基线 pairs={pairs} 不一致"}
             samples = timing.get("wall_samples_ms")
             if not isinstance(samples, list):
-                return {"available": False, "reason": f"{label}报告缺少 wall_samples_ms（需 benchmark --samples）"}
-            dest.extend(float(v) for v in samples)
-    pairs = None
-    for rep in a_runs + b_runs:
-        _, _, run, _ = split_run(rep)
-        if pairs is None:
-            pairs = run.get("pairs")
-    if not isinstance(pairs, int) or pairs <= 0:
-        return {"available": False, "reason": "报告缺少有效 run.pairs"}
-    if len(a_all) != len(b_all):
-        return {"available": False, "reason": f"样本数不一致: {len(a_all)} vs {len(b_all)}"}
-    if len(a_all) % pairs != 0:
-        return {"available": False, "reason": f"样本数 {len(a_all)} 不是 pairs={pairs} 的整数倍"}
+                return {"available": False,
+                        "reason": f"{label}第 {idx + 1} 轮报告缺少 wall_samples_ms（需 benchmark --samples）"}
+            if not samples or len(samples) % run_pairs != 0:
+                return {"available": False,
+                        "reason": f"{label}第 {idx + 1} 轮样本数 {len(samples)} 不是 pairs={run_pairs} 的正整数倍"}
+            repeats = run.get("repeats")
+            if isinstance(repeats, int) and not isinstance(repeats, bool) and repeats > 0:
+                if len(samples) != run_pairs * repeats:
+                    return {"available": False,
+                            "reason": f"{label}第 {idx + 1} 轮样本数 {len(samples)} 与 pairs*repeats={run_pairs * repeats} 不一致"}
+            for v in samples:
+                if isinstance(v, bool) or not isinstance(v, (int, float)):
+                    return {"available": False,
+                            "reason": f"{label}第 {idx + 1} 轮存在非数值样本: {v!r}"}
+                try:
+                    fv = float(v)
+                except (OverflowError, ValueError):
+                    return {"available": False,
+                            "reason": f"{label}第 {idx + 1} 轮存在无法转换的样本: {v!r}"}
+                if not math.isfinite(fv) or fv < 0.0:
+                    return {"available": False,
+                            "reason": f"{label}第 {idx + 1} 轮存在非法耗时样本: {v!r}"}
+                dest.append(fv)
+    if pairs is None or len(a_all) % pairs != 0 or len(b_all) % pairs != 0:
+        return {"available": False, "reason": f"样本数 {len(a_all)}/{len(b_all)} 不是 pairs={pairs} 的整数倍"}
     a_by: list[list[float]] = [[] for _ in range(pairs)]
     b_by: list[list[float]] = [[] for _ in range(pairs)]
     for i, v in enumerate(a_all):
@@ -214,7 +275,7 @@ def _paired_stats(a_runs: list[dict], b_runs: list[dict]) -> dict:
     improved = sum(1 for d in diffs if d < 0)
     worsened = sum(1 for d in diffs if d > 0)
     return {
-        "available": True, "n": pairs, "samples": len(a_all),
+        "available": True, "n": pairs, "samples": len(a_all), "rounds": len(a_runs),
         "improved": improved, "worsened": worsened, "unchanged": pairs - improved - worsened,
         "median_delta_ms": _median(diffs), "mean_delta_ms": float(statistics.mean(diffs)),
         "wilcoxon_p": _wilcoxon_p(diffs),
@@ -261,6 +322,7 @@ def analyze_dataset(name: str, replay: str, a_runs: list[dict], b_runs: list[dic
     inputs_ok = config_equal and calib_equal and pairs_a == pairs_b and pairs_a is not None
 
     paired = _paired_stats(a_runs, b_runs)
+    paired_ok = bool(paired.get("available"))
     tol = float(tolerance_pct) / 100.0
     speed_ok = (
         cand["median_p50"] <= base["median_p50"] * (1.0 + tol)
@@ -274,6 +336,8 @@ def analyze_dataset(name: str, replay: str, a_runs: list[dict], b_runs: list[dic
         reasons.append(f"输出不一致: {first_diff}")
     if not speed_ok:
         reasons.append("延迟/吞吐倒退")
+    if not paired_ok:
+        reasons.append(f"逐帧配对样本不可用: {paired.get('reason', '未知原因')}")
     return {
         "name": name, "replay": replay,
         "baseline": base, "candidate": cand,
@@ -293,7 +357,8 @@ def analyze_dataset(name: str, replay: str, a_runs: list[dict], b_runs: list[dic
         "inputs": {"ok": inputs_ok, "config_equal": config_equal, "config_first_difference": config_diff,
                    "calib_equal": calib_equal, "pairs_equal": pairs_a == pairs_b},
         "verdict": {"pass": not reasons, "reasons": reasons, "speed_ok": speed_ok,
-                    "output_ok": match or allow_output_diff, "inputs_ok": inputs_ok},
+                    "output_ok": match or allow_output_diff, "inputs_ok": inputs_ok,
+                    "paired_ok": paired_ok},
     }
 
 
@@ -447,6 +512,14 @@ def main(argv=None) -> int:
         base_ref = "HEAD"
     if args.python is None or not str(args.python).strip():
         ap.error("--python 不能为空")
+    try:
+        python = resolve_python(str(args.python), cwd)
+    except ValueError as exc:
+        ap.error(str(exc))
+    run_names = dict(zip(
+        [name for name, _ in replays],
+        unique_run_names([name for name, _ in replays]),
+    ))
 
     created: list[Path] = []
     work_parent: Path | None = None
@@ -490,9 +563,9 @@ def main(argv=None) -> int:
                 for label in order:
                     run_no += 1
                     tree = base_dir if label == "baseline" else cand_dir
-                    out_path = runs_dir / f"r{rnd + 1:02d}_{_safe_name(name)}_{label}.json"
+                    out_path = runs_dir / f"r{rnd + 1:02d}_{run_names[name]}_{label}.json"
                     print(f"[ab] ({run_no}/{total_runs}) round {rnd + 1}/{args.rounds} {name} {label} ...", flush=True)
-                    report = _run_one(args.benchmark_module, tree, args.python, replay, config, calib,
+                    report = _run_one(args.benchmark_module, tree, python, replay, config, calib,
                                       args.max_pairs, args.warmup, args.repeats, args.opencv_threads,
                                       out_path, args.timeout_s)
                     raw[name][label].append(report)
@@ -506,6 +579,7 @@ def main(argv=None) -> int:
         env_cand = split_run(raw[first_name]["candidate"][0])[3]
         overall_pass = all(res["verdict"]["pass"] for res in dataset_reports.values())
         output_fail = any(not res["verdict"]["output_ok"] or not res["verdict"]["inputs_ok"] for res in dataset_reports.values())
+        paired_fail = any(not res["verdict"].get("paired_ok", False) for res in dataset_reports.values())
         failed = [n for n, r in dataset_reports.items() if not r["verdict"]["pass"]]
         report = {
             "schema": 1,
@@ -513,14 +587,16 @@ def main(argv=None) -> int:
             "baseline": base_desc, "candidate": cand_desc,
             "labels": {"baseline": base_label, "candidate": cand_label},
             "inputs": {"config": str(config), "calib": str(calib), "replays": {n: str(p) for n, p in replays}},
-            "settings": {"benchmark_module": args.benchmark_module, "python": args.python,
+            "settings": {"benchmark_module": args.benchmark_module, "python": python,
+                         "python_requested": args.python,
                          "max_pairs": args.max_pairs, "warmup": args.warmup, "repeats": args.repeats,
                          "rounds": args.rounds, "opencv_threads": args.opencv_threads,
                          "tolerance_pct": args.tolerance_pct, "allow_output_diff": args.allow_output_diff},
             "environment": {"baseline": env_base, "candidate": env_cand},
             "runs_dir": str(runs_dir),
             "datasets": dataset_reports,
-            "summary": {"pass": overall_pass, "output_or_inputs_failed": output_fail, "failed_datasets": failed},
+            "summary": {"pass": overall_pass, "output_or_inputs_failed": output_fail,
+                        "paired_failed": paired_fail, "failed_datasets": failed},
         }
         out.parent.mkdir(parents=True, exist_ok=True)
         tmp = out.with_name(out.name + ".tmp")
@@ -539,6 +615,9 @@ def main(argv=None) -> int:
             return 0
         if output_fail:
             print("总判定: 未通过（输出/输入不一致）", file=sys.stderr)
+            return 1
+        if paired_fail:
+            print("总判定: 未通过（逐帧配对样本不可用）", file=sys.stderr)
             return 1
         print("总判定: 未通过（速度/延迟倒退）", file=sys.stderr)
         return 3

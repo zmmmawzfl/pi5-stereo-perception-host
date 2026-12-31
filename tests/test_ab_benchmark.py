@@ -5,6 +5,7 @@ import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
+from unittest import mock
 
 from shared.recording import PairRecorder
 from tests.helpers import make_fake_calib
@@ -102,6 +103,69 @@ class TestABAux(unittest.TestCase):
         self.assertFalse(res2["inputs"]["calib_equal"])
         self.assertFalse(res2["verdict"]["pass"])
 
+    def test_python_resolution_and_unique_run_names(self):
+        cwd = Path("/tmp/ab-cwd")
+        self.assertEqual(ab.resolve_python("/usr/bin/python3", cwd), "/usr/bin/python3")
+        self.assertEqual(ab.resolve_python("python3", cwd), "python3")
+        self.assertEqual(
+            ab.resolve_python(".venv/bin/python", cwd),
+            str((cwd / ".venv/bin/python").resolve()),
+        )
+        names = ab.unique_run_names(["a b", "a_b", "a_b_2", "x y"])
+        self.assertEqual(len(names), 4)
+        self.assertEqual(len(set(names)), 4)
+        self.assertEqual(names[0], "a_b")
+        self.assertEqual(names[1], "a_b_2")
+        self.assertEqual(names[2], "a_b_2_2")
+
+    def test_missing_or_mismatched_samples_make_verdict_fail(self):
+        no_samples = [_report([{"v": 1}], [10.0], [100.0], {"sgbm": [6.0]},
+                              samples=None, pairs=2)]
+        res = ab.analyze_dataset("d", "/r", no_samples, no_samples)
+        self.assertFalse(res["paired"]["available"])
+        self.assertFalse(res["verdict"]["paired_ok"])
+        self.assertFalse(res["verdict"]["pass"])
+        self.assertIn("逐帧配对", "；".join(res["verdict"]["reasons"]))
+
+        # 样本数不是 pairs 的整数倍、run.pairs 不一致、轮数不一致都必须拒绝。
+        bad_len = [_report([{"v": 1}], [10.0], [100.0], {"sgbm": [6.0]},
+                           samples=[10.0, 11.0, 12.0], pairs=2)]
+        self.assertFalse(ab._paired_stats(bad_len, bad_len)["available"])
+        bad_pairs = [
+            _report([{"v": 1}], [10.0], [100.0], {"sgbm": [6.0]}, samples=[10.0, 11.0], pairs=2),
+            _report([{"v": 1}], [10.0], [100.0], {"sgbm": [6.0]}, samples=[10.0], pairs=1),
+        ]
+        self.assertFalse(ab._paired_stats(bad_pairs, bad_pairs)["available"])
+        self.assertFalse(ab._paired_stats(no_samples, no_samples * 2)["available"])
+
+    def test_main_returns_1_when_paired_samples_unavailable(self):
+        with tempfile.TemporaryDirectory() as td, redirect_stderr(io.StringIO()), redirect_stdout(io.StringIO()):
+            root = Path(td)
+            base, cand, replay = root / "base", root / "cand", root / "replay"
+            for d in (base, cand, replay):
+                d.mkdir()
+            for d in (base, cand):
+                (d / "tools").mkdir()
+                (d / "tools" / "benchmark_pipeline.py").write_text("", encoding="utf-8")
+            config = root / "config.json"
+            config.write_text("{}", encoding="utf-8")
+            calib = root / "calib.npz"
+            calib.write_bytes(b"x")
+            out = root / "ab.json"
+            report = _report([{"v": 1}], [10.0], [100.0], {"sgbm": [6.0]},
+                             samples=None, pairs=2)
+            with mock.patch.object(ab, "_run_one", return_value=report):
+                code = ab.main([
+                    "--repo", str(root), "--baseline-dir", str(base), "--candidate-dir", str(cand),
+                    "--replay-root", str(replay), "--config", str(config), "--calib", str(calib),
+                    "--max-pairs", "2", "--warmup", "0", "--repeats", "1", "--rounds", "1",
+                    "--out", str(out),
+                ])
+            self.assertEqual(code, 1)
+            saved = json.loads(out.read_text(encoding="utf-8"))
+            self.assertFalse(saved["summary"]["pass"])
+            self.assertTrue(saved["summary"]["paired_failed"])
+
 
 class TestABEndToEnd(unittest.TestCase):
     def test_identical_trees_pass_and_write_samples(self):
@@ -127,7 +191,9 @@ class TestABEndToEnd(unittest.TestCase):
                 "--repo", str(repo), "--baseline-dir", str(repo), "--candidate-dir", str(repo),
                 "--replay-root", td, "--config", str(root / "config.json"), "--calib", str(root / "calib.npz"),
                 "--max-pairs", "2", "--warmup", "0", "--repeats", "1", "--rounds", "1",
-                "--opencv-threads", "1", "--out", str(out),
+                # 本测试只验证端到端流程/输出/配对；2 帧计时在任意负载下都可能波动，
+                # 速度判定由 TestABAux 的确定性用例覆盖，这里放宽容差避免 flaky。
+                "--opencv-threads", "1", "--tolerance-pct", "100", "--out", str(out),
             ])
             self.assertEqual(code, 0)
             report = json.loads(out.read_text(encoding="utf-8"))

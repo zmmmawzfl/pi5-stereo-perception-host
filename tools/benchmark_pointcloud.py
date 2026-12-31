@@ -66,7 +66,6 @@ def _run_frame(cfg, calib, result, *, collect=False):
     pc = cfg.pointcloud
     h, w = result.fused.disp.shape
     boxes = _boxes(result, w, h)
-    points = colors = None
     t = time.perf_counter()
     points, colors = cloud_from_result(
         result, calib, stride=pc.stride, max_depth_m=pc.max_depth_m, voxel_size_m=pc.voxel_size_m,

@@ -362,13 +362,26 @@ class SGBMMatcher:
         work_w, work_h = int(work_l.shape[1]), int(work_l.shape[0])
         raw_l = self.matcher.compute(work_l, work_r)
         raw_l_i16 = raw_l.dtype == np.int16
+        left_prezeroed = False
         if raw_l_i16:
             # 1/16 是 2 的幂，float32 下 astype+乘与 divide(..., 16) 逐位一致；
             # 先保留无效像素的原始值供 WLS 使用，_restore 前再统一清零。
             # min_disparity>0 时 SGBM 的无效哨兵为 (md-1)，需要按 md*16 下界过滤。
-            disp_small = raw_l.astype(np.float32)
-            disp_small *= np.float32(1.0 / 16.0)
-            valid_small = raw_l >= md * 16 if md > 0 else raw_l > 0
+            if md == 0:
+                # md==0 时左目有效视差恰为 raw>0、无效 raw<=0：直接乘 1/16（精确
+                # 2 的幂缩放）再把非正值原地取 0，输出与 astype+乘+掩码清零逐位
+                # 一致，省掉布尔取反和一次按掩码写全图。WLS 读 raw_l 不受影响；
+                # 若 WLS 失败/median 开启，后续路径拿到的是同样的无效处为 0 的视差。
+                disp_small = np.multiply(
+                    raw_l, np.float32(1.0 / 16.0), dtype=np.float32
+                )
+                np.maximum(disp_small, np.float32(0.0), out=disp_small)
+                valid_small = raw_l > 0
+                left_prezeroed = True
+            else:
+                disp_small = raw_l.astype(np.float32)
+                disp_small *= np.float32(1.0 / 16.0)
+                valid_small = raw_l >= md * 16 if md > 0 else raw_l > 0
         else:
             disp_small = np.divide(raw_l, 16.0, dtype=np.float32)
             valid_small = np.isfinite(disp_small) & (disp_small > 0.0)
@@ -458,7 +471,8 @@ class SGBMMatcher:
             and self.postprocess != "median"
             and disp_small.shape[::-1] == work_shape
         ):
-            np.copyto(disp_small, 0.0, where=~valid_small)
+            if not left_prezeroed:
+                np.copyto(disp_small, 0.0, where=~valid_small)
             disp, valid = self._restore(
                 disp_small, valid_small, geo, prevalidated=True
             )
@@ -470,33 +484,59 @@ class SGBMMatcher:
         if raw_r is not None:
             # 右目参考视差为负值（匹配点在右侧），取绝对值方便比较
             raw_r_i16 = raw_r.dtype == np.int16
+            right_prezeroed = False
             if raw_r_i16:
-                rd = raw_r.astype(np.float32)
-                rd *= np.float32(-1.0 / 16.0)
+                if (
+                    lr_info is None
+                    and md == 0
+                    and raw_r.flags.c_contiguous
+                    and 0 < nd <= 2048
+                ):
+                    # md==0 且无 LR 降采样时右目有效区间是 raw_r ∈ [-16*nd+1, -1]。
+                    # 按 uint16 位模式看，该区间恰为 ru > 65536-16*nd：一次无符号
+                    # 比较即可替代 (raw_r<0)&(raw_r>-16*nd) 的两次比较+按位与；
+                    # 同时把无效项直接清零，后续无需再按掩码写一遍全图。区间外的
+                    # 位模式（raw_r>=0 或 raw_r<=-16*nd）全部落在 ru<=阈值一侧。
+                    # 该推导要求正 int16（ru<=32767）也全落在无效侧，即
+                    # 65536-16*nd >= 32768，等价于 nd<=2048；nd>2048 时正 raw
+                    # 的一部分会越过阈值被误判有效，必须走下面的旧比较路径。
+                    ru = raw_r.view(np.uint16)
+                    invalid = ru <= np.uint16(65536 - 16 * nd)
+                    rd = np.multiply(
+                        raw_r, np.float32(-1.0 / 16.0), dtype=np.float32
+                    )
+                    np.copyto(rd, 0.0, where=invalid)
+                    rv = np.logical_not(invalid, out=invalid)
+                    right_prezeroed = True
+                else:
+                    rd = raw_r.astype(np.float32)
+                    rd *= np.float32(-1.0 / 16.0)
             else:
                 rd = np.negative(raw_r, dtype=np.float32)
                 rd /= 16.0
-            if lr_info is not None:
-                # raw_r 是 LR 图像素单位（1/16 px）；先乘 work_w/lr_w 换回 work
-                # 像素单位，再按与左目一致的 work 像素量程 num_disparities 判有效，
-                # 随后 _restore 走与左目完全相同的上采样/除 scale 路径还原到原图。
-                rd *= float(work_w) / float(lr_info[0])
-                rv = (raw_r < 0) & (rd > 0) & (rd < nd)
-            elif raw_r_i16:
-                # raw_r<0 时 rd=-raw_r/16 恒 >0；正视差有效范围 [md, md+N)
-                # 对应 raw_r ∈ [-16*md, 0)（md<=0 时下界仍为 0），同时排除哨兵
-                # (-N-md)*16。
-                rv = (raw_r < 0) & (raw_r > -16 * (md + nd))
-                if md > 0:
-                    rv &= raw_r <= -16 * md
-            else:
-                rv = (raw_r < 0) & (rd > 0) & (rd < md + nd)
-                if md > 0:
-                    rv &= rd >= float(md)
+            if not right_prezeroed:
+                if lr_info is not None:
+                    # raw_r 是 LR 图像素单位（1/16 px）；先乘 work_w/lr_w 换回 work
+                    # 像素单位，再按与左目一致的 work 像素量程 num_disparities 判有效，
+                    # 随后 _restore 走与左目完全相同的上采样/除 scale 路径还原到原图。
+                    rd *= float(work_w) / float(lr_info[0])
+                    rv = (raw_r < 0) & (rd > 0) & (rd < nd)
+                elif raw_r_i16:
+                    # raw_r<0 时 rd=-raw_r/16 恒 >0；正视差有效范围 [md, md+N)
+                    # 对应 raw_r ∈ [-16*md, 0)（md<=0 时下界仍为 0），同时排除哨兵
+                    # (-N-md)*16。
+                    rv = (raw_r < 0) & (raw_r > -16 * (md + nd))
+                    if md > 0:
+                        rv &= raw_r <= -16 * md
+                else:
+                    rv = (raw_r < 0) & (rd > 0) & (rd < md + nd)
+                    if md > 0:
+                        rv &= rd >= float(md)
             if rd.shape[::-1] == work_shape:
                 # 无 resize 时先清零无效值再走 prevalidated 快路径；有 resize 时
                 # 由 _restore 先清零无效值再插值，避免负 raw 混入有效邻居。
-                np.copyto(rd, 0.0, where=~rv)
+                if not right_prezeroed:
+                    np.copyto(rd, 0.0, where=~rv)
                 right_disp, right_valid = self._restore(
                     rd, rv, geo, prevalidated=True
                 )

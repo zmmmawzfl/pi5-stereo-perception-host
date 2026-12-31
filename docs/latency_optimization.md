@@ -1,4 +1,4 @@
-# 延迟优化与实时预览性能报告（2026-12-19，2026-12-25 增补 §3.6–§3.7，2026-12-28 增补 §3.8–§3.9；2026-12-29 增补 §0 通俗版）
+# 延迟优化与实时预览性能报告（2026-12-19，2026-12-25 增补 §3.6–§3.7，2026-12-28 增补 §3.8–§3.9；2026-12-29 增补 §0 通俗版；2026-12-31 增补 §3.10 第五轮与 A/B 配对基准）
 
 本文件归档 2026-12-13 至 2026-12-19 的默认链路延迟优化、正确性审计修复、预览线程优化、噪声影响与性能验证。约束始终是：不换 IMX219、不为了精度自动降 30 fps、保持默认 3 路 pipeline、5 mm 点云、检测/深度/点云输出语义不变；不提交 runs/data/models。
 
@@ -20,6 +20,7 @@
   - 2026-12-18 第二轮 `f97f5f8` vs `d187208` 同机交替 3 轮：p50 **31.084 → 27.791 ms（-10.6%）**，p95 **32.865 → 29.283 ms（-10.9%）**，mean 31.016 → 27.848 ms，回放 **32.24 → 35.91 FPS（+11.4%）**，30/30 帧 `check.frames` 完全一致。
   - 2026-12-19 审计修复后当前代码（同样 30 对、2 线程、Mac 当时仍有后台负载）：p50 **32.018 ms**，p95 **35.069 ms**，31.09 FPS；阶段 p50：rectify 0.52、sgbm 18.68、fuse 1.68、subpixel 3.36、temporal 1.76、detect 0.92、aggregate 4.25、depth 0.33。绝对毫秒受 Mac 后台负载影响，比较用同机 A/B。
   - 2026-12-28 第四轮（§3.8，subpixel 零拷贝 + temporal 省拷贝）：Pi 2 线程交替 A/B p50 **116.12→115.31 ms**（truth_075）/ **113.83→112.82 ms**（wall_174），30/30 逐帧等价；Mac 离线未复测，待上线补同命令 A/B。新增的 IMU 姿态估计与语义 SLAM 都是可选独立进程，默认不启动、不改默认管线。
+  - 2026-12-31 第五轮（§3.10，SGBM/聚合/时域/点云/融合包装 + A/B 配对基准）：Pi 2 线程 truth_075 5 对 A/B p50 **137.60→116.18 ms**、p95 **155.61→124.99 ms**、FPS **7.25→8.57**，5/5 帧同向改善、4 份指纹逐位一致，但轮次间系统漂移较大（基线两轮 p50 157.5/117.7 ms），**不能把 15.6% 当作稳态收益**；点云路径 4 对 A/B p50 **40.45→39.33 ms**、p95 **44.75→41.32 ms**，4/4 帧改善且逐位一致。Mac 离线，待上线后按 `docs/AB_BENCHMARK.md` 跑同命令配对 A/B 后再定最终结论。
 - **2026-12-28 证据项优化（§3.9）**：
   - ZMQ 接收端默认 `drain_latest`（清空已到达积压、只配对最新完整帧，旧帧计入 `PairingStats.discarded`；`--no-drain-latest` 可关）。Pi 环回、30 fps 推流 + 模拟 ~20 fps 慢消费（每对 45 ms）8 s：收包时刻相对采集的年龄 p50 **1238→22 ms**、p95 **2010→36 ms**，处理完后 p50 **1284→67 ms**、p95 **2055→81 ms**；推流/配对不丢整对。
   - Pi libcamera `SyncMode`（左目 Server=1/右目 Client=2，`SyncFrames=100`）作为可选同步模式并写入 `configs/pi_stream640_live.yaml`：30 s 同机 A/B（各 900 对、0 掉帧、30.0 fps）skew 中位 **-0.098→-0.017 ms**、p90 **-0.091→0.019 ms**、p95 **-0.090→0.020 ms**；90 s 默认 live 配置生产服务（同时推流）2700 对 0 掉帧、30.0 fps，skew 中位 -0.017 ms、p95 0.028 ms。
@@ -37,6 +38,7 @@
   - **未达到 Mac 上 30 fps 的原因**：Mac M2 8 GB 当时 load 6–7（Safari/WebKit ~40% CPU、WindowServer ~40%、Windows App/Activity Monitor 等），单管线 process 在负载下约 32–47 ms；ROS 点云打包/发布与单管线争用 CPU。诊断：关闭 ROS 发布（publish-hz 0.01）时 node 26.30 fps / total 34.36 ms；仅 node 无 Nav2/viewer 时约 23.5 fps；完整栈约 20–21 fps。Pi 采集仍是 30 fps；瓶颈在 Mac 主机消费，不在 Pi 曝光/同步/网络。
 - **噪声没有因优化增加**：默认路径优化前后帧数组逐位一致（30/30，以及审计后默认 7 场景与 `5fee957` 0 数组差异；仅 `sgbm.meta` 新增少量键）。预览看起来“噪声多”来自场景远处的弱纹理深度（噪声随 Z² 放大）、预览色标 2–98% 自适应和 JPEG 质量 80，而不是管线改动；详见第 6 节。
 - **全量验证（2026-12-19 当时）**：Host Pi `unittest discover` **786 tests OK（skipped=1）**、Host Mac **786 tests OK（skipped=10）**；Edge Pi **307 tests OK**；当时双仓 check_docs Pi **187 refs / 0**、Mac **201 refs / 0**；2026-12-23 文档/硬件归档后 Pi check_docs **219 refs / 0**（Mac 当时不可达，待复跑）。测试覆盖 NaN/Inf/空图/边界/形状/配置/CLI/协议等。
+- **全量验证（2026-12-31 当前）**：Host Pi `unittest discover` **1059 tests OK（skipped=1，93.96 s）**；Edge unittest **543 tests OK**、pytest **914 passed / 814 subtests passed**；Mac 离线未跑。A/B 配对基准工具与文档见 §3.10 与 `docs/AB_BENCHMARK.md`。
 
 ## 2. 复现环境与命令
 
@@ -218,9 +220,63 @@ cd ../raspberry-pi
 - 安装前：systemd-timesyncd，NTP 偏移 **+48.04 ms**、jitter 47.6 ms、root distance 296 µs；RTC 与系统基本同步。
 - 安装 chrony（Debian 13 `4.6.1`，默认 `pool 2.debian.pool.ntp.org iburst`、`rtcsync`、`makestep 1 3`，自动卸载 systemd-timesyncd）后：4 个 NTP 源在线，`chronyc tracking` 显示 system time 快约 0.3–2.5 ms、RMS offset 约 **1.17 ms**（运行约 2 min 后），RTC 与系统一致；`timedatectl` 显示 NTP active。Mac 离线，Pi↔Mac 跨机对齐与 chrony 对 Mac 的效果待上线后测；回退可 `sudo apt-get install systemd-timesyncd`。
 
+### 3.10 2026-12-31 第五轮：A/B 配对基准与 SGBM/聚合/时域/点云/融合包装微优化
+
+约束不变：不换 IMX219、不为了精度降 30 fps、默认管线输出逐位一致、不提交 runs/data/models。基线为 `803d0de`（A/B 工具基线；其 pipeline 代码与 `0a9872d` 相同），候选为当前工作树；A/B 工具与文档在 `c4b2797`/`803d0de`/`992a736`。
+
+#### （1）新增 A/B 配对基准
+
+- `tools/benchmark_pipeline.py` 新增 `--samples`：在原有 p50/p95/FPS 之外输出逐帧 `wall_samples_ms`/阶段 `stage_samples_ms`；`tools/benchmark_pointcloud.py` 为点云三段（`cloud_from_result`/`exclude_points_in_boxes`/`points_in_bbox`）提供同样的逐帧采样。
+- `tools/ab_benchmark.py`：对同一数据集用 `git worktree` 检出基线 ref（或直接运行候选工作树/另一 ref），交替 A-B/B-A 多轮运行 `benchmark_pipeline` / `benchmark_pointcloud`，按帧配对计算配对差值、改善/变慢计数、近似 Wilcoxon 符号秩 p 值，并比对每次运行的 `check.frames` 指纹与输入指纹；缺失配对样本、样本长度/轮数不一致直接判失败（不再静默通过）。退出码：`0` 通过、`1` 输出/输入不一致或配对证据不足、`3` 仅速度倒退、`2` 运行/配置错误。
+- 文档 `docs/AB_BENCHMARK.md` 记录用法、指标解释、退出码与“不要只看均值/单轮”的注意事项；测试 `tests/test_ab_benchmark.py` 10 项覆盖 worktree、指纹、paired 校验、错误退出等。
+
+#### （2）候选实现（全部保持默认输出逐位一致）
+
+- `pc/stereo/sgbm.py`：左目 `min_disparity==0` 时用 `np.multiply(..., dtype=float32)` 直接在还原缩放阶段预清零并跳过后续冗余清零；右目在 `min_disparity==0`、`lr_scale==1`、`int16` 连续且 `0 < num_disparities <= 2048` 时走 `uint16` 位模式快路径（`ru <= 65536-16*N` 判无效），其余情况保留原路径。**审查时发现并修复**：快路径上界原写成 `4095`，而正 `int16` 的位模式最大 32767，需 `N<=2048` 才能保证全部落在无效侧；`tests/test_sgbm_opt2.py` 覆盖 `N=2048/2064/4080` 等边界与穷举 int16 还原，9 项通过。SGBM 核心算法、参数与 LR 校验逻辑未改。
+- `pc/objects/aggregator.py`：用基于 `np.partition` 的 `_fast_median`/`_fast_median_iqr` 替代 ROI/地面点的通用分位数计算（2320 组 fuzz 与 `np.median`/`np.percentile` 逐位一致，保留 `-0.0` 等位模式）；`fit_ground_plane` 的惰性地面分支在 `_fit_plane_core` 内加 `min_inlier_ratio=0.25` 早退（仅当 `GroundPlane.is_plausible` 未被猴子补丁替换时启用，且早退只会跳过必然被 `is_plausible` 拒绝的平面）；14 个真实缓存帧 42 项对照 0 差异，500 组 fuzz 0 不一致；`tests/test_aggregator_opt3.py` 4 项回归。
+- `pc/temporal/filter.py`：平滑融合改为 `np.where(smooth, delta, out_disp)`；`hold_frames==1` 走布尔 `_held` 快路径（`_hold_any` 维护“hold 全零”不变量）；新增 `_held_mode` 在运行时切换 `hold_frames`/`warmup_frames` 时按 `hold > 0` 重建 `_held`，修复快路径与慢路径状态不同步的隐患；400 组随机属性切换 fuzz（3066 帧）对基线 0 差异；`tests/test_post_opt2.py` 增加运行时属性切换回归。
+- `pc/fuse/router.py`：`_lr_fast` 改成单次 `subtract`+原地 `abs`+`less_equal`（`|diff|<=max` 替代两侧比较，NaN/±0/±inf 等价）；800 组特殊值/非连续视图 fuzz 0 差异；`tests/test_router_opt2.py` 2 项。
+- `pc/depth/pointcloud.py`：彩色点云、体素降采样、框内点云等路径减少重复拷贝/临时数组（2026-12-30 由子智能体完成，本轮逐项复核）；`../runs/opt_20261225/host_io3/verify_pc2.py`（工作区原始证据，不入库）覆盖 654 个真实/边界用例 + 4730 fuzz 用例，全部 byte-exact；`tests/test_pointcloud_opt2.py` 覆盖。
+
+#### （3）Pi 离线 A/B（同机、交替轮次、2 线程；Mac 离线，待上线复测）
+
+- **Pipeline**（truth_075，5 对，warmup 1，repeats 2，rounds 2，out `runs/ab_20261231/pi_pipe_truth075.json`）：
+
+| 指标 | 基线 `803d0de` | 候选 | 变化 |
+|---|---:|---:|---:|
+| 逐帧配对 p50 | 137.596 ms | 116.176 ms | -15.57% |
+| p95 | 155.610 ms | 124.993 ms | -19.68% |
+| FPS | 7.25 | 8.57 | +18.13% |
+| 逐帧改善/变慢/不变 | — | 5 / 0 / 0 | Wilcoxon p≈0.04311 |
+| 输出/输入指纹 | — | 4/4 逐位一致 | — |
+
+阶段 p50（基线→候选）：rectify 6.561→5.824、sgbm 82.905→69.651、fuse 6.237→5.820、subpixel 18.708→15.933、temporal 6.320→5.132、detect 2.833→2.616、aggregate 9.929→8.114、depth 1.130→0.949。
+
+> **噪声说明**：两轮基线 p50 分别为 157.499/117.693 ms，候选为 118.218/114.134 ms。第一轮基线明显受 Pi 负载/降频漂移影响，连未改动阶段也同步变快；因此 **-15.6% 不能视为稳态真实收益**（稳态约 2–4 ms 量级），需在 Mac 干净环境用同一工具的配对结果作最终判断。
+
+- **Pointcloud**（truth_075，4 对，warmup 1，repeats 2，rounds 2，out `runs/ab_20261231/pi_cloud_truth075.json`）：
+
+| 指标 | 基线 `803d0de` | 候选 | 变化 |
+|---|---:|---:|---:|
+| 逐帧配对 p50 | 40.446 ms | 39.332 ms | -2.75% |
+| p95 | 44.748 ms | 41.315 ms | -7.67% |
+| FPS | 24.37 | 25.56 | +4.9% |
+| 逐帧改善/变慢/不变 | — | 4 / 0 / 0 | Wilcoxon p≈0.06789 |
+| 输出/输入指纹 | — | 4/4 逐位一致 | — |
+
+阶段 p50：`cloud_from_result` 35.478→34.697、`exclude_points_in_boxes` 3.740→3.467、`points_in_bbox` 1.002→1.102 ms。基线轮次 p50 40.443/40.449、候选 38.952/39.712 ms，较 pipeline 稳定；这是小规模 truth_075 配置，真实 5 mm 点云收益仍以 Mac 大场景 A/B 为准。
+
+#### （4）验证
+
+- 聚焦测试：`test_sgbm_opt2`、`test_pointcloud_opt2`、`test_aggregator_opt/opt2/opt3`、`test_post_opt/opt2`、`test_post_fix`、`test_fuse_opt`、`test_router_opt2`、`test_ab_benchmark` 等 184+ 项通过（Pi 上按文档限制 OpenCV/OpenMP 线程）；`test_ab_benchmark` 10 项。
+- 全量测试（Pi，2026-12-31）：Host **1059 tests OK（skipped=1，93.96 s）**；Edge unittest **543 tests OK**、pytest **914 passed / 814 subtests**；Mac 离线未跑。
+- 等价性证据：真实帧/fuzz 逐位对比见各节；A/B 运行 `check.frames` 4/4 一致。所有候选改动均不改变默认配置输出语义；未引入任何以精度换速度的默认开关。
+
 ## 4. 延迟分项与性能瓶颈
 
 ### 4.1 离线阶段 p50（Mac，30 对，2 线程）
+
+> 第五轮（2026-12-31）新增的 Pi A/B 与逐帧配对证据见 §3.10；Mac 离线，Mac 上同类 A/B 待上线补跑。
 
 | 阶段 | `d187208` → `f97f5f8` (ms) | 2026-12-19 当前代码（Mac 有后台负载）(ms) |
 |---|---:|---:|
@@ -297,3 +353,4 @@ SGBM 仍是单项最大（约 55–58%）；第二轮 3.29 ms 的下降主要来
 - 异步预览会丢旧帧以保持最新（队列 1），不补播；预览线程错误仍会使节点退出并打印 stderr。
 - 输出逐字节一致性测试基于现有真实数据与边界 fuzz；NumPy 未来若改变分位数/稳定排序内部实现，需要重跑本归档列出的测试。
 - 2026-12-28/29 证据项（ZMQ drain_latest、libcamera SyncMode、chrony、ROI/点云档位）均在 Pi 上实测；Mac 离线期间仍未做：Mac 全量/check_docs、第四轮 Mac A/B、真 ROS 2 launch smoke（imu/semantic/viewer）、IMU 与相机 30 fps 并发带载、chrony 跨机、真实运动/实车、语义真 bench ATE、MD-AT8236 上电。
+- 2026-12-31 第五轮（§3.10）的 A/B 配对工具已在 Pi 实跑（pipeline 5 对、pointcloud 4 对，逐位一致），但 Pi 本轮负载/降频漂移明显（基线两轮 p50 157.5/117.7 ms），**不能把 15.6% 当作稳态收益**；Mac 上线后需按 `docs/AB_BENCHMARK.md` 在干净环境跑同机配对 A/B（pipeline + pointcloud），并补 Host Mac 全量测试与 `check_docs`。

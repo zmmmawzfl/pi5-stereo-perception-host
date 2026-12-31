@@ -351,6 +351,67 @@ class TestTemporalRound2(unittest.TestCase):
                     r_new.source[...] = 7
         return new, ref
 
+    def test_runtime_attribute_switches_match_reference(self):
+        # Runtime changes to hold_frames (e.g. 2->1 or 1->2->1) and to
+        # warmup_frames (which can make warm fall back to False) must not leave
+        # the hold_frames==1 bool fast-path cache out of sync with _hold.
+        rng = np.random.default_rng(2310)
+        h, w = 15, 21
+        frames = []
+        for i in range(30):
+            disp = rng.normal(4.0, 1.5, (h, w)).astype('f4')
+            disp[rng.random((h, w)) < 0.08] = np.nan
+            valid = rng.random((h, w)) < 0.65
+            source = None if i % 4 == 0 else rng.integers(0, 3, (h, w), np.uint8)
+            frames.append((disp, valid, source))
+        schedules = [
+            {'hold': [2, 2, 2, 1, 1, 1, 1, 1, 1, 1] * 3,
+             'warm': [1] * 30},
+            {'hold': [1, 1, 1, 2, 2, 2, 1, 1, 1, 1] * 3,
+             'warm': [1] * 30},
+            {'hold': [2, 2, 1, 2, 1, 0, 1, 0, 2, 1] * 3,
+             'warm': [1] * 30},
+            {'hold': [1, 2, 1, 2, 1, 2, 1, 2, 1, 2] * 3,
+             'warm': [2, 2, 2, 1, 1, 3, 3, 3, 1, 1] * 3},
+            {'hold': [1, 1, 1, 1, 1, 1, 1, 1, 1, 1] * 3,
+             'warm': [1, 1, 3, 3, 3, 3, 1, 1, 1, 4] * 3},
+        ]
+        for sched in schedules:
+            ref = _RefTemporalDisparityFilter(alpha=0.4, warmup_frames=1,
+                                              max_gap=2, jump_reset_px=1.5,
+                                              hold_frames=sched['hold'][0])
+            new = TemporalDisparityFilter(alpha=0.4, warmup_frames=1,
+                                          max_gap=2, jump_reset_px=1.5,
+                                          hold_frames=sched['hold'][0])
+            for i, (disp, valid, source) in enumerate(frames):
+                hold = sched['hold'][i]
+                warmup = sched['warm'][i]
+                ref.hold_frames = hold
+                new.hold_frames = hold
+                ref.warmup_frames = warmup
+                new.warmup_frames = warmup
+                r_ref = ref.update(disp.copy(), valid.copy(),
+                                   None if source is None else source.copy(),
+                                   pair_id=i)
+                r_new = new.update(disp, valid, source, pair_id=i)
+                msg = f'hold={hold} warmup={warmup} frame={i}'
+                for field in ('warm', 'reset', 'frames', 'filled_px',
+                              'smoothed_px', 'changed_px'):
+                    self.assertEqual(getattr(r_new, field),
+                                     getattr(r_ref, field),
+                                     msg=f'{msg} {field}')
+                _same_array(self, r_new.disp, r_ref.disp, msg=msg)
+                _same_array(self, r_new.valid, r_ref.valid, msg=msg)
+                if r_ref.source is None or r_new.source is None:
+                    self.assertIs(r_new.source, r_ref.source, msg=msg)
+                else:
+                    _same_array(self, r_new.source, r_ref.source, msg=msg)
+                _same_array(self, new._hold, ref._hold, msg=msg)
+                _same_array(self, new._prev_disp, ref._prev_disp, msg=msg)
+            self.run_pair(dict(alpha=0.4, warmup_frames=1, max_gap=2,
+                               jump_reset_px=1.5, hold_frames=1),
+                          frames, list(range(30)))
+
     def test_nan_jump_branch_and_jump_edges(self):
         rng = np.random.default_rng(2301)
         h, w = 13, 19

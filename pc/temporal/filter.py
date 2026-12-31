@@ -77,6 +77,14 @@ class TemporalDisparityFilter:
         self._hold: Optional[np.ndarray] = None
         self._frames = 0
         self._last_pair_id: Optional[int] = None
+        # 上一帧是否有补洞像素（维护 _hold 全零不变量，省掉无效清零）。
+        self._hold_any = False
+        # hold_frames==1 的快速路径：用 bool 缓冲记录上一帧的 can_hold，
+        # 避免每帧对 int32 _hold 做整幅读改写。
+        self._held: Optional[np.ndarray] = None
+        # _held 只在 hold_frames==1 且 warm 稳态下有意义；记录它对应的快速
+        # 路径，属性在运行中被改写（或 warm 状态回退）时用 _hold>0 重建。
+        self._held_mode: Optional[int] = None
         # 仅用于帧内计算的复用缓冲（不保存任何历史语义，也不暴露给返回数组）。
         self._scratch: dict[str, np.ndarray] = {}
 
@@ -89,6 +97,9 @@ class TemporalDisparityFilter:
         self._prev_valid = None
         self._prev_source = None
         self._hold = None
+        self._hold_any = False
+        self._held = None
+        self._held_mode = None
         self._frames = 0
         self._last_pair_id = None
 
@@ -143,13 +154,20 @@ class TemporalDisparityFilter:
 
         if self._prev_disp is None:
             self._hold = np.zeros(disp.shape, dtype=np.int32)
+            self._hold_any = False
+            held = self._buf("held", disp.shape, bool)
+            held.fill(False)
+            self._held = held
+            self._held_mode = None
             out_disp = cur_disp
             out_valid = cur_valid
             out_source = None if source is None else source.copy()
             filled = smoothed = changed = 0
         elif not warm:
-            self._hold[cur_valid] = 0
-            self._hold[~cur_valid] = 0
+            if self._hold_any:
+                self._hold.fill(0)
+                self._hold_any = False
+            self._held_mode = None
             out_disp = cur_disp
             out_valid = cur_valid
             out_source = None if source is None else source.copy()
@@ -248,7 +266,10 @@ class TemporalDisparityFilter:
                 np.multiply(out_disp, alpha, out=delta)
                 np.multiply(prev_disp, one_minus_alpha, out=tmp)
                 np.add(delta, tmp, out=delta)
-                np.copyto(out_disp, delta, where=smooth)
+                # 掩码密度约 50% 时 np.copyto(where=...) 逐元素散写远慢于
+                # np.where 新建数组（~0.6ms vs ~1.6ms），且 out_disp 本就是本帧
+                # 私有数组、返回值允许重新绑定；逐像素选择结果与 copyto 相同。
+                out_disp = np.where(smooth, delta, out_disp)
             else:
                 out_disp[smooth] = (
                     alpha * out_disp[smooth] + one_minus_alpha * prev_disp[smooth]
@@ -260,29 +281,60 @@ class TemporalDisparityFilter:
             # prev_ok & ~cur_valid == prev_ok ^ both（both 是 prev_ok 的子集），
             # 省掉 ~cur_valid 与一次 AND；结果写回已消费的 both 缓冲。
             np.logical_xor(prev_ok, both, out=both)
-            np.less(hold, self.hold_frames, out=prev_ok)
-            np.logical_and(both, prev_ok, out=both)
-            can_hold = both
-            filled = int(np.count_nonzero(can_hold))
-            if filled:
-                # 少量补洞时布尔索引 scatter 反而比全幅 where/logical_or 慢，且
-                # in-place copyto 省掉全幅新数组；out_disp/out_source 是本帧私有数组，
-                # 与内部 prev 状态及输入均不共享内存。
-                np.copyto(out_disp, prev_disp, where=can_hold)
-                np.logical_or(out_valid, can_hold, out=out_valid)
-                if out_source is not None and prev_source is not None:
-                    np.copyto(out_source, prev_source, where=can_hold)
-                if filled * 4 < n:
-                    old = hold[can_hold].copy()
+            if self.hold_frames == 1:
+                # hold 只可能是 0/1：can_hold = prev_ok & ~cur_valid & ~held，
+                # 用上一帧的 bool held 缓冲代替整幅 int32 读取；hold = can_hold
+                # 用一次 copyto 写出，省掉散点 gather/scatter 与全零填充。
+                held = self._held
+                if self._held_mode != 1 or held is None or held.shape != shape:
+                    # hold_frames 可能在运行时被切换（或 warm 状态回退后重新
+                    # 进入稳态）；此时缓存 held 可能与 _hold 不一致，按旧逻辑
+                    # 的 can_hold 条件 hold < 1 重建为 hold > 0。
+                    held = self._buf("held", shape, bool)
+                    np.greater(hold, 0, out=held)
+                    self._held = held
+                    self._held_mode = 1
+                np.logical_not(held, out=prev_ok)
+                np.logical_and(both, prev_ok, out=held)
+                filled = int(np.count_nonzero(held))
+                if filled:
+                    # in-place copyto 省掉全幅新数组；out_disp/out_source 是本帧私有
+                    # 数组，与内部 prev 状态及输入均不共享内存。
+                    np.copyto(out_disp, prev_disp, where=held)
+                    np.logical_or(out_valid, held, out=out_valid)
+                    if out_source is not None and prev_source is not None:
+                        np.copyto(out_source, prev_source, where=held)
+                    np.copyto(hold, held)
+                    self._hold_any = True
+                elif self._hold_any:
                     hold.fill(0)
-                    hold[can_hold] = old + 1
-                else:
-                    hold[can_hold] += 1
-                    np.logical_not(can_hold, out=prev_ok)
-                    hold[prev_ok] = 0
+                    self._hold_any = False
             else:
-                hold.fill(0)
-        else:
+                self._held_mode = None
+                np.less(hold, self.hold_frames, out=prev_ok)
+                np.logical_and(both, prev_ok, out=both)
+                can_hold = both
+                filled = int(np.count_nonzero(can_hold))
+                if filled:
+                    np.copyto(out_disp, prev_disp, where=can_hold)
+                    np.logical_or(out_valid, can_hold, out=out_valid)
+                    if out_source is not None and prev_source is not None:
+                        np.copyto(out_source, prev_source, where=can_hold)
+                    if filled * 4 < n:
+                        old = hold[can_hold].copy()
+                        hold.fill(0)
+                        hold[can_hold] = old + 1
+                    else:
+                        hold[can_hold] += 1
+                        np.logical_not(can_hold, out=prev_ok)
+                        hold[prev_ok] = 0
+                    self._hold_any = True
+                elif self._hold_any:
+                    hold.fill(0)
+                    self._hold_any = False
+        elif self._hold_any:
+            self._held_mode = None
             hold.fill(0)
+            self._hold_any = False
 
         return filled, smoothed, changed, out_disp, out_valid, out_source

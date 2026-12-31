@@ -48,13 +48,18 @@ def colored_pointcloud(
     cx, cy = calib.cx, calib.cy
     disp = fused.disp[::stride, ::stride]
     valid = fused.valid[::stride, ::stride] & (disp > 0)
-    Z = f * calib.baseline_m / disp[valid]
-    near = Z <= max_depth_m
-    # 把距离筛选映回采样网格，只对最终保留的像素求 X/Y 和提取颜色。
-    keep = np.zeros_like(valid)
-    keep[valid] = near
-    Z = Z[near]
+    # 整幅采样网格上一次掩码除法求 Z（无效像素填 +inf），再用 valid & (Z<=max)
+    # 直接得到最终掩码：省掉 disp[valid] gather、keep 分配与回写。逐元素运算与
+    # 旧实现 f * baseline / disp[valid] 相同，dtype 保持原语义（Python float 与
+    # 浮点数组按 NEP50 取数组 dtype，整型视差结果为 float64），因此逐位一致。
+    fb = f * calib.baseline_m
+    z_dtype = disp.dtype if np.issubdtype(disp.dtype, np.floating) else np.float64
+    Zf = np.full(disp.shape, np.inf, dtype=z_dtype)
+    np.divide(fb, disp, out=Zf, where=valid)
+    keep = valid & (Zf <= max_depth_m)
+    flat = np.flatnonzero(keep)
     hp, wp = keep.shape
+    Z = Zf.reshape(-1)[flat]
     # 快速路径：一次 flatnonzero 同时得到采样网格的行/列，颜色按采样网格的
     # 线性索引 take（连续 gather，比 3D 布尔索引快数倍）。与旧表达式
     # xs[keep]/ys[keep]、left[::stride, ::stride][keep] 的顺序和数值逐位一致；
@@ -70,13 +75,11 @@ def colored_pointcloud(
         and left_bgr.flags["C_CONTIGUOUS"]
     )
     if fast:
-        flat = np.flatnonzero(keep)
         if not flat.size:
             ys = xs = np.empty(0, dtype=np.int64)
             colors = left_bgr.reshape(-1, 3).take(flat, axis=0)
         elif stride == 1:
-            ys = flat // w
-            xs = flat - ys * w
+            ys, xs = np.divmod(flat, w)
             colors = left_bgr.reshape(-1, 3).take(flat, axis=0)
         else:
             ys_s, xs_s = np.divmod(flat, wp)
@@ -90,15 +93,25 @@ def colored_pointcloud(
             xs = xs + xo
         if yo:
             ys = ys + yo
-        X = (xs - cx) * Z / f
-        Y = (ys - cy) * Z / f
+        # 直接写入 (N,3) 输出列：X/Y 的 float64 中间结果在最后一次除法时一并
+        # 转成 float32（与原 (xs-cx)*Z/f 的 float64 结果再 stack 转 float32 逐位
+        # 相同），省掉 X/Y 的 float32 中间缓冲与 stack 拷贝。
+        n = len(Z)
+        points = np.empty((n, 3), dtype=np.float32)
+        t = xs - cx
+        np.multiply(t, Z, out=t)
+        np.divide(t, f, out=points[:, 0])
+        t = ys - cy
+        np.multiply(t, Z, out=t)
+        np.divide(t, f, out=points[:, 1])
+        points[:, 2] = Z
     else:
         ys, xs = np.broadcast_arrays(*np.ogrid[0:h:stride, 0:w:stride])
         xo, yo = int(x_offset), int(y_offset)
         X = (xs[keep] + xo - cx) * Z / f
         Y = (ys[keep] + yo - cy) * Z / f
         colors = left_bgr[::stride, ::stride][keep].reshape(-1, 3)
-    points = np.stack((X, Y, Z), axis=1, dtype=np.float32)
+        points = np.stack((X, Y, Z), axis=1, dtype=np.float32)
     if voxel_size_m and voxel_size_m > 0:
         points, colors = voxel_downsample(points, colors, voxel_size_m)
     return points, colors
@@ -113,7 +126,8 @@ def voxel_downsample(
     排序键优先打包成 int32 混合进制（三轴跨度乘积 < 2^31，radix 4 趟），其次
     int64 21-bit 打包（8 趟），更宽范围/非有限值回退 lexsort；三档都保持与
     (x,y,z) 字典序一致的稳定排序，因此体素顺序、组内 float32 累加次序与输出
-    逐位不变。
+    逐位不变。所有规模统一走“单点组直取 + 多点组 reduceat”路径（实测 n=2k
+    起就比逐组 reduceat 快，且单点组经 fallback 的 sNaN quiet 语义保持一致）。
     """
     pts = np.asarray(points, dtype=np.float32)
     cols = np.asarray(colors, dtype=np.uint8)
@@ -203,14 +217,6 @@ def voxel_downsample(
     counts[-1] = n - starts[-1]
     po = pts.take(order, axis=0)
     co = cols.take(order, axis=0)
-    if n < 50000:
-        # 小点云按原路径逐体素 reduceat；新路径的固定开销在这里不划算。
-        counts_f = counts.astype(np.float64)
-        psum = np.add.reduceat(po, starts, axis=0).astype(np.float64)
-        csum = np.add.reduceat(co, starts, axis=0, dtype=np.float64)
-        out_points = (psum / counts_f[:, None]).astype(np.float32)
-        out_colors = np.clip(np.rint(csum / counts_f[:, None]), 0, 255).astype(np.uint8)
-        return out_points, out_colors
     # 多数体素只有一个点（5 mm 实测 ~84%）：单点组直接取排序后的原值/原色，
     # 只对多点组做连续 gather + reduceat；单点组结果与原值逐位相同。
     multi = counts != 1
@@ -228,9 +234,11 @@ def voxel_downsample(
         out_points = (out_points.astype(np.float64) / 1.0).astype(np.float32)
     idx_m = np.flatnonzero(multi)
     cnt_m = counts[idx_m]
+    # 多点组在排序数组里是连续区间；布尔掩码一次展开后 flatnonzero 即位置。
+    # （曾试过 arange+repeat(区间偏移) 直接拼位置：单点组占 90% 的帧略快，
+    # 但多点组过半的帧明显更慢，整体 A/B 无稳定收益，故保留原写法。）
     elem_m = np.repeat(multi, counts)
     mp = np.flatnonzero(elem_m)
-    # 多点组在排序数组里连续；用整型位置 take（而非布尔掩码索引）更快。
     pm = po.take(mp, axis=0)
     cm = co.take(mp, axis=0)
     starts_el = np.cumsum(cnt_m) - cnt_m
@@ -323,23 +331,43 @@ def exclude_points_in_boxes(
         return pts.copy(), cols.copy()
     z = pts[:, 2].astype(np.float64, copy=False)
     front = z > 1e-6
+    n = len(pts)
+    all_front = bool(front.all())
     # 先对全体点算 u/v（整块连续运算；旧写法对 front 子集做布尔 gather/scatter，
-    # 172k 点时反而慢 3 倍），再把非 front 点覆盖回旧语义的 -1.0。
-    # 乘法仍保持 float32（focal_px 为 Python float，NEP50 下与 float32 数组相乘
-    # 仍为 float32）、除法与加法为 float64，与旧表达式逐位一致。
+    # 172k 点时反而慢 3 倍）。乘法保持 float32（focal_px 为 Python float，NEP50
+    # 下与 float32 数组相乘仍为 float32）、除法与加法为 float64；u/v 原地完成
+    # 除法与加法，少两次 float64 整块分配，与旧表达式逐位一致。
+    fu = calib.focal_px * pts[:, 0]
+    fv = calib.focal_px * pts[:, 1]
     with np.errstate(divide="ignore", invalid="ignore"):
-        u = calib.focal_px * pts[:, 0] / z + calib.cx
-        v = calib.focal_px * pts[:, 1] / z + calib.cy
-    u[~front] = -1.0
-    v[~front] = -1.0
-    keep = np.ones(len(pts), dtype=bool)
+        u = fu / z
+        v = fv / z
+    u += calib.cx
+    v += calib.cy
+    if not all_front:
+        u[~front] = -1.0
+        v[~front] = -1.0
+    # 逐框比较用两块预分配 bool 缓冲原地做 &，避免每框 5–7 个临时 bool 数组；
+    # 命中的点直接 keep[mask]=False（掩码写回），代替 ~inside 与 keep&=~inside。
+    # 真实点云（z>0）全部是 front，此时省掉逐框的 front 与运算。
+    keep = np.ones(n, dtype=bool)
+    msk = np.empty(n, dtype=bool)
+    tmp = np.empty(n, dtype=bool)
     m = float(margin_px)
     for box in boxes_xyxy:
         x1, y1, x2, y2 = (float(val) for val in box)
         x1, x2 = min(x1, x2), max(x1, x2)
         y1, y2 = min(y1, y2), max(y1, y2)
-        inside = front & (u >= x1 - m) & (u <= x2 + m) & (v >= y1 - m) & (v <= y2 + m)
-        keep &= ~inside
+        np.greater_equal(u, x1 - m, out=msk)
+        np.less_equal(u, x2 + m, out=tmp)
+        msk &= tmp
+        np.greater_equal(v, y1 - m, out=tmp)
+        msk &= tmp
+        np.less_equal(v, y2 + m, out=tmp)
+        msk &= tmp
+        if not all_front:
+            msk &= front
+        keep[msk] = False
     # 框没删点（常见）时整块拷贝即可；否则 flatnonzero + take 比布尔行索引快，
     # 且同样返回新的独立数组（不再多做一次 .copy()）。
     idx = np.flatnonzero(keep)

@@ -248,13 +248,12 @@ class FuseRouter:
                 bufs.diff64 = np.empty((h, w), dtype=np.float64)
             diff = bufs.diff64
         np.subtract(left_disp, d_r, out=diff)
+        # |diff| <= lr_max_diff 与 (diff <= max 且 diff >= -max) 在 IEEE 浮点上
+        # 逐值等价（NaN、±0、±inf 均一致）；先取绝对值再比较只需一次比较掩码，
+        # 少两遍布尔数组读写。diff 是线程私有 scratch，可原地取绝对值。
+        np.abs(diff, out=diff)
         ok = np.empty((h, w), dtype=np.bool_)
-        # |diff| <= lr_max_diff 等价于 diff <= lr_max_diff 且 diff >= -lr_max_diff
-        # （NaN 两边皆 False，-0.0 与 ±inf 也一致），省掉 abs 对整图的读写。
-        # tmp_b 已被 evaluated 消费完，复用作第二次比较的临时掩码。
         np.less_equal(diff, self.lr_max_diff, out=ok)
-        np.greater_equal(diff, -self.lr_max_diff, out=bufs.tmp_b)
-        np.logical_and(ok, bufs.tmp_b, out=ok)
         np.logical_and(ok, v_r, out=ok)
         np.logical_and(ok, evaluated, out=ok)
         return ok, evaluated, True

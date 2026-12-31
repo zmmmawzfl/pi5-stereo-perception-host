@@ -144,9 +144,9 @@ data/         本地录制（不入库）
 - [接口与数据契约](docs/interfaces.md)：坐标、消息、JSON、PLY。
 - [运行手册](docs/runbook.md)：最短链路、排障、测量命令。
 - [工具说明](docs/TOOLS.md)：ROR/SOR、运动速度、离线 skew。
-- [A/B 基准](docs/AB_BENCHMARK.md)：同机交替、逐帧配对、逐位输出的管线/点云性能验收（2026-12-30）。
+- [A/B 基准](docs/AB_BENCHMARK.md)：同机交替、逐帧配对、逐位输出的管线/点云性能验收（2026-12-30 建立，2026-12-31 加固配对样本校验）。
 - [模型说明](models/README.md)：YOLO 模型文件、哈希与限制。
-- [延迟优化归档](docs/latency_optimization.md)：2026-12-13～12-29 多轮优化 + 2026-12-25 点云体素/覆盖率/相机去重复拷贝/subpixel mapx/LR 一致性 + 2026-12-28 第四轮 subpixel/temporal 零拷贝与证据项（ZMQ `drain_latest`、libcamera SyncMode、ROI/点云体素、chrony）的改前/改后数据、逐位验证、被否决方案与测试记录。
+- [延迟优化归档](docs/latency_optimization.md)：2026-12-13～12-31 多轮优化 + 2026-12-25 点云体素/覆盖率/相机去重复拷贝/subpixel mapx/LR 一致性 + 2026-12-28 第四轮 subpixel/temporal 零拷贝与证据项（ZMQ `drain_latest`、libcamera SyncMode、ROI/点云体素、chrony）+ 2026-12-31 第五轮 A/B 配对基准与 SGBM/聚合/时域/点云/融合包装微优化的改前/改后数据、逐位验证、被否决方案与测试记录。
 
 ## 已知限制
 

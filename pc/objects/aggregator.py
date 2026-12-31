@@ -30,6 +30,9 @@ from shared.config import ObjectConfig
 # --------------------------------------------------------------------------- #
 # 支撑平面
 # --------------------------------------------------------------------------- #
+_GROUND_MIN_INLIER_RATIO = 0.25
+
+
 @dataclass
 class GroundPlane:
     """Y = p*X + q*Z + r 形式（相机坐标系，Y 向下）。"""
@@ -50,7 +53,7 @@ class GroundPlane:
             abs(self.p) < 0.5
             and abs(self.q) < 0.5
             and self.r > 0.02
-            and self.inlier_ratio >= 0.25
+            and self.inlier_ratio >= _GROUND_MIN_INLIER_RATIO
             and self.rms_m < 0.08
         )
 
@@ -63,6 +66,9 @@ class GroundPlane:
             "rms_m": self.rms_m,
             "n_points": self.n_points,
         }
+
+
+_GROUND_IS_PLAUSIBLE_ORIGINAL = GroundPlane.is_plausible
 
 
 # RANSAC 假设索引缓存：只缓存常见规模，避免异常大的调用占用内存。
@@ -199,8 +205,14 @@ def _fit_plane_core(
     idxs: np.ndarray,
     n_hyp: int,
     thresh_m: float,
+    min_inlier_ratio: float = 0.0,
 ) -> Optional[GroundPlane]:
-    """已抽样点的 RANSAC 核心：预测、内点计数、首个最大值选择与最小二乘精修。"""
+    """已抽样点的 RANSAC 核心：预测、内点计数、首个最大值选择与最小二乘精修。
+
+    ``min_inlier_ratio`` > 0 时，在逐假设计数后若最优内点比例已低于该值，
+    直接返回 None、跳过后面的内点掩码与最小二乘精修；调用方仅在地面判据
+    （GroundPlane.is_plausible）必然拒绝该平面时启用，输出与完整计算一致。
+    """
     if n_hyp <= 0:
         return None
     design = np.column_stack([x, z, np.ones(len(x))])
@@ -227,21 +239,34 @@ def _fit_plane_core(
     pred = np.empty(m, dtype=np.float64)
     tmp = np.empty(m, dtype=np.float64)
     hit = np.empty(m, dtype=bool)
-    for k in range(n_hyp):
-        if not ok[k]:
-            continue
-        c0, c1, c2 = coefs[k]
+    # 把系数转为 Python float、ufunc 绑定为局部名，减少 Python/NumPy 调度开销；
+    # 每元素运算顺序与上面完全相同，结果逐位一致。
+    mul = np.multiply
+    add = np.add
+    sub = np.subtract
+    ab = np.abs
+    le = np.less_equal
+    nz = np.count_nonzero
+    ok_list = ok.tolist()
+    triples = [
+        (k, c0, c1, c2)
+        for k, (c0, c1, c2) in enumerate(coefs.tolist())
+        if ok_list[k]
+    ]
+    for k, c0, c1, c2 in triples:
         # 与旧的二维广播表达式逐元素、同顺序的 float64 运算。
-        np.multiply(c0, x, out=pred)
-        np.multiply(c1, z, out=tmp)
-        np.add(pred, tmp, out=pred)
-        np.add(pred, c2, out=pred)
-        np.subtract(y, pred, out=pred)
-        np.abs(pred, out=pred)
-        np.less_equal(pred, thresh_m, out=hit)
-        counts[k] = int(np.count_nonzero(hit))
+        mul(c0, x, out=pred)
+        mul(c1, z, out=tmp)
+        add(pred, tmp, out=pred)
+        add(pred, c2, out=pred)
+        sub(y, pred, out=pred)
+        ab(pred, out=pred)
+        le(pred, thresh_m, out=hit)
+        counts[k] = nz(hit)
     best = int(np.argmax(counts))
     if counts[best] < 50:
+        return None
+    if min_inlier_ratio > 0.0 and int(counts[best]) / len(x) < min_inlier_ratio:
         return None
     pred_best = coefs[best, 0] * x + coefs[best, 1] * z + coefs[best, 2]
     best_inliers = np.abs(y - pred_best) <= thresh_m
@@ -459,6 +484,92 @@ def _percentile_25(values: np.ndarray) -> Any:
     return np.percentile(arr, 25)
 
 
+def _fast_median(values: np.ndarray, overwrite_input: bool = False) -> Any:
+    """与 ``np.median(values, overwrite_input=...)`` 逐位一致的 1D 快路径。
+
+    仅处理有限的 float32/float64 一维数组：对 1 个/奇数个元素取中位顺序统计量
+    （``np.median`` 经 mean 会把 -0.0 规整为 +0.0，这里显式复现）；偶数个复现
+    ``np.mean`` 在 2 元素上的求和（先加 +0.0）再除 2 的舍入。空数组、非有限值、
+    其它 dtype/维度回退到 ``np.median``，保持边界行为与告警不变。
+    """
+    arr = np.asarray(values)
+    dtype = arr.dtype
+    if dtype not in (np.dtype(np.float32), np.dtype(np.float64)) or arr.ndim != 1:
+        return np.median(arr, overwrite_input=overwrite_input)
+    n = arr.shape[0]
+    if n == 0 or not np.isfinite(arr).all():
+        return np.median(arr, overwrite_input=overwrite_input)
+    zero = dtype.type(0.0)
+    if n == 1:
+        value = dtype.type(arr[0])
+        return dtype.type(value + zero) if value == 0 else value
+    work = arr if (overwrite_input and arr.flags.c_contiguous) else arr.copy()
+    mid = n // 2
+    if n & 1:
+        work.partition(mid)
+        value = dtype.type(work[mid])
+        return dtype.type(value + zero) if value == 0 else value
+    work.partition((mid - 1, mid))
+    left = dtype.type(work[mid - 1])
+    right = dtype.type(work[mid])
+    return dtype.type((zero + left + right) / dtype.type(2))
+
+
+def _fast_median_iqr(
+    values: np.ndarray, overwrite_input: bool = False
+) -> Optional[Tuple[Any, float]]:
+    """一次 partition 同时求 ``np.median`` 与 ``_percentile_iqr``（逐位一致）。
+
+    只处理有限的 float32/float64 一维数组；其它情况返回 None，由调用方走
+    ``np.median`` / ``_percentile_iqr`` 原路径（含空/非有限/整数等边界）。
+    """
+    arr = np.asarray(values)
+    dtype = arr.dtype
+    if dtype not in (np.dtype(np.float32), np.dtype(np.float64)) or arr.ndim != 1:
+        return None
+    n = arr.shape[0]
+    if n == 0 or not np.isfinite(arr).all():
+        return None
+    zero = dtype.type(0.0)
+    if n == 1:
+        value = dtype.type(arr[0])
+        median = dtype.type(value + zero) if value == 0 else value
+        return median, 0.0
+    specs = []
+    for qv in (dtype.type(0.25), dtype.type(0.75)):
+        pos = dtype.type(n - 1) * qv
+        lo = int(pos)
+        specs.append((lo, min(lo + 1, n - 1), dtype.type(pos - dtype.type(lo))))
+    mid = n // 2
+    kth = {k for lo, hi, _ in specs for k in (lo, hi)}
+    if n & 1:
+        kth.add(mid)
+    else:
+        kth.update((mid - 1, mid))
+    work = arr if (overwrite_input and arr.flags.c_contiguous) else arr.copy()
+    work.partition(sorted(kth))
+    if n & 1:
+        value = dtype.type(work[mid])
+        median = dtype.type(value + zero) if value == 0 else value
+    else:
+        left_mid = dtype.type(work[mid - 1])
+        right_mid = dtype.type(work[mid])
+        median = dtype.type((zero + left_mid + right_mid) / dtype.type(2))
+    half = dtype.type(0.5)
+    one = dtype.type(1)
+    qvals = []
+    for lo, hi, t in specs:
+        left = dtype.type(work[lo])
+        right = dtype.type(work[hi])
+        diff = dtype.type(right - left)
+        if t >= half:
+            value = dtype.type(right - diff * (one - t))
+        else:
+            value = dtype.type(left + diff * t)
+        qvals.append(value)
+    return median, float(qvals[1] - qvals[0])
+
+
 def _as_bool_mask(mask: np.ndarray) -> np.ndarray:
     """把 valid 统一为 bool 语义；正常 bool 零拷贝，非 bool 按真值转换。"""
     if mask.dtype == np.bool_:
@@ -520,6 +631,7 @@ class ObjectAggregator:
         n_hyp = int(iters)
         if (
             fit_ground_plane is _FIT_GROUND_PLANE_ORIGINAL
+            and GroundPlane.is_plausible is _GROUND_IS_PLAUSIBLE_ORIGINAL
             and n_hyp > 0
             and n_hyp <= _HYP_CACHE_MAX_ITERS
             and fused.valid.dtype == np.bool_
@@ -596,7 +708,10 @@ class ObjectAggregator:
         x = np.ascontiguousarray(X, dtype=np.float64)
         y = np.ascontiguousarray(Y, dtype=np.float64)
         z = np.ascontiguousarray(Z, dtype=np.float64)
-        return _fit_plane_core(x, y, z, idxs, n_hyp, self.cfg.ransac_thresh_m)
+        return _fit_plane_core(
+            x, y, z, idxs, n_hyp, self.cfg.ransac_thresh_m,
+            min_inlier_ratio=_GROUND_MIN_INLIER_RATIO,
+        )
 
     # ---- 主流程 ------------------------------------------------------ #
     def aggregate(
@@ -607,6 +722,7 @@ class ObjectAggregator:
     ) -> AggregateResult:
         h, w = fused.disp.shape
         f = self.calib.focal_px
+        fb = f * self.calib.baseline_m
         cx, cy = self.calib.cx, self.calib.cy
         valid_mask = _as_bool_mask(fused.valid)
         plane = self.fit_ground(fused)
@@ -662,23 +778,30 @@ class ObjectAggregator:
                     }
                 )
                 continue
-            d_med = float(np.median(roi_disp))
+            d_med = float(_fast_median(roi_disp, overwrite_input=True))
             if not np.isfinite(d_med) or d_med <= 0:
                 skipped.append({"class": d.class_name, "reason": "bad_disparity"})
                 continue
-            Z = f * self.calib.baseline_m / d_med
+            Z = fb / d_med
             if not np.isfinite(Z):
                 skipped.append({"class": d.class_name, "reason": "bad_disparity"})
                 continue
             # roi_disp 此后不再使用：原地 max/div 与旧表达式逐位一致，少两次分配。
             np.maximum(roi_disp, 1e-6, out=roi_disp)
-            np.divide(f * self.calib.baseline_m, roi_disp, out=roi_disp)
+            np.divide(fb, roi_disp, out=roi_disp)
             roi_depth = roi_disp
-            z_med = float(np.median(roi_depth))
-            depth_mad = float(
-                np.median(np.abs(roi_depth - z_med), overwrite_input=True)
-            )
-            depth_iqr = _percentile_iqr(roi_depth)
+            # 深度、MAD、IQR 都只依赖元素的多重集，先原地取中位与分位，再把同一
+            # 缓冲改写成 |depth - z_med| 取 MAD；逐位结果与旧顺序一致。
+            med_iqr = _fast_median_iqr(roi_depth, overwrite_input=True)
+            if med_iqr is None:
+                z_med = float(np.median(roi_depth))
+                depth_iqr = _percentile_iqr(roi_depth)
+            else:
+                z_med = float(med_iqr[0])
+                depth_iqr = med_iqr[1]
+            np.subtract(roi_depth, z_med, out=roi_depth)
+            np.abs(roi_depth, out=roi_depth)
+            depth_mad = float(_fast_median(roi_depth, overwrite_input=True))
             if not (
                 np.isfinite(z_med)
                 and np.isfinite(depth_mad)
@@ -778,6 +901,7 @@ class ObjectAggregator:
     ) -> Optional[Tuple[Tuple[float, float, float], float, Tuple[float, float, float]]]:
         h, w = fused.disp.shape
         f = self.calib.focal_px
+        fb = f * self.calib.baseline_m
         x1, y1, x2, y2 = det.bbox_xyxy
         bh = y2 - y1
         bw = x2 - x1
@@ -795,10 +919,10 @@ class ObjectAggregator:
         bvalid = _as_bool_mask(fused.valid[by1 : by2 + 1, bx1 : bx2 + 1])
         if _count_valid(bvalid) < 20:
             return None
-        d_b = float(np.median(bottom[bvalid]))
+        d_b = float(_fast_median(bottom[bvalid], overwrite_input=True))
         if d_b <= 0:
             return None
-        z_b = f * self.calib.baseline_m / d_b
+        z_b = fb / d_b
         u_b = (bx1 + bx2) / 2.0
         x_b = (u_b - self.calib.cx) * z_b / f
         ground_y = plane.y_at(x_b, z_b)
@@ -814,10 +938,10 @@ class ObjectAggregator:
         if _count_valid(tvalid) < 10:
             return None
         rows = np.arange(ty1, ty2 + 1, dtype=np.float32)[:, None]
-        z_top = f * self.calib.baseline_m / np.maximum(top, 1e-6)
+        z_top = fb / np.maximum(top, 1e-6)
         y_map = (rows - self.calib.cy) * z_top / f
         y_top = float(_percentile_25(y_map[tvalid]))
-        z_t = float(np.median(z_top[tvalid]))
+        z_t = float(_fast_median(z_top[tvalid], overwrite_input=True))
 
         height = ground_y - y_top
         # 物理合理性：高度必须为正、不能超过量程的一半、不能离谱

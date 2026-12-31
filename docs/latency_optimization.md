@@ -278,11 +278,13 @@ cd ../raspberry-pi
 
 约束不变：默认 640×480/5 mm 点云（约 197k 输入点 → 约 170k 体素）输出逐位一致、精度/覆盖不降、无配置变更。基线 `c703158`，候选为当前工作树。
 
+用户 2027-01-01 01:18 再次明确：**精度、延迟、速度、单位 CPU 占用必须同向变好，绝对不能牺牲一项换另一项**。
+
 - **实现**（`macos-pc/pc/depth/pointcloud.py::voxel_downsample`）：
   - 三轴 `lo_i/hi_i` 已知且整数宽度 `hi-lo+1` 都 `<=65536` 时，逐轴减最小值后转 `uint16`，用 `np.lexsort((u16[2], u16[1], u16[0]))` 做三键稳定排序。它与旧 int32 打包 + stable argsort 同 `(x,y,z)` 字典序、同键保持输入顺序 → 体素顺序、组内 float32 累加次序都不变。
   - 判相邻组：若 `s0*s1*s2 < 2^31`，把（已排序前的）uint16 键按相同混合进制重拼为 int32，再 `packed[order]` 后一次 `np.not_equal`（约 0.45 ms）；否则用三条已排序 uint16 行 `!=` 后按位 OR（不走 `np.any(axis=0)`，它约 2 ms）。两种都只判相邻组，不改任何数值。
   - 原 int32 打包 / int64 21-bit / int64 lexsort fallback 三档保留（新增分支后必须 `order is None` 才进入旧路径以免覆盖，已有回归锁定）；`tests/test_pointcloud_opt2.py` 补了 65535/65536 宽度边界、宽度乘积 ≥2^31 的逐轴比较分支，并把 int64 档 fixture 的 z 跨度调到 100000 以继续覆盖。
-- **微观对照**（同进程同数组，交替）：`voxel_downsample` 18.6–19.8 → 11.8–13.3 ms（约 −31%，输入 197,457、输出 170,431）；单测 `tests.test_pointcloud_opt2` + `tests.test_voxel_equivalence` **40 tests OK**。
+- **微观对照 / 单位 CPU**（同进程同数组，交替，2 帧×3 次）：`voxel_downsample` `time.perf_counter` 中位 19.72→12.88 ms（约 −35%），`time.process_time` 中位 **19.47→12.81 ms/次（−34.2%）** → 单位 CPU 工作量下降，输出逐位相同；输入 197,457、输出 170,431。单测 `tests.test_pointcloud_opt2` + `tests.test_voxel_equivalence` **40 tests OK**。
 - **A/B 验收**（Mac，`runs/ab_20270101_voxel/cloud.json`，2027-01-01 01:10:18，模块 `tools.benchmark_pointcloud`，30 对 bench_wall × warmup 2 / repeats 3 / rounds 3 / 2 线程，A/B 交替）：
 
 | 指标 | 基线 `c703158` | 候选 | 变化 |

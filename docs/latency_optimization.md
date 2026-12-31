@@ -1,4 +1,4 @@
-# 延迟优化与实时预览性能报告（2026-12-19，2026-12-25 增补 §3.6–§3.7，2026-12-28 增补 §3.8–§3.9；2026-12-29 增补 §0 通俗版；2026-12-31 增补 §3.10 第五轮与 A/B 配对基准）
+# 延迟优化与实时预览性能报告（2026-12-19，2026-12-25 增补 §3.6–§3.7，2026-12-28 增补 §3.8–§3.9；2026-12-29 增补 §0 通俗版；2026-12-31 增补 §3.10 第五轮与 A/B 配对基准；2027-01-01 增补 §3.11 体素 uint16 lexsort）
 
 本文件归档 2026-12-13 至 2026-12-19 的默认链路延迟优化、正确性审计修复、预览线程优化、噪声影响与性能验证。约束始终是：不换 IMX219、不为了精度自动降 30 fps、保持默认 3 路 pipeline、5 mm 点云、检测/深度/点云输出语义不变；不提交 runs/data/models。
 
@@ -21,6 +21,7 @@
   - 2026-12-19 审计修复后当前代码（同样 30 对、2 线程、Mac 当时仍有后台负载）：p50 **32.018 ms**，p95 **35.069 ms**，31.09 FPS；阶段 p50：rectify 0.52、sgbm 18.68、fuse 1.68、subpixel 3.36、temporal 1.76、detect 0.92、aggregate 4.25、depth 0.33。绝对毫秒受 Mac 后台负载影响，比较用同机 A/B。
   - 2026-12-28 第四轮（§3.8，subpixel 零拷贝 + temporal 省拷贝）：Pi 2 线程交替 A/B p50 **116.12→115.31 ms**（truth_075）/ **113.83→112.82 ms**（wall_174），30/30 逐帧等价；Mac 离线未复测，待上线补同命令 A/B。新增的 IMU 姿态估计与语义 SLAM 都是可选独立进程，默认不启动、不改默认管线。
   - 2026-12-31 第五轮（§3.10，SGBM/聚合/时域/点云/融合包装 + A/B 配对基准）：Pi 2 线程 truth_075 5 对 A/B p50 **137.60→116.18 ms**、p95 **155.61→124.99 ms**、FPS **7.25→8.57**，5/5 帧同向改善、4 份指纹逐位一致，但轮次间系统漂移较大（基线两轮 p50 157.5/117.7 ms），**不能把 15.6% 当作稳态收益**；点云路径 4 对 A/B p50 **40.45→39.33 ms**、p95 **44.75→41.32 ms**，4/4 帧改善且逐位一致。Mac 离线，待上线后按 `docs/AB_BENCHMARK.md` 跑同命令配对 A/B 后再定最终结论。
+  - 2027-01-01 第六轮（§3.11，`voxel_downsample` uint16 lexsort）：Mac 30 对同机交替 A/B，基线 `c703158` → 候选 p50 **25.453→18.719 ms（−26.45%）**、p95 **26.779→20.326 ms（−24.10%）**、点云路径 FPS **39.30→53.40（+35.87%）**；`cloud` 阶段 p50 **21.929→15.308 ms（−30.19%）**；逐帧 30/30 改善，6/6 份逐帧指纹逐位一致。见 §3.11。
 - **2026-12-28 证据项优化（§3.9）**：
   - ZMQ 接收端默认 `drain_latest`（清空已到达积压、只配对最新完整帧，旧帧计入 `PairingStats.discarded`；`--no-drain-latest` 可关）。Pi 环回、30 fps 推流 + 模拟 ~20 fps 慢消费（每对 45 ms）8 s：收包时刻相对采集的年龄 p50 **1238→22 ms**、p95 **2010→36 ms**，处理完后 p50 **1284→67 ms**、p95 **2055→81 ms**；推流/配对不丢整对。
   - Pi libcamera `SyncMode`（左目 Server=1/右目 Client=2，`SyncFrames=100`）作为可选同步模式并写入 `configs/pi_stream640_live.yaml`：30 s 同机 A/B（各 900 对、0 掉帧、30.0 fps）skew 中位 **-0.098→-0.017 ms**、p90 **-0.091→0.019 ms**、p95 **-0.090→0.020 ms**；90 s 默认 live 配置生产服务（同时推流）2700 对 0 掉帧、30.0 fps，skew 中位 -0.017 ms、p95 0.028 ms。
@@ -119,6 +120,7 @@ cd ../raspberry-pi
 ### 3.6 2026-12-25 第三轮：点云体素、覆盖率与相机去重复拷贝（`44f2d3f` / Edge `5fe69ed`）
 
 - **点云 `voxel_downsample`（`pc/depth/pointcloud.py`，`44f2d3f`）**：排序键转置为 `(3, n)` 连续后分轴 `divide/floor/min/max`；新增 int32 混合进制打包档（三轴跨度乘积 `< 2^31` 时 `((kx-lo0)*s1+(ky-lo1))*s2+(kz-lo2)`，稳定 `argsort` 实际走 4 趟 radix；否则保持 int64 21-bit / lexsort fallback）；多点均值改为原地 `np.divide`；颜色改用整数 `reduceat`（`uint32`，`n*255 >= 2^32` 退回 `int64`）再按原 float64 `divide/rint/clip/uint8` 表达式处理。
+  > 2027-01-01 又在此前新增 uint16 lexsort 首选档，见 §3.11；此处为 2026-12-25 历史描述。
   - 逐位验证：6 真实帧×5 档体素（0.0005/0.002/0.005/0.02/0.05）+ `cloud_from_result`（stride 1/2，voxel 0.005/0.02/0）`sha256` 全一致；另独立验证 3 真实帧 + 60 组随机 fuzz + NaN/Inf/-0/大值 fallback 全一致。
   - 独立交替基准（Pi，`process_time`，2 线程，DSH 负载，172k 点）：`voxel_downsample 0.005` **38.11→31.53 ms（-17.3%）**；`cloud_from_result stride=1 voxel=0.005` **48.36→44.27 ms（-8.5%）**；子代理在另一负载下测得 -23%/-13.3%。
   - 新增 `tests/test_opt2_io_voxel.py`（11 tests；内嵌 legacy 参考，覆盖 int32 乘积/偏移边界、稳定并列与 float32 求和顺序、颜色 .5 舍入、sNaN fallback、n 跨 50k 阈值、fuzz）。
@@ -272,6 +274,29 @@ cd ../raspberry-pi
 - 全量测试（Pi，2026-12-31）：Host **1059 tests OK（skipped=1，93.96 s）**；Edge unittest **567 tests OK**、pytest **938 passed / 830 subtests**（含 2026-12-31 晚接线图/孔位图与 encoder_watch/GPIO 实测回归 22 项）；`check_docs` **495 refs / 0**；Mac 已上线，待 mac-dsh 复跑。Host 代码/测试未因 Edge 硬件文档变化。
 - 等价性证据：真实帧/fuzz 逐位对比见各节；A/B 运行 `check.frames` 4/4 一致。所有候选改动均不改变默认配置输出语义；未引入任何以精度换速度的默认开关。
 
+#### 3.11 2027-01-01 第六轮：`voxel_downsample` 的 uint16 `np.lexsort` 首选档（Mac 配对 A/B 通过）
+
+约束不变：默认 640×480/5 mm 点云（约 197k 输入点 → 约 170k 体素）输出逐位一致、精度/覆盖不降、无配置变更。基线 `c703158`，候选为当前工作树。
+
+- **实现**（`macos-pc/pc/depth/pointcloud.py::voxel_downsample`）：
+  - 三轴 `lo_i/hi_i` 已知且整数宽度 `hi-lo+1` 都 `<=65536` 时，逐轴减最小值后转 `uint16`，用 `np.lexsort((u16[2], u16[1], u16[0]))` 做三键稳定排序。它与旧 int32 打包 + stable argsort 同 `(x,y,z)` 字典序、同键保持输入顺序 → 体素顺序、组内 float32 累加次序都不变。
+  - 判相邻组：若 `s0*s1*s2 < 2^31`，把（已排序前的）uint16 键按相同混合进制重拼为 int32，再 `packed[order]` 后一次 `np.not_equal`（约 0.45 ms）；否则用三条已排序 uint16 行 `!=` 后按位 OR（不走 `np.any(axis=0)`，它约 2 ms）。两种都只判相邻组，不改任何数值。
+  - 原 int32 打包 / int64 21-bit / int64 lexsort fallback 三档保留（新增分支后必须 `order is None` 才进入旧路径以免覆盖，已有回归锁定）；`tests/test_pointcloud_opt2.py` 补了 65535/65536 宽度边界、宽度乘积 ≥2^31 的逐轴比较分支，并把 int64 档 fixture 的 z 跨度调到 100000 以继续覆盖。
+- **微观对照**（同进程同数组，交替）：`voxel_downsample` 18.6–19.8 → 11.8–13.3 ms（约 −31%，输入 197,457、输出 170,431）；单测 `tests.test_pointcloud_opt2` + `tests.test_voxel_equivalence` **40 tests OK**。
+- **A/B 验收**（Mac，`runs/ab_20270101_voxel/cloud.json`，2027-01-01 01:10:18，模块 `tools.benchmark_pointcloud`，30 对 bench_wall × warmup 2 / repeats 3 / rounds 3 / 2 线程，A/B 交替）：
+
+| 指标 | 基线 `c703158` | 候选 | 变化 |
+|---|---:|---:|---:|
+| 逐帧配对 p50 | 25.453 ms | 18.719 ms | −6.733 ms（−26.45%） |
+| p95 | 26.779 ms | 20.326 ms | −6.454 ms（−24.10%） |
+| FPS | 39.30 | 53.40 | +14.10（+35.87%） |
+| 逐帧改善/持平/变慢 | — | 30 / 0 / 0 | 配对中位 Δ −6.691 ms，均值 −6.707，Wilcoxon p≈1.73e−6 |
+| 输出指纹 | — | 6/6 份逐帧指纹逐位一致 | `check.frames` 一致，A/B 退出码 0 |
+
+- 轮次 p50：基线 `[25.373, 25.562, 25.453]` → 候选 `[18.963, 18.719, 18.408]`。阶段 p50：`cloud` **21.929→15.308 ms（−30.19%）**；`exclude` 3.090→3.027、`bbox` 0.337→0.323（未改，噪声范围内）。
+- **不做/否决**：没有改 SGBM、体素大小、stride、max_depth、分辨率或颜色/均值语义；§3.8 的 `voxel_downsample` combo 排序（int64 拼原下标）曾被否，本轮改为 uint16 三键 lexsort，不重开该方案。没有提交 `runs/`/`data/`。
+- Mac Host 全量（2026-12-31 基线）`1061 tests / 1 fail / 10 skipped`（43.147 s）：唯一的 fail 是既有 `test_check_docs` 的 `PATH README.md:145 coop.py`（Mac 无 AGENT_SYNC 目录）；`check_docs` Mac 515 refs/1，与本次代码无关。
+
 ## 4. 延迟分项与性能瓶颈
 
 ### 4.1 离线阶段 p50（Mac，30 对，2 线程）
@@ -300,7 +325,7 @@ SGBM 仍是单项最大（约 55–58%）；第二轮 3.29 ms 的下降主要来
 - 关闭 ROS 发布（`--publish-hz 0.01`，preview 开启）诊断：fps **26.30**、total **34.36 ms**、preview 2.63 ms、node CPU 约 235%。
 - 关闭其他 Nav2/viewer 订阅者、仅 node 预览：约 **23.5 fps**、total 41.9 ms；无 preview 仅发布约 23.6 fps（异步预览不占关键路径）。
 - 完整栈（Pi service + pointcloud_node + Nav2 bench + viewer + Mac 后台 Safari/WebKit/WindowServer/Windows App，load 6–7）：当前节点 fps 约 **20.6–21.4**，`age_ms` 约 41–48 ms，preview 3.7–5.9 ms；node CPU 约 2.8–3.0 核（单管线 + ROS 点云打包/发布）。
-- 5 mm 点云 `voxel_downsample` 的稳定排序仍占约 10–12 ms/帧（198k 点→172k 点，约 84% 单点体素），当前未改排序语义；ROS publish 线程需完成 `cloud_from_result` + 避障过滤/打包，与单管线并行时抬高总延迟。
+- 5 mm 点云 `voxel_downsample` 的稳定排序曾是约 10–12 ms/帧（198k 点→172k 点，约 84% 单点体素）；2027-01-01 §3.11 的 uint16 lexsort 将它降到约 13 ms 整函数（同一批帧 `cloud` 阶段 21.929→15.308 ms；点云路径 p50 25.453→18.719 ms，30/30 逐帧一致）。ROS publish 线程仍需完成 `cloud_from_result` + 避障过滤/打包，与单管线并行时抬高总延迟。
 - 受控 A/B 数字见第 1 节；结论：在 Mac 现有后台负载下预览节点约 20–21 fps，较旧节点 +4.9%；若需 Mac 端稳定 30 fps，需要减少后台负载/关闭 Nav2 或 viewer 订阅、增加并行工作管线（会增加 CPU），或降低精度/分辨率（已否决）；Pi 采集始终保持 30 fps。
 
 ## 5. 被否决/未默认启用的方案

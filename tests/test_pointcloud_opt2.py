@@ -4,7 +4,7 @@
 加 ref_ 前缀；本文件验证当前实现在真实规模/边界输入下与基线逐字节一致
 （xyz、颜色、点序、dtype/shape、异常语义），并锁定公共行为：
 - colored_pointcloud / cloud_from_result：全网格 Z 除法、直写 X/Y、整数 divmod、ROI 偏移；
-- voxel_downsample：小点云统一走单点/多点拆分路径、整数颜色累加、int32/int64/lexsort 三档；
+- voxel_downsample：小点云统一走单点/多点拆分路径、整数颜色累加、uint16 lexsort + int32/int64/lexsort 三档；
 - exclude_points_in_boxes：全体投影 + 预分配掩码；
 - points_in_bbox / depth_from_fused / PLY 读写的公开语义。
 """
@@ -577,7 +577,7 @@ class VoxelOptTest(unittest.TestCase):
         cols = rng.integers(0, 256, (n, 3), dtype=np.uint8)
         return pts, cols
 
-    def test_large_int32_tier_matches_baseline(self):
+    def test_large_uint16_tier_matches_baseline(self):
         pts, cols = self._real_like_cloud()
         for vs in (0.005, 0.03, 0.05):
             got = voxel_downsample(pts, cols, vs)
@@ -590,6 +590,51 @@ class VoxelOptTest(unittest.TestCase):
         self.assertEqual(out_cols.shape, out.shape)
         self.assertEqual(out.dtype, np.float32)
         self.assertEqual(out_cols.dtype, np.uint8)
+
+    def test_uint16_boundary_and_int32_tier_match_baseline(self):
+        # 三轴最大跨度 65535 走新增的 uint16 lexsort 档；65536 必须回退 int32 打包档。
+        rng = np.random.default_rng(24)
+        n = 8000
+        for span in (65535, 65536):
+            cells = np.zeros((n, 3), dtype=np.int64)
+            cells[:, 0] = rng.integers(0, span + 1, n)
+            cells[:, 1] = rng.integers(0, 8, n)
+            cells[:, 2] = rng.integers(0, 8, n)
+            cells[0, 0] = 0
+            cells[1, 0] = span
+            pts = ((cells + rng.uniform(0.05, 0.95, cells.shape)) * 0.005).astype(np.float32)
+            cols = rng.integers(0, 256, (n, 3), dtype=np.uint8)
+            got = voxel_downsample(pts, cols, 0.005)
+            want = ref_voxel_downsample(pts, cols, 0.005)
+            assert_same_cloud(self, got, want, f"span={span}")
+        # 跨度大于 uint16、跨度乘积 < 2^31 → 原 int32 打包 argsort 档仍须覆盖并逐位一致。
+        cells = np.empty((n, 3), dtype=np.int64)
+        cells[:, 0] = rng.integers(0, 70000, n)
+        cells[:, 1] = rng.integers(0, 8, n)
+        cells[:, 2] = rng.integers(0, 8, n)
+        pts = ((cells + rng.uniform(0.05, 0.95, cells.shape)) * 0.005).astype(np.float32)
+        cols = rng.integers(0, 256, (n, 3), dtype=np.uint8)
+        assert_same_cloud(self, voxel_downsample(pts, cols, 0.005),
+                          ref_voxel_downsample(pts, cols, 0.005), "int32 tier")
+
+    def test_uint16_tier_wide_span_product_matches_baseline(self):
+        # 三轴宽度都 <=65536（走 uint16 lexsort），但宽度乘积 >=2^31，不能重拼 int32：
+        # 此时必须走逐轴比较判组分支，输出仍与基线逐位一致。
+        rng = np.random.default_rng(25)
+        n = 8000
+        cells = np.empty((n, 3), dtype=np.int64)
+        cells[:, 0] = rng.integers(0, 65535, n)
+        cells[:, 1] = rng.integers(0, 65535, n)
+        cells[:, 2] = rng.integers(0, 8, n)
+        pts = ((cells + rng.uniform(0.05, 0.95, cells.shape)) * 0.005).astype(np.float32)
+        cols = rng.integers(0, 256, (n, 3), dtype=np.uint8)
+        got = voxel_downsample(pts, cols, 0.005)
+        want = ref_voxel_downsample(pts, cols, 0.005)
+        assert_same_cloud(self, got, want, "uint16 wide product")
+        keys = np.floor(pts.astype(np.float32) / np.float32(0.005)).astype(np.int64)
+        widths = keys.max(axis=0) - keys.min(axis=0) + 1
+        self.assertLessEqual(int(widths.max()), 65536)
+        self.assertGreaterEqual(int(np.prod(widths)), 1 << 31)
 
     def test_large_multi_heavy_and_single_heavy(self):
         rng = np.random.default_rng(22)
@@ -617,9 +662,10 @@ class VoxelOptTest(unittest.TestCase):
 
     def test_int64_tier_matches_baseline(self):
         rng = np.random.default_rng(23)
-        # 键范围 0..2999（在 ±2^20 内），三轴跨度乘积 > 2^31 → int64 21-bit 档。
+        # z 跨度 100000 放不进 uint16，三轴乘积 > 2^31，键在 ±2^20 内 → int64 21-bit 档。
         keys = rng.integers(0, 3000, size=(120000, 3))
-        pts = (keys * 0.005 + rng.uniform(0.0001, 0.004, keys.shape)).astype(np.float32)
+        keys[:, 2] = rng.integers(0, 100000, 120000)
+        pts = ((keys + rng.uniform(0.05, 0.95, keys.shape)) * 0.005).astype(np.float32)
         cols = rng.integers(0, 256, (120000, 3), dtype=np.uint8)
         got = voxel_downsample(pts, cols, 0.005)
         want = ref_voxel_downsample(pts, cols, 0.005)

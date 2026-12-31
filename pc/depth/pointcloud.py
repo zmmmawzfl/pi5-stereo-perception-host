@@ -123,11 +123,12 @@ def voxel_downsample(
     """体素栅格降采样：每个体素输出一个质心点与平均颜色。
 
     按 (x, y, z) 体素索引稳定排序后取均值；空点云或 voxel<=0 时原样返回。
-    排序键优先打包成 int32 混合进制（三轴跨度乘积 < 2^31，radix 4 趟），其次
-    int64 21-bit 打包（8 趟），更宽范围/非有限值回退 lexsort；三档都保持与
-    (x,y,z) 字典序一致的稳定排序，因此体素顺序、组内 float32 累加次序与输出
-    逐位不变。所有规模统一走“单点组直取 + 多点组 reduceat”路径（实测 n=2k
-    起就比逐组 reduceat 快，且单点组经 fallback 的 sNaN quiet 语义保持一致）。
+    排序：三轴跨度能放进 uint16 时用 np.lexsort（三键 uint16），否则先用
+    int32 混合进制打包（跨度乘积 < 2^31，radix 4 趟），再其次 int64 21-bit
+    打包（8 趟），更宽范围/非有限值回退 int64 lexsort。各档都与 (x,y,z) 字典序
+    一致且稳定，因此体素顺序、组内 float32 累加次序与输出逐位不变。所有规模
+    统一走“单点组直取 + 多点组 reduceat”路径（实测 n=2k 起就比逐组 reduceat
+    快，且单点组经 fallback 的 sNaN quiet 语义保持一致）。
     """
     pts = np.asarray(points, dtype=np.float32)
     cols = np.asarray(colors, dtype=np.uint8)
@@ -154,12 +155,40 @@ def voxel_downsample(
     if np.isfinite(lo_axis).all() and np.isfinite(hi_axis).all():
         lo_i = [int(v) for v in lo_axis]
         hi_i = [int(v) for v in hi_axis]
+        # 真实 640×480、5 mm 点云的三轴跨度约 930×647×1058：减去各轴最小值后
+        # 能放进 uint16，直接做三键 np.lexsort（稳定），与打包后的字典序完全一
+        # 致，同键保持输入顺序；197k 点实测排序约 3.5 ms（原 int32 打包 stable
+        # argsort 约 9.5 ms）。更大跨度仍走下面原有三档。
+        s0 = hi_i[0] - lo_i[0] + 1
+        s1 = hi_i[1] - lo_i[1] + 1
+        s2 = hi_i[2] - lo_i[2] + 1
+        if s0 <= 65536 and s1 <= 65536 and s2 <= 65536:
+            u16 = (keys - np.asarray(lo_i, dtype=np.float32).reshape(3, 1)).astype(np.uint16)
+            order = np.lexsort((u16[2], u16[1], u16[0]))
+            if s0 * s1 * s2 < (1 << 31):
+                # 排序后只需判相邻组：把 uint16 键按原混合进制拼回 int32（无
+                # 碰撞），一次 not_equal 即可（0.45 ms）。直接比较三轴要 1.6 ms。
+                packed = u16[0].astype(np.int32)
+                packed *= np.int32(s1)
+                packed += u16[1]
+                packed *= np.int32(s2)
+                packed += u16[2]
+                sorted_keys = packed[order]
+                np.not_equal(sorted_keys[1:], sorted_keys[:-1], out=new_group[1:])
+            else:
+                # 三轴宽度各自 <=65536 但乘积 >=2^31：不能拼 int32，逐轴比较。
+                sorted_keys = u16[:, order]
+                r0, r1, r2 = sorted_keys
+                new_group[1:] = r0[1:] != r0[:-1]
+                new_group[1:] |= r1[1:] != r1[:-1]
+                new_group[1:] |= r2[1:] != r2[:-1]
         # 键是 floor 后的整数；先减各轴最小值，再按 (x,y,z) 字典序混合进制
         # 打包：packed = ((kx-lo0)*s1 + (ky-lo1))*s2 + (kz-lo2)。三轴跨度
         # 乘积 < 2^31 时所有中间值都在 [0, 2^31) 内、无碰撞且与旧档字典序
         # 相同，可安全用 int32：稳定 argsort 对 int32 走 4 趟 radix、对 int64
         # 走 8 趟，同一输入的稳定排列完全一致（输出/累加次序逐位不变）。
-        if (lo_i[0] >= -(1 << 31) and lo_i[1] >= -(1 << 31) and lo_i[2] >= -(1 << 31)
+        if (order is None
+                and lo_i[0] >= -(1 << 31) and lo_i[1] >= -(1 << 31) and lo_i[2] >= -(1 << 31)
                 and hi_i[0] <= (1 << 31) - 1 and hi_i[1] <= (1 << 31) - 1
                 and hi_i[2] <= (1 << 31) - 1):
             s0 = hi_i[0] - lo_i[0] + 1

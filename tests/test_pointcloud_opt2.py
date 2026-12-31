@@ -592,7 +592,8 @@ class VoxelOptTest(unittest.TestCase):
         self.assertEqual(out_cols.dtype, np.uint8)
 
     def test_uint16_boundary_and_int32_tier_match_baseline(self):
-        # 三轴最大跨度 65535 走新增的 uint16 lexsort 档；65536 必须回退 int32 打包档。
+        # 三轴最大键差 65535（宽度 65536）走新增的 uint16 lexsort 档；
+        # 键差 65536（宽度 65537）必须回退 int32 打包档。
         rng = np.random.default_rng(24)
         n = 8000
         for span in (65535, 65536):
@@ -619,22 +620,44 @@ class VoxelOptTest(unittest.TestCase):
 
     def test_uint16_tier_wide_span_product_matches_baseline(self):
         # 三轴宽度都 <=65536（走 uint16 lexsort），但宽度乘积 >=2^31，不能重拼 int32：
-        # 此时必须走逐轴比较判组分支，输出仍与基线逐位一致。
+        # 此时必须走逐轴比较判组分支，输出仍与基线逐位一致。覆盖乘积 >2^31 与
+        # 恰为 2^31（< 与 <= 的边界），并放入全同及部分坐标相同的重复组，
+        # 确保逐轴比较真的把同键点归为同组（而不是测试数据恰好全是单点组）。
         rng = np.random.default_rng(25)
         n = 8000
-        cells = np.empty((n, 3), dtype=np.int64)
-        cells[:, 0] = rng.integers(0, 65535, n)
-        cells[:, 1] = rng.integers(0, 65535, n)
-        cells[:, 2] = rng.integers(0, 8, n)
-        pts = ((cells + rng.uniform(0.05, 0.95, cells.shape)) * 0.005).astype(np.float32)
-        cols = rng.integers(0, 256, (n, 3), dtype=np.uint8)
-        got = voxel_downsample(pts, cols, 0.005)
-        want = ref_voxel_downsample(pts, cols, 0.005)
-        assert_same_cloud(self, got, want, "uint16 wide product")
-        keys = np.floor(pts.astype(np.float32) / np.float32(0.005)).astype(np.int64)
-        widths = keys.max(axis=0) - keys.min(axis=0) + 1
-        self.assertLessEqual(int(widths.max()), 65536)
-        self.assertGreaterEqual(int(np.prod(widths)), 1 << 31)
+        cases = [
+            ((65535, 65535, 8), "uint16 wide product"),
+            ((65536, 32768, 2), "uint16 product==2^31"),
+        ]
+        for shape, label in cases:
+            cells = np.empty((n, 3), dtype=np.int64)
+            cells[:, 0] = rng.integers(0, shape[0], n)
+            cells[:, 1] = rng.integers(0, shape[1], n)
+            cells[:, 2] = rng.integers(0, shape[2], n)
+            # 强制各轴极值以锁定精确宽度与乘积。
+            cells[0] = (0, 0, 0)
+            cells[1] = (shape[0] - 1, shape[1] - 1, shape[2] - 1)
+            # 重复组：全同、同 x/y、同 x/z、同 y/z（其余坐标取随机值）。
+            cells[2:20] = cells[0]
+            cells[20:40, 0] = cells[20, 0]
+            cells[20:40, 1] = cells[20, 1]
+            cells[40:60, 0] = cells[40, 0]
+            cells[40:60, 2] = cells[40, 2]
+            cells[60:80, 1] = cells[60, 1]
+            cells[60:80, 2] = cells[60, 2]
+            pts = ((cells + rng.uniform(0.05, 0.95, cells.shape)) * 0.005).astype(np.float32)
+            cols = rng.integers(0, 256, (n, 3), dtype=np.uint8)
+            got = voxel_downsample(pts, cols, 0.005)
+            want = ref_voxel_downsample(pts, cols, 0.005)
+            assert_same_cloud(self, got, want, label)
+            keys = np.floor(pts.astype(np.float32) / np.float32(0.005)).astype(np.int64)
+            widths = keys.max(axis=0) - keys.min(axis=0) + 1
+            self.assertEqual(tuple(int(v) for v in widths), shape)
+            self.assertLessEqual(int(widths.max()), 65536)
+            self.assertGreaterEqual(int(np.prod(widths)), 1 << 31)
+            unique = np.unique(keys, axis=0)
+            self.assertLess(len(unique), n)
+            self.assertEqual(len(got[0]), len(unique))
 
     def test_large_multi_heavy_and_single_heavy(self):
         rng = np.random.default_rng(22)

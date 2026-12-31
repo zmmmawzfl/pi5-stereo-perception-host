@@ -283,8 +283,9 @@ cd ../raspberry-pi
 - **实现**（`macos-pc/pc/depth/pointcloud.py::voxel_downsample`）：
   - 三轴 `lo_i/hi_i` 已知且整数宽度 `hi-lo+1` 都 `<=65536` 时，逐轴减最小值后转 `uint16`，用 `np.lexsort((u16[2], u16[1], u16[0]))` 做三键稳定排序。它与旧 int32 打包 + stable argsort 同 `(x,y,z)` 字典序、同键保持输入顺序 → 体素顺序、组内 float32 累加次序都不变。
   - 判相邻组：若 `s0*s1*s2 < 2^31`，把（已排序前的）uint16 键按相同混合进制重拼为 int32，再 `packed[order]` 后一次 `np.not_equal`（约 0.45 ms）；否则用三条已排序 uint16 行 `!=` 后按位 OR（不走 `np.any(axis=0)`，它约 2 ms）。两种都只判相邻组，不改任何数值。
-  - 原 int32 打包 / int64 21-bit / int64 lexsort fallback 三档保留（新增分支后必须 `order is None` 才进入旧路径以免覆盖，已有回归锁定）；`tests/test_pointcloud_opt2.py` 补了 65535/65536 宽度边界、宽度乘积 ≥2^31 的逐轴比较分支，并把 int64 档 fixture 的 z 跨度调到 100000 以继续覆盖。
+  - 原 int32 打包 / int64 21-bit / int64 lexsort fallback 三档保留（新增分支后必须 `order is None` 才进入旧路径以免覆盖，已有回归锁定）；`tests/test_pointcloud_opt2.py` 补了 65535/65536 键差（键宽 65536/65537）边界、键宽乘积 ≥2^31 的逐轴比较分支，并把 int64 档 fixture 的 z 跨度调到 100000 以继续覆盖。
 - **微观对照 / 单位 CPU**（同进程同数组，交替，2 帧×3 次）：`voxel_downsample` `time.perf_counter` 中位 19.72→12.88 ms（约 −35%），`time.process_time` 中位 **19.47→12.81 ms/次（−34.2%）** → 单位 CPU 工作量下降，输出逐位相同；输入 197,457、输出 170,431。单测 `tests.test_pointcloud_opt2` + `tests.test_voxel_equivalence` **40 tests OK**。
+- **独立审查与补强**（opencode-go `deepseek-v4.1-flash`，reasoning high，只读）：确认 uint16 阈值、稳定 lexsort 等价性、int32 重拼/逐轴分支、`order is None` 守卫和旧三档回落均正确，结论“实现可合并”；指出宽乘积测试的 8000 个随机点实际全是唯一键、且未测键宽乘积恰为 2^31（测试侧缺口，非阻断）。已补强：加入全同、同 x/y、同 x/z、同 y/z 的重复组并断言输出体素数=唯一键数；新增 65536×32768×2（乘积=2^31）边界并强制三轴极值；注释改称键差。补强后 `test_pointcloud_opt2`+`test_voxel_equivalence` 仍 **40 tests OK**（1.019 s）。
 - **A/B 验收**（Mac，`runs/ab_20270101_voxel/cloud.json`，2027-01-01 01:10:18，模块 `tools.benchmark_pointcloud`，30 对 bench_wall × warmup 2 / repeats 3 / rounds 3 / 2 线程，A/B 交替）：
 
 | 指标 | 基线 `c703158` | 候选 | 变化 |
@@ -297,7 +298,7 @@ cd ../raspberry-pi
 
 - 轮次 p50：基线 `[25.373, 25.562, 25.453]` → 候选 `[18.963, 18.719, 18.408]`。阶段 p50：`cloud` **21.929→15.308 ms（−30.19%）**；`exclude` 3.090→3.027、`bbox` 0.337→0.323（未改，噪声范围内）。
 - **不做/否决**：没有改 SGBM、体素大小、stride、max_depth、分辨率或颜色/均值语义；§3.8 的 `voxel_downsample` combo 排序（int64 拼原下标）曾被否，本轮改为 uint16 三键 lexsort，不重开该方案。没有提交 `runs/`/`data/`。
-- Mac Host 全量（2026-12-31 基线）`1061 tests / 1 fail / 10 skipped`（43.147 s）：唯一的 fail 是既有 `test_check_docs` 的 `PATH README.md:145 coop.py`（Mac 无 AGENT_SYNC 目录）；`check_docs` Mac 515 refs/1，与本次代码无关。
+- Mac Host 全量（2026-12-31 基线）`1061 tests / 1 fail / 10 skipped`（43.147 s）：唯一的 fail 是既有 `test_check_docs` 的 `PATH README.md:145 coop.py`（Mac 无 AGENT_SYNC 目录）；`check_docs` Mac 520 refs/1，与本次代码无关。
 
 ## 4. 延迟分项与性能瓶颈
 

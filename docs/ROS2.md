@@ -68,7 +68,7 @@ cd pi5-stereo-perception-edge
 
 `cmd_vel_sink` 与 `cmd_vel_drive` 都默认只绑定 `tcp://127.0.0.1:5560`（仅本机）；跨机部署必须像上面这样显式传
 `--bind tcp://0.0.0.0:5560`，并确保只监听可信网络。`cmd_vel_drive` 的真实输出联锁、引脚/真值表、看门狗/斜坡/限幅与安全操作顺序见 Edge 的
-[MD-AT8236 V1.0 双路电机驱动](https://github.com/zmmmawzfl/pi5-stereo-perception-edge/blob/main/docs/motor_drive.md)（接线图 `docs/images/motor_at8236_wiring.png`；当前验证到 dry-run/单测/离线链路，真实电机尚未上电，无编码器/里程计闭环）。
+[MD-AT8236 V1.0 双路电机驱动](https://github.com/zmmmawzfl/pi5-stereo-perception-edge/blob/main/docs/motor_drive.md)（接线图 `docs/images/motor_at8236_wiring.png`、全部 GPIO 总图 `docs/images/gpio_all_wiring.png`、总表 `docs/gpio_wiring.md`；2026-12-31 已完成首次低占空比点动与霍尔诊断，编码器软件仍未读取，无速度闭环/里程计）。
 
 已验收（2026-12-13，**当时**旧热点 IP Mac `10.42.0.190` / Pi `10.42.0.1`）：`tools.nav2_goal 1.0 0.0` 和 `3.0 2.0` 都返回 status 4；`/cmd_vel` 峰值 0.26 m/s、1.0 rad/s；Pi sink 收到 223 条非零/零指令，看门狗在停发后打印 stop。
 

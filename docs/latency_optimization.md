@@ -38,7 +38,7 @@
   - **未达到 Mac 上 30 fps 的原因**：Mac M2 8 GB 当时 load 6–7（Safari/WebKit ~40% CPU、WindowServer ~40%、Windows App/Activity Monitor 等），单管线 process 在负载下约 32–47 ms；ROS 点云打包/发布与单管线争用 CPU。诊断：关闭 ROS 发布（publish-hz 0.01）时 node 26.30 fps / total 34.36 ms；仅 node 无 Nav2/viewer 时约 23.5 fps；完整栈约 20–21 fps。Pi 采集仍是 30 fps；瓶颈在 Mac 主机消费，不在 Pi 曝光/同步/网络。
 - **噪声没有因优化增加**：默认路径优化前后帧数组逐位一致（30/30，以及审计后默认 7 场景与 `5fee957` 0 数组差异；仅 `sgbm.meta` 新增少量键）。预览看起来“噪声多”来自场景远处的弱纹理深度（噪声随 Z² 放大）、预览色标 2–98% 自适应和 JPEG 质量 80，而不是管线改动；详见第 6 节。
 - **全量验证（2026-12-19 当时）**：Host Pi `unittest discover` **786 tests OK（skipped=1）**、Host Mac **786 tests OK（skipped=10）**；Edge Pi **307 tests OK**；当时双仓 check_docs Pi **187 refs / 0**、Mac **201 refs / 0**；2026-12-23 文档/硬件归档后 Pi check_docs **219 refs / 0**（Mac 当时不可达，待复跑）。测试覆盖 NaN/Inf/空图/边界/形状/配置/CLI/协议等。
-- **全量验证（2026-12-31 当前）**：Host Pi `unittest discover` **1059 tests OK（skipped=1，93.96 s）**；Edge unittest **545 tests OK**、pytest **916 passed / 814 subtests passed**（2026-12-31 晚新增 2 项编码器接线图/孔位核对图回归）；Mac 离线未跑。A/B 配对基准工具与文档见 §3.10 与 `docs/AB_BENCHMARK.md`。
+- **全量验证（2026-12-31 当前）**：Host Pi `unittest discover` **1059 tests OK（skipped=1，93.96 s）**；Edge unittest **567 tests OK**、pytest **938 passed / 830 subtests passed**（2026-12-31 晚新增 22 项：编码器/孔位图 2 项、encoder_watch 17 项、GPIO/IMU 总图与实测诊断 5 项）；`check_docs` **495 refs / 0**；Mac 已上线，待 mac-dsh 复跑全量/A-B。A/B 配对基准工具与文档见 §3.10 与 `docs/AB_BENCHMARK.md`。
 
 ## 2. 复现环境与命令
 
@@ -269,7 +269,7 @@ cd ../raspberry-pi
 #### （4）验证
 
 - 聚焦测试：`test_sgbm_opt2`、`test_pointcloud_opt2`、`test_aggregator_opt/opt2/opt3`、`test_post_opt/opt2`、`test_post_fix`、`test_fuse_opt`、`test_router_opt2`、`test_ab_benchmark` 等 184+ 项通过（Pi 上按文档限制 OpenCV/OpenMP 线程）；`test_ab_benchmark` 10 项。
-- 全量测试（Pi，2026-12-31）：Host **1059 tests OK（skipped=1，93.96 s）**；Edge unittest **545 tests OK**、pytest **916 passed / 814 subtests**（含 2026-12-31 晚硬件接线图/孔位图 2 项回归）；Mac 离线未跑。
+- 全量测试（Pi，2026-12-31）：Host **1059 tests OK（skipped=1，93.96 s）**；Edge unittest **567 tests OK**、pytest **938 passed / 830 subtests**（含 2026-12-31 晚接线图/孔位图与 encoder_watch/GPIO 实测回归 22 项）；`check_docs` **495 refs / 0**；Mac 已上线，待 mac-dsh 复跑。Host 代码/测试未因 Edge 硬件文档变化。
 - 等价性证据：真实帧/fuzz 逐位对比见各节；A/B 运行 `check.frames` 4/4 一致。所有候选改动均不改变默认配置输出语义；未引入任何以精度换速度的默认开关。
 
 ## 4. 延迟分项与性能瓶颈
@@ -352,5 +352,5 @@ SGBM 仍是单项最大（约 55–58%）；第二轮 3.29 ms 的下降主要来
 - ROS 点云发布在 Pi 上默认约 41–45 ms/次，仍高于 33 ms 周期；若强制 30 Hz 发布需要优化发布线程/降低频率或分辨率（配置决策）。
 - 异步预览会丢旧帧以保持最新（队列 1），不补播；预览线程错误仍会使节点退出并打印 stderr。
 - 输出逐字节一致性测试基于现有真实数据与边界 fuzz；NumPy 未来若改变分位数/稳定排序内部实现，需要重跑本归档列出的测试。
-- 2026-12-28/29 证据项（ZMQ drain_latest、libcamera SyncMode、chrony、ROI/点云档位）均在 Pi 上实测；Mac 离线期间仍未做：Mac 全量/check_docs、第四轮 Mac A/B、真 ROS 2 launch smoke（imu/semantic/viewer）、IMU 与相机 30 fps 并发带载、chrony 跨机、真实运动/实车、语义真 bench ATE、MD-AT8236 上电。
+- 2026-12-28/29 证据项（ZMQ drain_latest、libcamera SyncMode、chrony、ROI/点云档位）均在 Pi 上实测；Mac 离线期间仍未做：Mac 全量/check_docs、第四轮 Mac A/B、真 ROS 2 launch smoke（imu/semantic/viewer）、IMU 与相机 30 fps 并发带载、chrony 跨机、真实运动/实车、语义真 bench ATE。MD-AT8236 于 2026-12-31 完成首次低占空比点动与霍尔诊断（见 Edge `docs/motor_drive.md` §5.4 / `docs/gpio_wiring.md`），但编码器软件读取、速度闭环、载重/温升与真实底盘仍待做。
 - 2026-12-31 第五轮（§3.10）的 A/B 配对工具已在 Pi 实跑（pipeline 5 对、pointcloud 4 对，逐位一致），但 Pi 本轮负载/降频漂移明显（基线两轮 p50 157.5/117.7 ms），**不能把 15.6% 当作稳态收益**；Mac 上线后需按 `docs/AB_BENCHMARK.md` 在干净环境跑同机配对 A/B（pipeline + pointcloud），并补 Host Mac 全量测试与 `check_docs`。

@@ -38,7 +38,7 @@
   - **未达到 Mac 上 30 fps 的原因**：Mac M2 8 GB 当时 load 6–7（Safari/WebKit ~40% CPU、WindowServer ~40%、Windows App/Activity Monitor 等），单管线 process 在负载下约 32–47 ms；ROS 点云打包/发布与单管线争用 CPU。诊断：关闭 ROS 发布（publish-hz 0.01）时 node 26.30 fps / total 34.36 ms；仅 node 无 Nav2/viewer 时约 23.5 fps；完整栈约 20–21 fps。Pi 采集仍是 30 fps；瓶颈在 Mac 主机消费，不在 Pi 曝光/同步/网络。
 - **噪声没有因优化增加**：默认路径优化前后帧数组逐位一致（30/30，以及审计后默认 7 场景与 `5fee957` 0 数组差异；仅 `sgbm.meta` 新增少量键）。预览看起来“噪声多”来自场景远处的弱纹理深度（噪声随 Z² 放大）、预览色标 2–98% 自适应和 JPEG 质量 80，而不是管线改动；详见第 6 节。
 - **全量验证（2026-12-19 当时）**：Host Pi `unittest discover` **786 tests OK（skipped=1）**、Host Mac **786 tests OK（skipped=10）**；Edge Pi **307 tests OK**；当时双仓 check_docs Pi **187 refs / 0**、Mac **201 refs / 0**；2026-12-23 文档/硬件归档后 Pi check_docs **219 refs / 0**（Mac 当时不可达，待复跑）。测试覆盖 NaN/Inf/空图/边界/形状/配置/CLI/协议等。
-- **全量验证（2026-12-31 当前）**：Host Pi `unittest discover` **1059 tests OK（skipped=1，93.96 s）**；Edge unittest **543 tests OK**、pytest **914 passed / 814 subtests passed**；Mac 离线未跑。A/B 配对基准工具与文档见 §3.10 与 `docs/AB_BENCHMARK.md`。
+- **全量验证（2026-12-31 当前）**：Host Pi `unittest discover` **1059 tests OK（skipped=1，93.96 s）**；Edge unittest **545 tests OK**、pytest **916 passed / 814 subtests passed**（2026-12-31 晚新增 2 项编码器接线图/孔位核对图回归）；Mac 离线未跑。A/B 配对基准工具与文档见 §3.10 与 `docs/AB_BENCHMARK.md`。
 
 ## 2. 复现环境与命令
 
@@ -269,7 +269,7 @@ cd ../raspberry-pi
 #### （4）验证
 
 - 聚焦测试：`test_sgbm_opt2`、`test_pointcloud_opt2`、`test_aggregator_opt/opt2/opt3`、`test_post_opt/opt2`、`test_post_fix`、`test_fuse_opt`、`test_router_opt2`、`test_ab_benchmark` 等 184+ 项通过（Pi 上按文档限制 OpenCV/OpenMP 线程）；`test_ab_benchmark` 10 项。
-- 全量测试（Pi，2026-12-31）：Host **1059 tests OK（skipped=1，93.96 s）**；Edge unittest **543 tests OK**、pytest **914 passed / 814 subtests**；Mac 离线未跑。
+- 全量测试（Pi，2026-12-31）：Host **1059 tests OK（skipped=1，93.96 s）**；Edge unittest **545 tests OK**、pytest **916 passed / 814 subtests**（含 2026-12-31 晚硬件接线图/孔位图 2 项回归）；Mac 离线未跑。
 - 等价性证据：真实帧/fuzz 逐位对比见各节；A/B 运行 `check.frames` 4/4 一致。所有候选改动均不改变默认配置输出语义；未引入任何以精度换速度的默认开关。
 
 ## 4. 延迟分项与性能瓶颈

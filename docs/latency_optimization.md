@@ -1,4 +1,4 @@
-# 延迟优化与实时预览性能报告（2026-12-19，2026-12-25 增补 §3.6–§3.7，2026-12-28 增补 §3.8–§3.9；2026-12-29 增补 §0 通俗版；2026-12-31 增补 §3.10 第五轮与 A/B 配对基准；2027-01-01 增补 §3.11 体素 uint16 lexsort；§3.12 subpixel scratch 缓冲复用；§3.13 M2 P/E、OpenCV 线程、Nav2 bond 1.0s 与同输入在线/离线归因）；§3.14 逐进程开关归因（§57）；§3.16 OpenCV TBB/OpenMP 重编评估（未默认采用）；§3.17 完整 OpenMP4 离线评估（默认采用已由 §3.18 撤销）；§3.19 preview-worker 隔离与 sample/powermetrics 运行态（§61）
+# 延迟优化与实时预览性能报告（2026-12-19，2026-12-25 增补 §3.6–§3.7，2026-12-28 增补 §3.8–§3.9；2026-12-29 增补 §0 通俗版；2026-12-31 增补 §3.10 第五轮与 A/B 配对基准；2027-01-01 增补 §3.11 体素 uint16 lexsort；§3.12 subpixel scratch 缓冲复用；§3.13 M2 P/E、OpenCV 线程、Nav2 bond 1.0s 与同输入在线/离线归因）；§3.14 逐进程开关归因（§57）；§3.16 OpenCV TBB/OpenMP 重编评估（未默认采用）；§3.17 完整 OpenMP4 离线评估（默认采用已由 §3.18 撤销）；§3.19 preview-worker 隔离与 sample/powermetrics 运行态（§61）；§3.20 线程 QoS 实验与 total_ms 口径（§62）
 
 本文件归档 2026-12-13 至 2026-12-19 的默认链路延迟优化、正确性审计修复、预览线程优化、噪声影响与性能验证。约束始终是：不换 IMX219、不为了精度自动降 30 fps、保持默认 3 路 pipeline、5 mm 点云、检测/深度/点云输出语义不变；不提交 runs/data/models。
 
@@ -50,6 +50,7 @@
 
 - **2027-01-01 18:58 §3.17（默认已于 §3.18 撤销）**：完整 OpenMP4 的离线 16 对 A/B 曾见小幅同向改善（p50 26.494→26.459 ms 等），离线全量+热状态通过；但 19:55 在线全帧复测（viewer 关、semantic+IMU 开、固定4线程）GCD p50/p95 37.440/42.298 vs OMP4 37.752/42.595 ms（n=2993/2967），p50/mean OMP显著更慢，已默认回退 ROS python3+GCD+2线程；OpenMP 仅显式 OPENCV_OMP_SITE opt-in。详见 §3.18。
 - **2027-01-01 20:54 preview-worker 隔离与运行态栈（§3.19）**：pointcloud_node 无 cloud-worker/overlay-saver；唯一可独立关的 PREVIEW_PORT 是 preview-worker+HTTP，--save-every 在 pc.receive.live。8 个45s全帧臂 ON/OFF/OFF/ON 与 OFF/ON/ON/OFF：原均值 ON p50 39.945 vs OFF38.236ms（FPS21.814 vs24.218），但时间漂移大；线性去趋势后 p50 +1.710ms（p=.657）、FPS −2.404（p=.343）不显著，pointcloud CPU +526.6 ms/s（+0.53 core，perm p=.014）、整机 CPU power +1457.6mW（p=.057）、E-res +5.87pp（p=.229）。QoS全在Default桶（其余=0，QoS(L/T)=-1/-1）；离线720帧 CPU2586.7ms/s、P-core93.6%（在线72–75%）。/usr/bin/sample：stereo-receive ON/OFF2540/1577叶，__psynch_cvwait166/45、__ulock_wait116/131、直接pthread_mutex2/2、madvise44/35、__kmp0/0（旧OMP4 540/2626）；无 recv/frombuffer/写盘热点。未改算法或默认。
+- **2027-01-01 21:35 线程 QoS 与 total_ms 口径（§3.20）**：新增 opt-in `--qos-class`/`--qos-receive-class`（默认 inherit，不改默认）。本机 main 原已是 0x21，设 user-initiated 实为降到 0x19；新建 Python 线程默认 0x15 不继承。镜像 8 臂 45 s 全帧：基线 p50 37.464 ms / p95 40.201 / FPS25.21；main-only 37.663、receive-only 37.666、both 37.721；点估计全为变慢 +0.20~0.26 ms，无任何改善。P-core active 80.15→80.02/79.89/80.14%，点云 %PCPU 78.40→78.47/78.39/78.49%，功率/CPU 也在噪声内；OpenCV GCD 源码显式用 `DISPATCH_QUEUE_PRIORITY_DEFAULT`，本轮排除 QoS 主线程/线程级这条线。`total_ms`=`pipeline.process` 内分段 perf_counter 之和（第299行），不含等帧/解码/预览/发布，也不含 `_validate_pair` 与段间开销，不是端到端；详见 §3.20 / 根 `RESULTS_ARCHIVE.md §62`。
 
 ## 2. 复现环境与命令
 
@@ -515,6 +516,44 @@ OMP−GCD：p50 **+0.312 ms**（逐帧 bootstrap 95% CI 0.194–0.427）、mean 
 `main` 线程 2532/2540 叶栈是 `__psynch_cvwait`（rclpy executors 空闲等待），不是管线。sample 没有把任何热点指到 `recvmsg`、`frombuffer` 或写盘；`stereo-receive` 的等待比例只有上述几条，主体仍是 SGBM。旧 OMP4 diag 的 stereo-receive `__kmp_join_barrier` 540/2626 (20.6%) 在默认 GCD 样本的该类线程为 0（`libomp.dylib` 虽映射，但未见 __kmp 叶）。`preview-worker`（仅 ON 有这个线程）样本2539，含 `__psynch_cvwait`576、`_platform_memmove`243、aradixsort239、fasttake122，是实打实的计算线程。
 
 **结论**：preview-worker 不是 10–18ms 在线/离线差额的主要解释；关掉它只把 CPU 降约0.53核，延迟因漂移无法判定。下一步若改，要对 preview 的重复 composite 做逐项成本回归（需用户决定是否接受默认关预览这个功能取舍）；该轮只有测量，不改默认、不改算法。
+
+### 3.20 2027-01-01 21:35 线程 QoS 实验（全部无益）与 total_ms 计入口径（§62）
+
+§3.19 把剩余 live/离线差额指向调度/系统后台，且 powermetrics 把点云 CPU 全记在 Default 桶。按用户 m05349 的 Stan Math 线索，本轮先做不改算法的 QoS 实验，再核对 `total_ms` 定义。
+
+**实现（opt-in，默认完全不变）**：新增 `pc/ros2/qos.py`（ctypes 调 `/usr/lib/libSystem.B.dylib` 的 `pthread_get_qos_class_np` / `pthread_set_qos_class_self_np`）；`pointcloud_node` 新增 `--qos-class`（主线程）和 `--qos-receive-class`（`stereo-receive` 线程），默认 `inherit` 不调用；`start_nav2_demo.sh` 接受 `POINTCLOUD_QOS_CLASS` / `POINTCLOUD_RECEIVE_QOS_CLASS` 并传给节点，默认也是 inherit。`tests/test_qos_scheduler.py` 6 tests OK（映射、真实自调用的子进程验证、CLI/脚本接线）；默认 `inherit` 不改已有行为；新增 6 tests，Mac 全量 1071→1077（见下）。
+
+**thread class 实测**：本机经 tools.bash→`nice -n20 caffeinate -dimsu`→python 启动时，主线程原本已是 `user-interactive(0x21)`；用户建议的 `USER_INITIATED(0x19)` 对主线程是降级。新建 Python 线程是 `default(0x15)`，即使主线程已设 0x19 也仍是 0x15（macOS pthread 不继承）。因此还测试了真正跑 `pipeline.process` 的 `stereo-receive` 线程：日志确认它从 0x15→0x19 才真正改到 SGBM 所在线程。
+
+另查 OpenCV 5.1 源码 `modules/core/src/parallel.cpp:609`：GCD 分支显式 `dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0)` 后 `dispatch_apply_f(...)`，用的是 default-qos 全局队列；改调用线程（主线程或 stereo-receive）的 class 并不会改这个队列的 class。这解释了下面为什么没有收益。
+
+**在线全帧 A/B（同一台 Mac、同一 Pi 流；semantic+IMU 开、viewer 关、preview 8080 开、GCD 2 线程；每臂 active 后暖 10 s、量 45 s，全部 `/stereo/objects` 的 `timings_ms.total`）**。8 臂镜像顺序 b1→m1→r1→x1→x2→r2→m2→b2（b=inherit/inherit；m=main user-initiated；r=receive user-initiated；x=both user-initiated）。
+
+| 条件 | 全帧 n | p50 ms | p95 ms | p99 ms | mean ms | FPS |
+|---|---:|---:|---:|---:|---:|---:|
+| 基线 inherit/inherit | 2269 | 37.464 | 40.201 | 43.169 | 37.522 | 25.21 |
+| main→user-initiated | 2260 | 37.663 | 40.259 | 43.606 | 37.686 | 25.11 |
+| receive→user-initiated | 2257 | 37.666 | 40.481 | 42.610 | 37.718 | 25.07 |
+| both→user-initiated | 2253 | 37.721 | 40.511 | 44.704 | 37.796 | 25.03 |
+
+每臂 n=1122–1139，单臂 p50 37.387–37.808 ms；基线两臂 b1=37.546、b2=37.387 自带 0.159 ms 漂移，所有候选的条件 p50/mean 都高于基线（更慢），没有一项改善。对帧做 3000 次 bootstrap 的条件差（vs 合并基线）：main p50 +0.200（95% CI 0.069–0.358）、mean +0.164（0.059–0.278）、p95 +0.058（−0.288–0.378）；receive p50 +0.202（0.093–0.337）、mean +0.196（0.089–0.297）、p95 +0.280（−0.053–0.527）；both p50 +0.257（0.128–0.384）、mean +0.274（0.160–0.383）、p95 +0.310（0.010–0.539）、p99 +1.535（−0.696–4.518）。均为毫秒级小量且方向不是变快，不能声称收益。
+
+**P-core 利用率（powermetrics，窗口内每臂 44–45 个样本）**：P bus 为 CPU4–7 active residency 的均值，%PCPU 是点云任务在 P-core 上的 CPU 占比。
+
+| 条件 | P-core active 均% | E-core active 均% | P freq MHz | 点云 %PCPU | 点云 CPU ms/s | CPU power mW |
+|---|---:|---:|---:|---:|---:|---:|
+| 基线 | 80.15 | 41.86 | 3241.7 | 78.40 | 3572 | 16724 |
+| main→user-initiated | 80.02 | 39.94 | 3242.8 | 78.47 | 3563 | 16702 |
+| receive→user-initiated | 79.89 | 38.86 | 3243.3 | 78.39 | 3559 | 16680 |
+| both→user-initiated | 80.14 | 39.33 | 3242.4 | 78.49 | 3556 | 16681 |
+
+P-core active、P 频和点云 %PCPU 均无变化（差 <0.3 pp / <2 MHz），P-cluster active residency 各条件都99.99%左右，CPU 功率也没降。QoS 这条路线（用户建议的主线程，及真正 compute 线程/double）均无性能收益；也不改默认。结论：在本固定 GCD 2 线程/同样算法下，不再指望只改 pthread QoS 获得 CPU 侧改善；要继续 CPU 侧只能改 OpenCV GCD 队列/别的工作分配（例如自编 OpenCV queue）或改算法，本轮没有做。
+
+**`total_ms` 口径核对**：`pc/pipeline.py:193-302` 的 `process()` 在 `_validate_pair()` **之后**才为各阶段做 `time.perf_counter()` 计时（rectify→sgbm→fuse→subpixel→temporal→detect→aggregate→depth；可选 rotate/motion 等也有），第299行 `timings['total'] = sum(v for k,v in timings.items() if k != 'total')`，随后才构造 `FrameResult`。`pointcloud_node` 的 `/stereo/objects` 直接发 `result.timings_ms`，`/stats` 的 `total_ms` 取同一个 `result.timings_ms['total']`。所以它是“被计时的各阶段 wall-clock 之和（以毫秒计）”，不是从 process 入口到返回的外墙：不含 `_validate_pair`，不含段间未计时的判断/深拷贝等小开销，**不含等帧**，更不含 ZMQ 收包/解码、队列等待、preview 合成/JPEG、`/stereo/objects` 打包/发布。`/stats` 的 `fps` 用每帧完成后 `time.monotonic()` 的时间差（含等待，因此可反推吞吐）；`age_ms` 从 `recv_ns`（Host 收到并解码完成）起算，也不是相机曝光到出结果的端到端。
+
+**验证**：`tests/test_qos_scheduler.py` 6 tests OK；`bash -n tools/start_nav2_demo.sh` OK；Mac Host 全量 **1077 tests in 37.980 s**，唯一失败仍是既有的 Mac-only `tests.test_check_docs`（`README.md:149 coop.py`，缺 `AGENT_SYNC` 链接），10 skipped；Pi 全量待 pull 后复测。
+
+数据：`runs/qos_ab_20270101_2118/{arm_metrics.json,latency_bootstrap.json,powermetrics_parsed.json,powermetrics_summary.json,*/powermetrics_cpu_qos.txt,*/objects.jsonl,*/pointcloud.log}`（runs 未提交）；`arm_metrics.json` 有每臂指标。主线程/接收线程的 [qos] 变更行在各 `pointcloud.log`。没有改算法、没有改默认 QoS flags。
 
 ## 4. 延迟分项与性能瓶颈
 

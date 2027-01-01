@@ -43,6 +43,7 @@ from pc.pipeline import build_pipeline
 from pc.receive import preview as web_preview
 from pc.receive.sources import PairFeed
 from shared.config import load_config
+from pc.ros2 import qos as thread_qos
 
 
 def _ros_byte_array(data: np.ndarray) -> array:
@@ -395,6 +396,19 @@ def run(args: argparse.Namespace) -> int:
         )
         return 2
 
+    qos_class = getattr(args, "qos_class", "inherit")
+    qos_receive_class = getattr(args, "qos_receive_class", "inherit")
+    if qos_class != "inherit":
+        try:
+            qos_info = thread_qos.set_thread_qos(qos_class)
+        except (OSError, ValueError) as exc:
+            print(f"设置主线程 QoS 失败: {exc}", file=sys.stderr)
+            return 2
+        print(
+            f"[qos] main: {thread_qos.qos_class_name(qos_info['before'])} -> "
+            f"{thread_qos.qos_class_name(qos_info['after'])} (request {qos_class})",
+            flush=True,
+        )
     cfg = load_config(args.config)
     opencv_threads = getattr(args, "opencv_threads", 2)
     if opencv_threads is not None and int(opencv_threads) < 1:
@@ -603,6 +617,16 @@ def run(args: argparse.Namespace) -> int:
 
     def loop() -> None:
         recent = deque(maxlen=120)
+        if qos_receive_class != "inherit":
+            try:
+                qos_info = thread_qos.set_thread_qos(qos_receive_class)
+            except (OSError, ValueError) as exc:
+                raise RuntimeError(f"设置 stereo-receive 线程 QoS 失败: {exc}") from exc
+            print(
+                f"[qos] stereo-receive: {thread_qos.qos_class_name(qos_info['before'])} -> "
+                f"{thread_qos.qos_class_name(qos_info['after'])} (request {qos_receive_class})",
+                flush=True,
+            )
         try:
             for processed, item in enumerate(feed, 1):
                 if stop.is_set() or not rclpy.ok():
@@ -719,6 +743,10 @@ def main(argv: Optional[list[str]] = None) -> int:
     ap.add_argument("--publish-hz", type=float, default=None)
     ap.add_argument("--opencv-threads", type=int, default=2,
                     help="OpenCV 线程数（默认 2，与 live 单管线一致）")
+    ap.add_argument("--qos-class", choices=("inherit", *thread_qos.QOS_CLASSES), default="inherit",
+                    help="macOS 主线程 pthread QoS（默认 inherit 不调用；实验用 user-initiated）")
+    ap.add_argument("--qos-receive-class", choices=("inherit", *thread_qos.QOS_CLASSES), default="inherit",
+                    help="macOS stereo-receive 线程 QoS（默认 inherit 不调用；实验用 user-initiated）")
     ap.add_argument("--no-images", action="store_true", help="只发点云/对象，不发图像")
     ap.add_argument("--preview-port", type=int, default=0,
                     help="共享同一处理结果供浏览器预览；0=关闭（默认）")

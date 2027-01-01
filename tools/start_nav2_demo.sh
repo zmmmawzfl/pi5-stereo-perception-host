@@ -24,6 +24,15 @@ OPENCV_OMP_SITE="${OPENCV_OMP_SITE:-}"
 case "$OPENCV_THREADS" in
   ''|*[!0-9]*|0) echo "OPENCV_THREADS 必须是正整数，收到: $OPENCV_THREADS" >&2; exit 2 ;;
 esac
+# 可选 macOS QoS 实验开关（默认 inherit，不调用 pthread_set_qos_class_self_np）。
+POINTCLOUD_QOS_CLASS="${POINTCLOUD_QOS_CLASS:-inherit}"
+POINTCLOUD_RECEIVE_QOS_CLASS="${POINTCLOUD_RECEIVE_QOS_CLASS:-inherit}"
+for qos_var in POINTCLOUD_QOS_CLASS POINTCLOUD_RECEIVE_QOS_CLASS; do
+  case "${!qos_var}" in
+    inherit|background|utility|default|user-initiated|user-interactive) ;;
+    *) echo "$qos_var 必须是 inherit/background/utility/default/user-initiated/user-interactive，收到: ${!qos_var}" >&2; exit 2 ;;
+  esac
+done
 # 可选：WITH_SEMANTIC=1 额外启动可选语义 SLAM 节点（默认关，不影响原演示）；
 # WITH_IMU=1 额外启动 imu_node 并让语义节点融合 /imu/data（默认关）。
 WITH_SEMANTIC="${WITH_SEMANTIC:-0}"
@@ -104,7 +113,8 @@ start_proc pointcloud "$PYTHON" -m pc.ros2.pointcloud_node \
   --config "$CONFIG" --calib "$CALIB" --endpoint "$PI_ENDPOINT" \
   --cloud-colors packed-rgb --publish-hz "$PUBLISH_HZ" \
   --frame-id camera_left_optical --no-images \
-  --preview-port "$PREVIEW_PORT" --preview-host 0.0.0.0 --opencv-threads "$OPENCV_THREADS"
+  --preview-port "$PREVIEW_PORT" --preview-host 0.0.0.0 --opencv-threads "$OPENCV_THREADS" \
+  --qos-class "$POINTCLOUD_QOS_CLASS" --qos-receive-class "$POINTCLOUD_RECEIVE_QOS_CLASS"
 start_proc tf_base_link ros2 run tf2_ros static_transform_publisher \
   --x 0 --y 0 --z 0 --frame-id base_link --child-frame-id camera_left
 start_proc tf_camera_left_optical ros2 run tf2_ros static_transform_publisher \

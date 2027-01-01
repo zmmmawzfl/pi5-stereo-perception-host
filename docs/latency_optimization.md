@@ -1,4 +1,4 @@
-# 延迟优化与实时预览性能报告（2026-12-19，2026-12-25 增补 §3.6–§3.7，2026-12-28 增补 §3.8–§3.9；2026-12-29 增补 §0 通俗版；2026-12-31 增补 §3.10 第五轮与 A/B 配对基准；2027-01-01 增补 §3.11 体素 uint16 lexsort；§3.12 subpixel scratch 缓冲复用；§3.13 M2 P/E、OpenCV 线程、Nav2 bond 1.0s 与同输入在线/离线归因）；§3.14 逐进程开关归因（§57）；§3.16 OpenCV TBB/OpenMP 重编评估（未默认采用）
+# 延迟优化与实时预览性能报告（2026-12-19，2026-12-25 增补 §3.6–§3.7，2026-12-28 增补 §3.8–§3.9；2026-12-29 增补 §0 通俗版；2026-12-31 增补 §3.10 第五轮与 A/B 配对基准；2027-01-01 增补 §3.11 体素 uint16 lexsort；§3.12 subpixel scratch 缓冲复用；§3.13 M2 P/E、OpenCV 线程、Nav2 bond 1.0s 与同输入在线/离线归因）；§3.14 逐进程开关归因（§57）；§3.16 OpenCV TBB/OpenMP 重编评估（未默认采用）；§3.17 完整 OpenMP4 采用（默认）
 
 本文件归档 2026-12-13 至 2026-12-19 的默认链路延迟优化、正确性审计修复、预览线程优化、噪声影响与性能验证。约束始终是：不换 IMX219、不为了精度自动降 30 fps、保持默认 3 路 pipeline、5 mm 点云、检测/深度/点云输出语义不变；不提交 runs/data/models。
 
@@ -47,6 +47,8 @@
 - **全量验证（2026-12-19 当时）**：Host Pi `unittest discover` **786 tests OK（skipped=1）**、Host Mac **786 tests OK（skipped=10）**；Edge Pi **307 tests OK**；当时双仓 check_docs Pi **187 refs / 0**、Mac **201 refs / 0**；2026-12-23 文档/硬件归档后 Pi check_docs **219 refs / 0**（Mac 当时不可达，待复跑）。测试覆盖 NaN/Inf/空图/边界/形状/配置/CLI/协议等。
 - **全量验证（2026-12-31 当前）**：Host Pi `unittest discover` **1059 tests OK（skipped=1，93.96 s）**；Edge unittest **567 tests OK**、pytest **938 passed / 830 subtests passed**（2026-12-31 晚新增 22 项：编码器/孔位图 2 项、encoder_watch 17 项、GPIO/IMU 总图与实测诊断 5 项）；`check_docs` **495 refs / 0**；Mac 已上线，待 mac-dsh 复跑全量/A-B。A/B 配对基准工具与文档见 §3.10 与 `docs/AB_BENCHMARK.md`。
 
+
+- **2027-01-01 18:58 完整 OpenMP OpenCV 采用（§3.17）**：50 模块全量构建，1070 tests only known check_docs fail；2/3/4/6/8 线程中仅 4 可用（2/3 慢 45%）。16 对 GCD2→OMP4：p50中位 26.494→26.459 ms（−0.13%，11/16），p95 −1.08%（16/16），mean −0.59%，CPU −2.84%（16/16）；1440 配对样本 CI 不含0，16/16 位等价。峰值60.3°C，无降频告警。已持久化到 releases 并在 start_nav2_demo 默认4线程；缺失自动回退 GCD。
 ## 2. 复现环境与命令
 
 Mac 回放环境：Mac M2、8 GB、Python 3.11.9、OpenCV 5.1.0、numpy 2.4.6、`.venv/bin/python`。Pi 为 4 核 Cortex-A76（4 GB）。
@@ -396,7 +398,38 @@ SGBM 始终最大；关掉三项之后仍有 **+10.2 ms**。
 
 **兼容性验收未过，因此不替换默认**：把 OpenMP overlay 放到 PYTHONPATH 跑 Host 全量：`Ran 1062 tests in 38.620s`，1 fail（既有 Mac docs 链接）+ **7 errors**（所有均 `AttributeError: module 'cv2' has no attribute 'CALIB_FIX_K3'`，牵连 `test_calib_fixes`、`test_calibration`、`test_run_demo`、`test_synth_calib_views`）。该最小构建少了所装 `opencv-contrib-python` 的 dnn/xphoto/bgsegm 等模块（dir(cv2) 1935 vs 2987 项），不能作为项目 cv2 的 drop-in 替换。默认 .venv 未动；若继续要走完整模块构建 + 全量测试。**结论：TBB 否；OpenMP4 是方向一致的小候选，但暂不采用，不拿 1% 去引入一套缺 API 的 cv2。**
 
-**工具事实（非优化）**：sudo 已验证可用（密码不入库）；Mac `powermetrics --samplers thermal` 只能读 “Current pressure level: Nominal”，cpu_power 有频率/功耗但**无 CPU 温度**（不能宣称测到温度）；`py-spy 0.4.4` 已装进 .venv，但该平台不支持 `--native`，普通 attach 非 root 被拒，root/脚本 pty 下报 ENOTTY 或 EPERM，`DevToolsSecurity -enable` 后仍 EPERM，已恢复 disabled 并删除 askpass 临时文件。故本轮没有 py-spy 栈。
+**工具事实（非优化）**：sudo 已验证可用（密码不入库）；Mac `powermetrics --samplers thermal` 只能读 “Current pressure level: Nominal”，cpu_power 有频率/功耗但**无 CPU 温度**（不能宣称测到温度）；`py-spy 0.4.4` 已装进 .venv，但该平台不支持 `--native`，普通 attach 非 root 被拒，root/脚本 pty 下报 ENOTTY 或 EPERM，`DevToolsSecurity -enable` 后仍 EPERM，已恢复 disabled 并删除 askpass 临时文件。故本轮没有 py-spy 栈。 完整模块构建与采用决定见 §3.17。
+
+### 3.17 2027-01-01 18:58 完整 OpenMP OpenCV 4 线程：补回模块后全量通过，16 对 A/B 采用为默认
+
+§3.16 的“不采用”只针对丢失 dnn/xphoto 等模块的最小 OpenMP 构建。按用户要求把 OpenCV 5.1.0 的完整模块集重编后，cv2 5.1.0 的 50 个模块和 3086 个属性齐全（CALIB_FIX_K3、dnn、xphoto、bgsegm、ximgproc、aruco、wechat_qrcode 都在，基线 2987 属性）；Parallel framework: OpenMP。构建目录 /tmp/opencv_omp_full_20270101/build，安装前缀 /tmp/opencv_omp_full_20270101/install。dnn 编译曾选到 conda 的 protobuf 头文件，删去重复的 -isystem 后通过。
+
+**全量**：PYTHONPATH=<OMP安装>/lib/python3.11/site-packages .venv/bin/python -m unittest discover -s tests -t . → **Ran 1070 tests in 38.925 s，failures=1，skipped=10**；唯一 fail 是既有 Mac-only test_check_docs（README.md:146 coop.py），§3.16 的 7 个 CALIB_FIX_K3 error 全消失。
+
+**加入本轮默认值回归后的全量**：Mac OMP 路径 **Ran 1071 tests in 37.841 s，failures=1，skipped=10**；GCD 回退 **Ran 1071 tests in 38.248 s，failures=1，skipped=10**。两路的唯一 fail 都是既有 Mac-only 文档链接，无新增失败。
+
+**线程扫描**（runs/omp_full_scan_20270101/，30 对、warmup2、repeats3、OPENCV_OPENCL_RUNTIME=disabled，CPU=user+sys）：
+
+| OpenCV 后端 | 线程 | p50 ms | p95 ms | FPS | CPU s | 逐帧参考 |
+|---|---:|---:|---:|---:|---:|---|
+| GCD | 2（实际不限） | 26.551 | 27.883 | 37.74 | 9.92 | 基线 |
+| OpenMP | 2 | 38.680 | 40.368 | 25.90 | 9.03 | 30/30 同 |
+| OpenMP | 3 | 37.534 | 38.703 | 26.80 | 9.33 | 30/30 同 |
+| OpenMP | 4 | **26.161** | **27.423** | **38.16** | 9.53 | 30/30 同 |
+| OpenMP | 6 | 26.559 | 28.023 | 37.52 | 9.80 | 30/30 同 |
+| OpenMP | 8 | 26.948 | 28.127 | 37.72 | 9.93 | 30/30 同 |
+
+OMP 构建下 setNumThreads(2/3/4/6/8) 的 getNumThreads() 确实分别为 2/3/4/6/8（GCD 下只有 1 与 >1 的区别）；2/3 线程明显慢，6/8 无优势，只有 4 可用。
+
+**16 对确认**（runs/omp_full_confirm_20270101/，GCD2 vs OMP4，每侧 16 次、每次 90 个计时帧，交替顺序 A B B A B A A B B A A B B A A B；16/16 OMP comparison.match=True）：
+- 每次 p50 中位 26.494→26.459 ms（−0.13%，11/16 更好）；p95 27.774→27.474 ms（−1.08%，16/16 更好）；每次 mean 中位 26.383→26.262 ms（−0.46%，12/16）；mean-of-means 26.441→26.286 ms（−0.59%）；FPS 中位 37.90→38.08。
+- CPU user+sys 中位 **9.86→9.58 s（−2.84%，16/16 更好；GCD 9.82–10.04，OMP 9.54–9.62）**。
+- 1440 个逐帧配对 wall 样本：中位差 −0.0869 ms、均值 −0.1547 ms，849 好 / 591 差；block bootstrap 95% CI：中位 [−0.1448, −0.0237]、均值 [−0.261, −0.052]，均不含 0。p50 的 run 级中位收益只有 0.13%，不能夸大，但方向、p95、CPU 和配对显著性是同向的。
+- 8 次阶段中位（初步确认批）：rectify 0.416→0.408、SGBM 15.968→16.091、fuse 1.453→1.459、subpixel 2.357→2.262、temporal 1.248→1.249、detect 0.870→0.794、aggregate 3.484→3.502、depth 0.302→0.310、total 26.547→26.410 ms。SGBM 略涨，收益主要来自 subpixel/detect/总开销。
+
+**温度/热状态**：temppromax --die --high 无 sudo 正常；负载前 47.3°C，300 帧连续（OMP4，repeats10，p50 26.637/p95 27.769 ms，逐位同）期间 54.1→58.2→**60.3°C 峰值**→52.2→…→45.1°C；pmset -g therm 没有 thermal/performance warning。60.3°C 未触发降频报警。
+
+**采用（默认，可回退）**：完整构建 88 MB 移到 /Users/chenai/stereo/releases/opencv_omp_5.1.0_20270101（不是 /tmp），172 个文件的旧 /tmp/.../lib rpath 改为新前缀并 codesign --force --sign -；新路径 import 验证 OpenMP、全模块、4 线程。tools/start_nav2_demo.sh 现在：默认 PYTHON 用仓库 .venv/bin/python（若存在）；若 ../releases/opencv_omp_5.1.0_20270101/.../site-packages 存在则把它前置到 PYTHONPATH；OPENCV_THREADS 默认 4 并传给 pointcloud_node；不存在则自动退回 GCD 构建（不安装 .pth、不改全局 venv，其他命令/多路 pc.receive.live 不受影响，后者仍保持自己的线程默认）。pc/ros2/pointcloud_node.py 默认 --opencv-threads 由 2 改 4（GCD 下 2/4 等价），tests/test_ros_shared_preview.py、tests/test_start_nav2_demo_viewer_default.py 增回归；README / docs/ROS2.md 已说明。可用 OPENCV_OMP_SITE / OPENCV_THREADS 覆盖。本轮为离线全量+16对+热验证，还没有重新跑完整在线 ROS 栈的 OMP vs GCD A/B；如在线出现回退应把 OPENCV_THREADS/OpenMP 路径切回。
 
 ## 4. 延迟分项与性能瓶颈
 

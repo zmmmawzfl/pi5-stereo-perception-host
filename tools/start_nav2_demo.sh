@@ -15,8 +15,18 @@ PUBLISH_HZ="${PUBLISH_HZ:-30}"
 RUN_DIR="${RUN_DIR:-/tmp/nav2_demo}"
 LOG_DIR="${LOG_DIR:-$RUN_DIR}"
 ROS_SETUP="${ROS_SETUP:-$HOME/micromamba/envs/ros/setup.bash}"
+if [ -z "${PYTHON:-}" ] && [ -x "$ROOT/.venv/bin/python" ]; then
+  PYTHON="$ROOT/.venv/bin/python"
+fi
 PYTHON="${PYTHON:-python3}"
 NICE_LEVEL="${NICE_LEVEL:-20}"
+# 经过完整的逐位/全量/温度验证的 OpenMP OpenCV（见 latency_optimization.md §3.17）。
+# 路径不存在时自动退回 venv 里的 GCD 构建；线程默认 4，GCD 下 2/4 等价。
+OPENCV_THREADS="${OPENCV_THREADS:-4}"
+OPENCV_OMP_SITE="${OPENCV_OMP_SITE:-$ROOT/../releases/opencv_omp_5.1.0_20270101/lib/python3.11/site-packages}"
+case "$OPENCV_THREADS" in
+  ''|*[!0-9]*|0) echo "OPENCV_THREADS 必须是正整数，收到: $OPENCV_THREADS" >&2; exit 2 ;;
+esac
 # 可选：WITH_SEMANTIC=1 额外启动可选语义 SLAM 节点（默认关，不影响原演示）；
 # WITH_IMU=1 额外启动 imu_node 并让语义节点融合 /imu/data（默认关）。
 WITH_SEMANTIC="${WITH_SEMANTIC:-0}"
@@ -72,6 +82,12 @@ fi
 
 export ROS_LOCALHOST_ONLY="${ROS_LOCALHOST_ONLY:-1}"
 export PYTHONPATH="$ROOT${PYTHONPATH:+:$PYTHONPATH}"
+if [ -d "$OPENCV_OMP_SITE" ]; then
+  export PYTHONPATH="$OPENCV_OMP_SITE:$PYTHONPATH"
+  echo "[start] OpenCV: OpenMP 完整构建, threads=$OPENCV_THREADS"
+else
+  echo "[start] OpenCV: 未找到 OpenMP 构建，使用默认构建, threads=$OPENCV_THREADS"
+fi
 
 start_proc() {
   name="$1"; shift
@@ -88,7 +104,7 @@ start_proc pointcloud "$PYTHON" -m pc.ros2.pointcloud_node \
   --config "$CONFIG" --calib "$CALIB" --endpoint "$PI_ENDPOINT" \
   --cloud-colors packed-rgb --publish-hz "$PUBLISH_HZ" \
   --frame-id camera_left_optical --no-images \
-  --preview-port "$PREVIEW_PORT" --preview-host 0.0.0.0 --opencv-threads 2
+  --preview-port "$PREVIEW_PORT" --preview-host 0.0.0.0 --opencv-threads "$OPENCV_THREADS"
 start_proc tf_base_link ros2 run tf2_ros static_transform_publisher \
   --x 0 --y 0 --z 0 --frame-id base_link --child-frame-id camera_left
 start_proc tf_camera_left_optical ros2 run tf2_ros static_transform_publisher \

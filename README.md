@@ -85,6 +85,8 @@ Mac 仓库运行：
 ./tools/start_nav2_demo.sh
 ```
 
+默认若上层 `../releases/opencv_omp_5.1.0_20270101` 存在，会加载完整 OpenMP OpenCV 构建并以 4 线程运行 pointcloud_node（`PYTHON` 未指定时优先 `.venv/bin/python`）；目录不存在时自动退回原 cv2/GCD 构建。可用 `OPENCV_OMP_SITE` / `OPENCV_THREADS` 覆盖；完整验证与回退见 [延迟优化归档](docs/latency_optimization.md) §3.17。
+
 脚本会按高优先级（`nice -n -20`，可用 `caffeinate` 时防休眠）在后台启动
 `pc.ros2.pointcloud_node`、两段静态 TF 和 `nav2_bench`；PID/日志在 `/tmp/nav2_demo`。
 **Nav2 网页 viewer（`tools.nav2_viewer`，8090）默认关**（它订阅话题/推网页，完整栈有额外 CPU 开销），要时用 `WITH_VIEWER=1 ./tools/start_nav2_demo.sh`。默认只开：

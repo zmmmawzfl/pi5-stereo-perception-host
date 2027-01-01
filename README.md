@@ -75,7 +75,7 @@ Pi 侧默认用 libcamera `SyncMode` 同步两目并安装了 `chrony`（`rtcsyn
 
 没有现成标定时，先跑 `make synth-calib` 验证链路，再按 [标定](docs/calibration_capture.md) 采集。
 
-## 一键启动 Nav2 浏览器演示（Mac）
+## 一键启动 Nav2 演示（Mac；网页 viewer 默认关）
 
 Mac 上需要已安装 ROS 2 Humble（RoboStack 的 `~/micromamba/envs/ros/setup.bash`）和
 `data/calib/stereo_calib_640.npz`。先用 Edge 仓库的 `scripts/start_service.sh` 启动 Pi 推流，然后在
@@ -86,15 +86,15 @@ Mac 仓库运行：
 ```
 
 脚本会按高优先级（`nice -n -20`，可用 `caffeinate` 时防休眠）在后台启动
-`pc.ros2.pointcloud_node`、两段静态 TF、`nav2_bench` 和 `tools.nav2_viewer`；PID/日志在
-`/tmp/nav2_demo`。浏览器打开：
+`pc.ros2.pointcloud_node`、两段静态 TF 和 `nav2_bench`；PID/日志在 `/tmp/nav2_demo`。
+**Nav2 网页 viewer（`tools.nav2_viewer`，8090）默认关**（它订阅话题/推网页，完整栈有额外 CPU 开销），要时用 `WITH_VIEWER=1 ./tools/start_nav2_demo.sh`。默认只开：
 
-- Nav2 viewer：`http://<MAC_IP>:8090/`
 - 实时双目/深度预览：`http://<MAC_IP>:8080/`
+- Nav2 viewer（仅 `WITH_VIEWER=1`）：`http://<MAC_IP>:8090/`
 
 停止：`./tools/stop_nav2_demo.sh`（或 `make nav2-stop`）。可用环境变量覆盖
 `PI_ENDPOINT`、`PREVIEW_PORT`、`VIEWER_PORT`、`CONFIG`、`CALIB`、`ROS_SETUP`、`IMU_ENDPOINT`、`NICE_LEVEL`、`PUBLISH_HZ`（完整列表见 [ROS 2 与 Foxglove](docs/ROS2.md)）。
-可选语义/IMU（默认全关，不改变原演示）：`WITH_SEMANTIC=1` 额外启动语义 SLAM 节点；
+Nav2 网页 viewer 默认关（`WITH_VIEWER=1` 开启 8090）。可选语义/IMU（默认全关，不改变原演示）：`WITH_SEMANTIC=1` 额外启动语义 SLAM 节点；
 `WITH_IMU=1` 额外启动 `imu_node`（需 Pi 端 `pi.tools.imu_stream`）；`SEMANTIC_MAP_TO_ODOM=1`
 让语义节点发布 `map->odom` 并自动关掉 bench 的静态 `map->odom`。详见 [ROS 2 与 Foxglove](docs/ROS2.md)。
 pointcloud_node 的 8080 预览默认显示左图、深度和 3D 点云三格；不需要点云面板时可给

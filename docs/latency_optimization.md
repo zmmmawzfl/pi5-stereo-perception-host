@@ -25,6 +25,7 @@
   - 2027-01-01 第七轮（§3.12，subpixel 线程局部 scratch 复用）：低负载 30 对 × 5 轮同机交替 A/B，基线 `5f86e2d` → 候选 p50 **29.959→29.328 ms（−2.11%）**、p95 **31.918→31.453 ms（−1.46%）**、FPS **33.54→34.12（+1.73%）**；subpixel 阶段 p50 **3.125→2.677 ms（−14.35%）**，逐帧 28/30 改善，10/10 份指纹逐位一致。同帧 50 次交替 wall 3.060→2.681 ms、process_time 7.252→5.778 ms。3 轮初测也通过（p50 31.854→30.816）；5 轮中间一次因 Mac load≈6.9 噪声失败，已如实记录后于 load≈4.0 复测通过；详见 §3.12。
   - 2027-01-01 诊断轮（§3.13）：M2 arm64/NEON/Accelerate 均已在用；OpenCV `--opencv-threads 1` 逐位一致但 p50 27.539→63.721 ms 被否，2 与 4 在噪声内。源码编 Nav2 Humble 1.1.20 支持 `bond_heartbeat_period`：实测 1.0 s 让 `nav2_all+fake_base` 单核百分比 44.459→18.772（−57.8%）、整机 busy 62.76→59.68%，FPS 22.729→23.237；但故障发现最坏 +0.9 s，是可靠性 tradeoff，未默认启用（补丁 `docs/patches/nav2_bond_heartbeat_1s.patch`）。同一批 30 对实时录制回放，匹配 22 对 online total 中位 44.544 ms vs offline 27.927 ms（配对中位差 +17.813 ms，SGBM +12.343 ms），当时整机 busy 紧窗 78.41% → 同输入仍慢，指向并发负载/线程竞争（逐项关闭归因见 §3.14），不是画面内容变化。
 - **2027-01-01 逐进程开关归因（§3.14）**：反序关 viewer→Nav2→semantic，同一批实时录制回放：在线—离线配对差中位 full 18.680→只关viewer 17.774→再关Nav2 13.351→再关semantic 10.209 ms；viewer 变化 CI 含0不显著，Nav2 −4.423、语义 −3.142（顺序内）显著；关完三项仍 +10.2ms（SGBM 7.091）。`pointcloud_node` 回放与离线持平（−0.45ms），残差在 live 路径/系统后台。整机 busy 96.7/85.0→84.9/82.6→80.6/76.3→70.7/72.0→87.3/87.3%（重启full回升）。详见 §3.14 / 根 `RESULTS_ARCHIVE.md §57`。
+- **2027-01-01 17:42 默认关 Nav2 网页 viewer（§3.15）**：`tools/start_nav2_demo.sh` 新增 `WITH_VIEWER`（默认0；1 才启动/等待/打印 8090）；默认只开8080预览。文档与菜单同步；不是精度/延迟 tradeoff，§3.14 viewer CI含0，不能当已证明优化。
 
 - **2026-12-28 证据项优化（§3.9）**：
   - ZMQ 接收端默认 `drain_latest`（清空已到达积压、只配对最新完整帧，旧帧计入 `PairingStats.discarded`；`--no-drain-latest` 可关）。Pi 环回、30 fps 推流 + 模拟 ~20 fps 慢消费（每对 45 ms）8 s：收包时刻相对采集的年龄 p50 **1238→22 ms**、p95 **2010→36 ms**，处理完后 p50 **1284→67 ms**、p95 **2055→81 ms**；推流/配对不丢整对。
@@ -359,6 +360,14 @@ SGBM 始终最大；关掉三项之后仍有 **+10.2 ms**。
 
 工具：`/tmp/hb_stage_logger3.py`（1MB 缓冲，QoS depth500，spin_once 0.002s，捕获到全部1247条/74s；v1 spin_once 0.05 只到20Hz、v2 rclpy.spin 卡住，均弃用）；`/tmp/cpu_sampler.py`。数据/分析：`runs/ablation2_20270101_1724/{online_objects.jsonl,cpu_samples.tsv,stack_full1,stack_full2,snap_*,replaynode_objects.log,ablation2_analysis.json}`（runs/未提交）。
 下一 priority：`py-spy` 未安装（.venv有pip），准备离线 --native；以及重编 OpenCV TBB/OpenMP 并用 `--reference` 指纹逐位验收。没有改默认代码。
+
+### 3.15 2027-01-01 17:42 默认关闭 Nav2 网页 viewer（用户要求）
+
+用户确认 §3.14 里的 `viewer` 就是 `tools/nav2_viewer.py`（8090 的 Nav2 网页可视化；不是 8080 的实时预览），并要求默认关。
+
+- `tools/start_nav2_demo.sh` 新增 `WITH_VIEWER` 默认 `0`（0/1 校验）；只有 `WITH_VIEWER=1` 才启动 8090 viewer、等待其端口并打印地址。默认只等待 `PREVIEW_PORT`(8080)。`README.md`、`docs/ROS2.md` 和 `tools/nav2_demo_menu.sh` 同步：菜单 4 对未启动的 viewer 不再打开死页面，并提示 `WITH_VIEWER=1` 开启。
+- 这是用户要求的默认启动集变化，不改算法、精度、点云或默认延迟。§3.14 的 viewer online−offline 差变化 −0.906 ms（95% CI −2.444,+1.144，含0）不能当作已证明的延迟优化；viewer 的 CPU 贡献也未单独因果量化。
+- 测试：新增 `tests/test_start_nav2_demo_viewer_default.py` 4 tests（bash -n；默认0+校验+条件启动；readiness 不要求8090；README/ROS2 文档一致）。Host 全量测试数将在 §57 之后更新；脚本 `bash -n` 通过。
 
 ## 4. 延迟分项与性能瓶颈
 

@@ -53,7 +53,7 @@ show_status() {
     fi
   done
   printf '%s\n' '--- 地址 ---'
-  printf '  Nav2 viewer : %s\n' "$(api_url "$VIEWER_PORT")"
+  printf '  Nav2 viewer : %s（默认关；WITH_VIEWER=1 才启动）\n' "$(api_url "$VIEWER_PORT")"
   printf '  Preview     : %s\n' "$(api_url "$PREVIEW_PORT")"
   printf '  Pi endpoint : %s\n' "$PI_ENDPOINT"
   printf '  日志目录    : %s\n' "$RUN_DIR"
@@ -74,13 +74,15 @@ open_pages() {
   local viewer preview
   viewer="$(api_url "$VIEWER_PORT")"
   preview="$(api_url "$PREVIEW_PORT")"
-  if command -v open >/dev/null 2>&1; then
-    open "$viewer" "$preview" >/dev/null 2>&1 || true
-  elif command -v xdg-open >/dev/null 2>&1; then
-    xdg-open "$viewer" >/dev/null 2>&1 || true
-    xdg-open "$preview" >/dev/null 2>&1 || true
+  local viewer_up=0
+  if lsof -nP -iTCP:"$VIEWER_PORT" -sTCP:LISTEN >/dev/null 2>&1; then viewer_up=1; fi
+  if [ "$viewer_up" = 1 ]; then
+    if command -v open >/dev/null 2>&1; then open "$viewer" >/dev/null 2>&1 || true; else xdg-open "$viewer" >/dev/null 2>&1 || true; fi
+  else
+    printf 'Nav2 viewer 未启动（默认关；WITH_VIEWER=1 可开启），跳过 8090。\n'
   fi
-  printf '已请求打开：\n  %s\n  %s\n' "$viewer" "$preview"
+  if command -v open >/dev/null 2>&1; then open "$preview" >/dev/null 2>&1 || true; elif command -v xdg-open >/dev/null 2>&1; then xdg-open "$preview" >/dev/null 2>&1 || true; fi
+  printf '已请求打开预览：\n  %s\n' "$preview"
 }
 
 while true; do
@@ -94,7 +96,7 @@ while true; do
   printf '  1) 启动全部服务\n'
   printf '  2) 停止全部服务\n'
   printf '  3) 重启全部服务\n'
-  printf '  4) 打开 Nav2 页面和预览页面\n'
+  printf '  4) 打开预览页面（Nav2 页面仅在 viewer 已启动时）\n'
   printf '  5) 查看运行状态 / 地址\n'
   printf '  6) 查看日志（最近 15 行）\n'
   printf '  7) 显示配置说明\n'
@@ -132,7 +134,7 @@ while true; do
     7)
       printf '\n脚本: %s/tools/{start,stop}_nav2_demo.sh\n' "$ROOT"
       printf '可覆盖环境变量: PI_ENDPOINT IMU_ENDPOINT PREVIEW_PORT VIEWER_PORT CONFIG CALIB ROS_SETUP NICE_LEVEL\n'
-      printf '可选语义/IMU: WITH_SEMANTIC=1 WITH_IMU=1 SEMANTIC_MAP_TO_ODOM=1（默认全关）\n'
+      printf '可选: WITH_VIEWER=1 开 Nav2 网页；WITH_SEMANTIC=1 WITH_IMU=1 SEMANTIC_MAP_TO_ODOM=1（默认全关）\n'
       printf '默认 ROS_SETUP: %s\n' "${ROS_SETUP:-$HOME/micromamba/envs/ros/setup.bash}"
       printf '默认 CONFIG: %s\n' "${CONFIG:-configs/pc640_live.yaml}"
       printf '默认 CALIB: %s\n' "${CALIB:-data/calib/stereo_calib_640.npz}"

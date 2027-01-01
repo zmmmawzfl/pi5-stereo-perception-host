@@ -134,12 +134,12 @@ Edge 端先启动 Pi 推流（Edge 仓库 `scripts/start_service.sh`），然后
 
 脚本会检查 `ros2`/`python3`/配置/标定，并用 `nice -n -20`（有 `caffeinate` 时附加防休眠）后台启动
 `pointcloud_node`、`base_link -> camera_left`、`camera_left -> camera_left_optical`、
-`nav2_bench.launch.py` 和 `nav2_viewer`；PID 文件、日志在 `/tmp/nav2_demo`，重复启动会拒绝。
-浏览器打开 `http://<Mac_IP>:8090/`（Nav2）和 `http://<Mac_IP>:8080/`（预览）。
+`nav2_bench.launch.py`；PID 文件、日志在 `/tmp/nav2_demo`，重复启动会拒绝。
+**Nav2 网页 viewer（`tools.nav2_viewer`，8090）默认关**；要时设 `WITH_VIEWER=1`（它订阅很多话题并推网页，完整栈有额外 CPU 开销）。默认浏览器只看 `http://<Mac_IP>:8080/`（预览），`WITH_VIEWER=1` 时再打开 `http://<Mac_IP>:8090/`（Nav2）。
 `<Mac_IP>` 会随网络变化：2026-12-23 为 `192.168.31.61`（Pi `192.168.31.136`），2026-12-27 直连热点为 Mac `10.42.0.190` / Pi `10.42.0.1`；2026-12-28 Pi 仅 wlan0 `192.168.31.136`、eth0 未连、Mac 离线。启动前在 Mac/Pi 上 `hostname -I` 确认，并可用 `PI_ENDPOINT=tcp://<Pi-IP>:5555` 覆盖默认端点。
 停止：`./tools/stop_nav2_demo.sh`；也可用 `make nav2-start` / `make nav2-stop`。
-可用环境变量：`PI_ENDPOINT`、`IMU_ENDPOINT`、`PREVIEW_PORT`、`VIEWER_PORT`、`CONFIG`、`CALIB`、`ROS_SETUP`、`NICE_LEVEL`、`PUBLISH_HZ`。
-可选语义/IMU（默认全关，保持原启动内容与性能）：`WITH_SEMANTIC=1` 额外启动 `pc.ros2.semantic_slam_node`；`WITH_IMU=1` 额外启动 `pc.ros2.imu_node`（连 `IMU_ENDPOINT`，默认 `tcp://10.42.0.1:5561`；Pi 侧需先起真实或 synthetic `pi.tools.imu_stream`），否则语义节点以 `--no-imu` 只用 odom；`SEMANTIC_MAP_TO_ODOM=1` 让语义节点发布 `map->odom` 并自动给 `nav2_bench` 传 `map_to_odom:=false`。例：
+可用环境变量：`PI_ENDPOINT`、`IMU_ENDPOINT`、`PREVIEW_PORT`、`VIEWER_PORT`、`CONFIG`、`CALIB`、`ROS_SETUP`、`NICE_LEVEL`、`PUBLISH_HZ`、`WITH_VIEWER`。
+`WITH_VIEWER=1` 才启动 Nav2 网页 viewer（默认关）。可选语义/IMU（默认全关，保持原启动内容与性能）：`WITH_SEMANTIC=1` 额外启动 `pc.ros2.semantic_slam_node`；`WITH_IMU=1` 额外启动 `pc.ros2.imu_node`（连 `IMU_ENDPOINT`，默认 `tcp://10.42.0.1:5561`；Pi 侧需先起真实或 synthetic `pi.tools.imu_stream`），否则语义节点以 `--no-imu` 只用 odom；`SEMANTIC_MAP_TO_ODOM=1` 让语义节点发布 `map->odom` 并自动给 `nav2_bench` 传 `map_to_odom:=false`。例：
 
 ```bash
 WITH_SEMANTIC=1 WITH_IMU=1 ./tools/start_nav2_demo.sh
@@ -337,7 +337,7 @@ Pi 端 Edge `1dea7a8` 起默认开启 ICM-45686 片内 UI LPF（`odr/32` = 100 H
 ros2 launch ros2/launch/imu.launch.py endpoint:=tcp://<PI_IP>:5561 \
   estimate_orientation:=true remove_gyro_bias:=true calibrate_bias_s:=1.0
 
-# Mac：语义 SLAM 节点（另外两个终端照旧起 pointcloud_node / nav2_bench / nav2_viewer）
+# Mac：语义 SLAM 节点（另外两个终端照旧起 pointcloud_node / nav2_bench；Nav2 viewer 可选 WITH_VIEWER=1）
 ros2 launch ros2/launch/semantic_slam.launch.py use_imu:=true rate_hz:=5.0
 # 或直接：python3 -m pc.ros2.semantic_slam_node --objects-topic /stereo/objects \
 #   --odom-topic /odom --imu-topic /imu/data --rate-hz 5.0

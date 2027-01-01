@@ -21,10 +21,12 @@ NICE_LEVEL="${NICE_LEVEL:-20}"
 # WITH_IMU=1 额外启动 imu_node 并让语义节点融合 /imu/data（默认关）。
 WITH_SEMANTIC="${WITH_SEMANTIC:-0}"
 WITH_IMU="${WITH_IMU:-0}"
+# WITH_VIEWER=1 才启动 Nav2 浏览器 viewer（8090，默认关）；它订阅大量话题并推网页，完整栈开销明显。
+WITH_VIEWER="${WITH_VIEWER:-0}"
 # WITH_SEMANTIC=1 时，SEMANTIC_MAP_TO_ODOM=1 让语义节点发布 map->odom（同时关闭
 # nav2_bench 的静态 map->odom）；默认 0 只发布 /semantic/* 话题，不改 Nav2 TF。
 SEMANTIC_MAP_TO_ODOM="${SEMANTIC_MAP_TO_ODOM:-0}"
-for flag in WITH_SEMANTIC WITH_IMU SEMANTIC_MAP_TO_ODOM; do
+for flag in WITH_SEMANTIC WITH_IMU WITH_VIEWER SEMANTIC_MAP_TO_ODOM; do
   case "${!flag}" in
     0|1) ;;
     *) echo "$flag 必须是 0 或 1，收到: ${!flag}" >&2; exit 2 ;;
@@ -97,7 +99,9 @@ if [ "$WITH_SEMANTIC" = 1 ] && [ "$SEMANTIC_MAP_TO_ODOM" = 1 ]; then
 else
   start_proc nav2_bench ros2 launch ros2/launch/nav2_bench.launch.py
 fi
-start_proc nav2_viewer "$PYTHON" -m tools.nav2_viewer --host 0.0.0.0 --port "$VIEWER_PORT"
+if [ "$WITH_VIEWER" = 1 ]; then
+  start_proc nav2_viewer "$PYTHON" -m tools.nav2_viewer --host 0.0.0.0 --port "$VIEWER_PORT"
+fi
 
 if [ "$WITH_IMU" = 1 ]; then
   start_proc imu_node "$PYTHON" -m pc.ros2.imu_node \
@@ -113,14 +117,20 @@ if [ "$WITH_SEMANTIC" = 1 ]; then
 fi
 
 for _ in $(seq 1 20); do
-  if lsof -nP -iTCP:"$PREVIEW_PORT" -sTCP:LISTEN >/dev/null 2>&1 && lsof -nP -iTCP:"$VIEWER_PORT" -sTCP:LISTEN >/dev/null 2>&1; then break; fi
+  if lsof -nP -iTCP:"$PREVIEW_PORT" -sTCP:LISTEN >/dev/null 2>&1; then
+    if [ "$WITH_VIEWER" != 1 ] || lsof -nP -iTCP:"$VIEWER_PORT" -sTCP:LISTEN >/dev/null 2>&1; then break; fi
+  fi
   sleep 0.5
 done
 
 HOST_IP="$(ipconfig getifaddr en0 2>/dev/null || ipconfig getifaddr en1 2>/dev/null || true)"
 if [ -z "$HOST_IP" ]; then HOST_IP="$(hostname -I 2>/dev/null | awk '{print $1}' || true)"; fi
 echo ""
-echo "Nav2 viewer : http://${HOST_IP:-<HOST_IP>}:$VIEWER_PORT/"
+if [ "$WITH_VIEWER" = 1 ]; then
+  echo "Nav2 viewer : http://${HOST_IP:-<HOST_IP>}:$VIEWER_PORT/"
+else
+  echo "Nav2 viewer : off (默认关；WITH_VIEWER=1 可开启)"
+fi
 echo "Preview     : http://${HOST_IP:-<HOST_IP>}:$PREVIEW_PORT/"
 echo "Endpoint    : $PI_ENDPOINT"
 if [ "$WITH_SEMANTIC" = 1 ]; then
@@ -131,4 +141,5 @@ else
 fi
 echo "Logs        : $LOG_DIR"
 echo "Stop        : $ROOT/tools/stop_nav2_demo.sh"
+echo "Viewer      : 默认关；WITH_VIEWER=1 才启动 8090 网页"
 echo "若页面无数据，先确认 Edge 已启动：scripts/start_service.sh"

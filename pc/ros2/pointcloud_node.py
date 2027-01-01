@@ -396,7 +396,7 @@ def run(args: argparse.Namespace) -> int:
         return 2
 
     cfg = load_config(args.config)
-    opencv_threads = getattr(args, "opencv_threads", 4)
+    opencv_threads = getattr(args, "opencv_threads", 2)
     if opencv_threads is not None and int(opencv_threads) < 1:
         print("--opencv-threads 必须 >= 1", file=sys.stderr)
         return 2
@@ -717,8 +717,8 @@ def main(argv: Optional[list[str]] = None) -> int:
     ap.add_argument("--voxel-size", type=float, default=None, help="体素边长（米）；0=不降采样")
     ap.add_argument("--stride", type=int, default=None)
     ap.add_argument("--publish-hz", type=float, default=None)
-    ap.add_argument("--opencv-threads", type=int, default=4,
-                    help="OpenCV 线程数（默认 4：完整 OpenMP 构建已验证 4 线程；GCD 2/4 等价）")
+    ap.add_argument("--opencv-threads", type=int, default=2,
+                    help="OpenCV 线程数（默认 2，与 live 单管线一致）")
     ap.add_argument("--no-images", action="store_true", help="只发点云/对象，不发图像")
     ap.add_argument("--preview-port", type=int, default=0,
                     help="共享同一处理结果供浏览器预览；0=关闭（默认）")

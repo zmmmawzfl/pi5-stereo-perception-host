@@ -23,13 +23,15 @@ class Nav2ViewerDefaultTest(unittest.TestCase):
         self.assertIn('if [ "$WITH_VIEWER" != 1 ] || lsof -nP -iTCP:"$VIEWER_PORT" -sTCP:LISTEN >/dev/null 2>&1; then break; fi', text)
         self.assertIn('echo "Nav2 viewer : off (默认关；WITH_VIEWER=1 可开启)"', text)
 
-    def test_opencv_omp_default_profile(self):
+    def test_opencv_gcd_default_profile_restored(self):
         text = SCRIPT.read_text(encoding="utf-8")
-        self.assertIn('OPENCV_THREADS="${OPENCV_THREADS:-4}"', text)
-        self.assertIn('OPENCV_OMP_SITE="${OPENCV_OMP_SITE:-$ROOT/../releases/opencv_omp_5.1.0_20270101/lib/python3.11/site-packages}"', text)
+        self.assertIn('PYTHON="${PYTHON:-python3}"', text)
+        self.assertNotIn('$ROOT/.venv/bin/python', text)
+        self.assertIn('OPENCV_THREADS="${OPENCV_THREADS:-2}"', text)
+        self.assertIn('OPENCV_OMP_SITE="${OPENCV_OMP_SITE:-}"', text)
+        self.assertIn('if [ -n "$OPENCV_OMP_SITE" ] && [ -d "$OPENCV_OMP_SITE" ]; then', text)
         self.assertIn('--opencv-threads "$OPENCV_THREADS"', text)
         self.assertIn('export PYTHONPATH="$OPENCV_OMP_SITE:$PYTHONPATH"', text)
-        self.assertIn('if [ -z "${PYTHON:-}" ] && [ -x "$ROOT/.venv/bin/python" ]; then', text)
 
     def test_docs_tell_users_viewer_is_opt_in(self):
         readme = (ROOT / "README.md").read_text(encoding="utf-8")

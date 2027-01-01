@@ -299,7 +299,7 @@ class SharedPreviewTest(unittest.TestCase):
             args = run.call_args.args[0]
             self.assertEqual((args.preview_port, args.preview_host, args.preview_quality, args.preview_depth_range),
                              (0, '127.0.0.1', 80, None))
-            self.assertEqual(args.opencv_threads, 4)
+            self.assertEqual(args.opencv_threads, 2)
             run.reset_mock()
             for args in (['--preview-port', '-1'], ['--preview-port', '65536'], ['--preview-host', ''],
                          ['--preview-quality', '0'], ['--preview-quality', '101'], ['--publish-hz', '0'],

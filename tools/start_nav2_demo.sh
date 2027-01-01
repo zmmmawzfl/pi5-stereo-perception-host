@@ -15,15 +15,12 @@ PUBLISH_HZ="${PUBLISH_HZ:-30}"
 RUN_DIR="${RUN_DIR:-/tmp/nav2_demo}"
 LOG_DIR="${LOG_DIR:-$RUN_DIR}"
 ROS_SETUP="${ROS_SETUP:-$HOME/micromamba/envs/ros/setup.bash}"
-if [ -z "${PYTHON:-}" ] && [ -x "$ROOT/.venv/bin/python" ]; then
-  PYTHON="$ROOT/.venv/bin/python"
-fi
 PYTHON="${PYTHON:-python3}"
 NICE_LEVEL="${NICE_LEVEL:-20}"
-# 经过完整的逐位/全量/温度验证的 OpenMP OpenCV（见 latency_optimization.md §3.17）。
-# 路径不存在时自动退回 venv 里的 GCD 构建；线程默认 4，GCD 下 2/4 等价。
-OPENCV_THREADS="${OPENCV_THREADS:-4}"
-OPENCV_OMP_SITE="${OPENCV_OMP_SITE:-$ROOT/../releases/opencv_omp_5.1.0_20270101/lib/python3.11/site-packages}"
+# 默认使用 ROS 的 python3 和系统 GCD cv2；完整 OpenMP 构建仅在显式指定 OPENCV_OMP_SITE 时加载
+# （2027-01-01 在线全帧复测中 OpenMP4 中位/均值略慢，已撤销默认采用，见 latency_optimization.md §3.18）。
+OPENCV_THREADS="${OPENCV_THREADS:-2}"
+OPENCV_OMP_SITE="${OPENCV_OMP_SITE:-}"
 case "$OPENCV_THREADS" in
   ''|*[!0-9]*|0) echo "OPENCV_THREADS 必须是正整数，收到: $OPENCV_THREADS" >&2; exit 2 ;;
 esac
@@ -82,11 +79,14 @@ fi
 
 export ROS_LOCALHOST_ONLY="${ROS_LOCALHOST_ONLY:-1}"
 export PYTHONPATH="$ROOT${PYTHONPATH:+:$PYTHONPATH}"
-if [ -d "$OPENCV_OMP_SITE" ]; then
+if [ -n "$OPENCV_OMP_SITE" ] && [ -d "$OPENCV_OMP_SITE" ]; then
   export PYTHONPATH="$OPENCV_OMP_SITE:$PYTHONPATH"
-  echo "[start] OpenCV: OpenMP 完整构建, threads=$OPENCV_THREADS"
+  echo "[start] OpenCV: 显式指定的 OpenMP 构建, threads=$OPENCV_THREADS"
+elif [ -n "$OPENCV_OMP_SITE" ]; then
+  echo "[start] OPENCV_OMP_SITE 不存在: $OPENCV_OMP_SITE" >&2
+  exit 2
 else
-  echo "[start] OpenCV: 未找到 OpenMP 构建，使用默认构建, threads=$OPENCV_THREADS"
+  echo "[start] OpenCV: 默认 GCD 构建, threads=$OPENCV_THREADS"
 fi
 
 start_proc() {

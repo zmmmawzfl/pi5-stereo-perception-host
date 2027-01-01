@@ -36,17 +36,25 @@ _MAX_SCRATCH_SHAPES = 4
 
 
 class _Scratch:
-    """同一 shape 下按线程复用的 remap x 坐标缓冲。
+    """同一 shape 下按线程复用的 remap 坐标与亚像素中间缓冲。
 
-    这些数组只在模块内部按帧覆写，绝不作为返回值暴露；_three_right_shifts
-    与 refine_disparity_subpixel 每次仍返回 remap 新建的输出，不与 scratch 共享。
+    这些数组只在模块内部按帧覆写，绝不作为返回值暴露；默认的 _three_right_shifts
+    与 refine_disparity_subpixel 的输出仍为独立数组，不与 scratch 共享。
+
+    warped：三次 remap 的纵向合并输出（仅在 refine 内部消费）；sad：单次
+    absdiff 的临时图（每次消耗后立即被 boxFilter 读取）；cost1/cost2：第二、
+    三张代价图的 boxFilter 输出（第一张仍新分配，因为后续 where 可能返回它）。
     """
 
-    __slots__ = ("xs", "mapx")
+    __slots__ = ("xs", "mapx", "warped", "sad", "cost1", "cost2")
 
     def __init__(self, h: int, w: int) -> None:
         self.xs = np.arange(w, dtype=np.float32)[None, :]
         self.mapx = np.empty((3 * h, w), dtype=np.float32)
+        self.warped = np.empty((3 * h, w), dtype=np.float32)
+        self.sad = np.empty((h, w), dtype=np.float32)
+        self.cost1 = np.empty((h, w), dtype=np.float32)
+        self.cost2 = np.empty((h, w), dtype=np.float32)
 
 
 def _scratch(h: int, w: int) -> _Scratch:
@@ -90,24 +98,36 @@ def _shift_right(right_gray: np.ndarray, disp: np.ndarray, delta: float) -> np.n
     return next(_right_shifts(right_gray, disp, (delta,)))
 
 
-def _three_right_shifts(right_f: np.ndarray, d: np.ndarray):
+def _three_right_shifts(right_f: np.ndarray, d: np.ndarray, _out=None):
     """把 -1/0/+1 三次 remap 合并成一次纵向三倍的 remap（每行仍独立插值）。
 
     d 与 right_f 同形时 base_x = x - d 与旧路径逐元素相同；-1 偏移对应
     base_x - (-1)（即 base_x + 1），+1 偏移对应 base_x - 1。
 
     mapx 复用线程局部 scratch（省掉每帧 3.7 MB 新分配的首次触页开销）；
-    返回值仍是本次 remap 新建的输出，不与任何内部 scratch 共享。
+    默认（_out=None）仍返回本次 remap 新建的输出，不与任何内部 scratch 共享。
+    _out 只供 refine_disparity_subpixel 内部传入线程局部输出缓冲，调用方
+    只在本次函数调用内消费返回的视图；该关键字不是公开 API。
     """
     h, w = d.shape
     mapx = _fill_mapx(_scratch(h, w), d)
-    warped = cv2.remap(
-        right_f,
-        mapx,
-        _row_mapy3(h, w),
-        cv2.INTER_LINEAR,
-        borderMode=cv2.BORDER_REPLICATE,
-    )
+    if _out is None:
+        warped = cv2.remap(
+            right_f,
+            mapx,
+            _row_mapy3(h, w),
+            cv2.INTER_LINEAR,
+            borderMode=cv2.BORDER_REPLICATE,
+        )
+    else:
+        warped = cv2.remap(
+            right_f,
+            mapx,
+            _row_mapy3(h, w),
+            cv2.INTER_LINEAR,
+            dst=_out,
+            borderMode=cv2.BORDER_REPLICATE,
+        )
     return warped[:h], warped[h : 2 * h], warped[2 * h :]
 
 
@@ -170,15 +190,23 @@ def refine_disparity_subpixel(
 
     costs = []
     use_stack = d.shape == right_f.shape
+    # 仅默认三次 remap 路径复用 warp/sad/cost 中间图；空图形状不创建 sc，
+    # _three_right_shifts 的 mapx scratch 仍按原逻辑处理。
+    sc = _scratch(*d.shape) if use_stack and d.size else None
     if use_stack:
-        warp_stream = _three_right_shifts(right_f, d)
+        warp_stream = _three_right_shifts(
+            right_f, d, _out=None if sc is None else sc.warped
+        )
     else:
         warp_stream = _right_shifts(right_f, d, (-1.0, 0.0, 1.0))
-    for warped in warp_stream:
+    for i, warped in enumerate(warp_stream):
         if left_f.shape == warped.shape:
             if finite_images:
                 # 有限 float32 上 cv2.absdiff(a, b) 与 abs(a - b) 逐位一致，且单遍完成。
-                sad = cv2.absdiff(left_f, warped)
+                if sc is None:
+                    sad = cv2.absdiff(left_f, warped)
+                else:
+                    sad = cv2.absdiff(left_f, warped, dst=sc.sad)
             else:
                 # warped 是本次 remap 的私有输出；保留原路径允许的 NumPy 广播。
                 sad = np.subtract(left_f, warped, out=warped)
@@ -186,7 +214,15 @@ def refine_disparity_subpixel(
         else:
             sad = np.subtract(left_f, warped)
             np.abs(sad, out=sad)
-        costs.append(cv2.boxFilter(sad, -1, (window, window), normalize=True))
+        if sc is None:
+            cost = cv2.boxFilter(sad, -1, (window, window), normalize=True)
+        elif i == 1:
+            cost = cv2.boxFilter(sad, -1, (window, window), normalize=True, dst=sc.cost1)
+        elif i == 2:
+            cost = cv2.boxFilter(sad, -1, (window, window), normalize=True, dst=sc.cost2)
+        else:
+            cost = cv2.boxFilter(sad, -1, (window, window), normalize=True)
+        costs.append(cost)
 
     # 复用已消费的代价图：denom = (c_m - 2*c_0) + c_p，offset = 0.5*(c_m-c_p)/denom。
     offset, denom, c_p = costs

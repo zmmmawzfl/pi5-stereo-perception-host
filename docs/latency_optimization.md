@@ -1,4 +1,4 @@
-# 延迟优化与实时预览性能报告（2026-12-19，2026-12-25 增补 §3.6–§3.7，2026-12-28 增补 §3.8–§3.9；2026-12-29 增补 §0 通俗版；2026-12-31 增补 §3.10 第五轮与 A/B 配对基准；2027-01-01 增补 §3.11 体素 uint16 lexsort；§3.12 subpixel scratch 缓冲复用；§3.13 M2 P/E、OpenCV 线程、Nav2 bond 1.0s 与同输入在线/离线归因）
+# 延迟优化与实时预览性能报告（2026-12-19，2026-12-25 增补 §3.6–§3.7，2026-12-28 增补 §3.8–§3.9；2026-12-29 增补 §0 通俗版；2026-12-31 增补 §3.10 第五轮与 A/B 配对基准；2027-01-01 增补 §3.11 体素 uint16 lexsort；§3.12 subpixel scratch 缓冲复用；§3.13 M2 P/E、OpenCV 线程、Nav2 bond 1.0s 与同输入在线/离线归因）；§3.14 逐进程开关归因（§57）
 
 本文件归档 2026-12-13 至 2026-12-19 的默认链路延迟优化、正确性审计修复、预览线程优化、噪声影响与性能验证。约束始终是：不换 IMX219、不为了精度自动降 30 fps、保持默认 3 路 pipeline、5 mm 点云、检测/深度/点云输出语义不变；不提交 runs/data/models。
 
@@ -23,7 +23,8 @@
   - 2026-12-31 第五轮（§3.10，SGBM/聚合/时域/点云/融合包装 + A/B 配对基准）：Pi 2 线程 truth_075 5 对 A/B p50 **137.60→116.18 ms**、p95 **155.61→124.99 ms**、FPS **7.25→8.57**，5/5 帧同向改善、4 份指纹逐位一致，但轮次间系统漂移较大（基线两轮 p50 157.5/117.7 ms），**不能把 15.6% 当作稳态收益**；点云路径 4 对 A/B p50 **40.45→39.33 ms**、p95 **44.75→41.32 ms**，4/4 帧改善且逐位一致。Mac 离线，待上线后按 `docs/AB_BENCHMARK.md` 跑同命令配对 A/B 后再定最终结论。
   - 2027-01-01 第六轮（§3.11，`voxel_downsample` uint16 lexsort）：Mac 30 对同机交替 A/B，基线 `c703158` → 候选 p50 **25.453→18.719 ms（−26.45%）**、p95 **26.779→20.326 ms（−24.10%）**、点云路径 FPS **39.30→53.40（+35.87%）**；`cloud` 阶段 p50 **21.929→15.308 ms（−30.19%）**；逐帧 30/30 改善，6/6 份逐帧指纹逐位一致。见 §3.11。
   - 2027-01-01 第七轮（§3.12，subpixel 线程局部 scratch 复用）：低负载 30 对 × 5 轮同机交替 A/B，基线 `5f86e2d` → 候选 p50 **29.959→29.328 ms（−2.11%）**、p95 **31.918→31.453 ms（−1.46%）**、FPS **33.54→34.12（+1.73%）**；subpixel 阶段 p50 **3.125→2.677 ms（−14.35%）**，逐帧 28/30 改善，10/10 份指纹逐位一致。同帧 50 次交替 wall 3.060→2.681 ms、process_time 7.252→5.778 ms。3 轮初测也通过（p50 31.854→30.816）；5 轮中间一次因 Mac load≈6.9 噪声失败，已如实记录后于 load≈4.0 复测通过；详见 §3.12。
-  - 2027-01-01 诊断轮（§3.13）：M2 arm64/NEON/Accelerate 均已在用；OpenCV `--opencv-threads 1` 逐位一致但 p50 27.539→63.721 ms 被否，2 与 4 在噪声内。源码编 Nav2 Humble 1.1.20 支持 `bond_heartbeat_period`：实测 1.0 s 让 `nav2_all+fake_base` 单核百分比 44.459→18.772（−57.8%）、整机 busy 62.76→59.68%，FPS 22.729→23.237；但故障发现最坏 +0.9 s，是可靠性 tradeoff，未默认启用（补丁 `docs/patches/nav2_bond_heartbeat_1s.patch`）。同一批 30 对实时录制回放，匹配 22 对 online total 中位 44.544 ms vs offline 27.927 ms（配对中位差 +17.813 ms，SGBM +12.343 ms），当时整机 busy 紧窗 78.41% → 同输入仍慢，指向并发负载/线程竞争，不是画面内容变化。
+  - 2027-01-01 诊断轮（§3.13）：M2 arm64/NEON/Accelerate 均已在用；OpenCV `--opencv-threads 1` 逐位一致但 p50 27.539→63.721 ms 被否，2 与 4 在噪声内。源码编 Nav2 Humble 1.1.20 支持 `bond_heartbeat_period`：实测 1.0 s 让 `nav2_all+fake_base` 单核百分比 44.459→18.772（−57.8%）、整机 busy 62.76→59.68%，FPS 22.729→23.237；但故障发现最坏 +0.9 s，是可靠性 tradeoff，未默认启用（补丁 `docs/patches/nav2_bond_heartbeat_1s.patch`）。同一批 30 对实时录制回放，匹配 22 对 online total 中位 44.544 ms vs offline 27.927 ms（配对中位差 +17.813 ms，SGBM +12.343 ms），当时整机 busy 紧窗 78.41% → 同输入仍慢，指向并发负载/线程竞争（逐项关闭归因见 §3.14），不是画面内容变化。
+- **2027-01-01 逐进程开关归因（§3.14）**：反序关 viewer→Nav2→semantic，同一批实时录制回放：在线—离线配对差中位 full 18.680→只关viewer 17.774→再关Nav2 13.351→再关semantic 10.209 ms；viewer 变化 CI 含0不显著，Nav2 −4.423、语义 −3.142（顺序内）显著；关完三项仍 +10.2ms（SGBM 7.091）。`pointcloud_node` 回放与离线持平（−0.45ms），残差在 live 路径/系统后台。整机 busy 96.7/85.0→84.9/82.6→80.6/76.3→70.7/72.0→87.3/87.3%（重启full回升）。详见 §3.14 / 根 `RESULTS_ARCHIVE.md §57`。
 
 - **2026-12-28 证据项优化（§3.9）**：
   - ZMQ 接收端默认 `drain_latest`（清空已到达积压、只配对最新完整帧，旧帧计入 `PairingStats.discarded`；`--no-drain-latest` 可关）。Pi 环回、30 fps 推流 + 模拟 ~20 fps 慢消费（每对 45 ms）8 s：收包时刻相对采集的年龄 p50 **1238→22 ms**、p95 **2010→36 ms**，处理完后 p50 **1284→67 ms**、p95 **2055→81 ms**；推流/配对不丢整对。
@@ -329,6 +330,35 @@ cd ../raspberry-pi
 - **负载证据**：上述 22 对匹配时段内，前后 5 s（10.5 s 窗）的 8 核 busy 均值 67.97%（E 49.8–55.2%，P 74.7–89.4%），紧邻 1.5 s 窗 78.41%（E 66.2–69.6%，P 84.6–92.6%）；同期全栈包括 Nav2、语义、viewer 等。离线回放这批图时没有这些进程竞争。同图同代码仍拉开差距、大部分在 SGBM，说明不是画面内容变了，而是并发负载/线程竞争的慢；尚未用逐进程开关证明具体谁占主因。
 - **CPU 占用谜团**：15:12 全栈用 `top` 采 10 次，整机 busy 68.19–79.80%、中位 71.33%，不是 100%；本轮紧窗 78.41% 仍高。历史文档未找到“50–60%”的正式记录（以前只记 node CPU 2.8–3.0 核等）。“现在占用高”确实存在，但本次未复现持续 100%；若 Activity Monitor 显示 100%，可能是瞬时峰值/累计显示，需要那个时刻的进程采样。每 P/E 核温度/频率本次未测（powermetrics 需 root）。
 - **未做/限制**：未改默认配置或代码，也未重开 `SGBM_3WAY`、降分辨率、降低 detect 频或任何有损方案；未做 10 分钟 p99 和逐进程关闭的因果分离；`--opencv-threads 1` 虽省线程但延迟翻倍，按标准拒绝。
+
+### 3.14 2027-01-01 17:26 逐进程开关归因：Nav2 与语义按关闭顺序有可测贡献，关完仍剩 10.2 ms
+
+§3.13 的同一输入 17.813 ms 差值曾指向并发负载，但当时没有逐项关掉。本轮不改算法：Mac 全栈（Pi 双摄+IMU、pointcloud_node、Nav2、semantic_slam_node、viewer）一边跑，一边同时写 `/stereo/objects` 的 timings 与 `pc.receive.record_pairs`；每个条件录 2 份各 60 对，等条件结束后逐份离线回放（`benchmark_pipeline --warmup 0 --repeats 1 --opencv-threads 2 --samples`，`OPENCV_OPENCL_RUNTIME=disabled`、`OMP_NUM_THREADS=OPENBLAS_NUM_THREADS=MKL_NUM_THREADS=1`），按 pair_id 与在线 `timings_ms.total` 配对。
+
+**受控顺序（反序，最后重启复测）**：full → 只关 viewer → 再关 Nav2 → 再关 semantic → 停止后重启 full。初步的正序（full→关语义→关viewer→关Nav2）`runs/ablation_20270101_1716` 和紧接的 `runs/ablation_verify_full_20270101_1721` 发现 full 基线能从55ms变46ms（n51/n59，delta25.789→14.851ms），所以不作为结论；最终只用 `runs/ablation2_20270101_1724/` 的反序数据与关闭后回切 full。
+
+| 条件 | 匹配对 n | 在线 total 中位 ms | 离线 stage total 中位 ms | 配对差中位 ms | 差值变化（95% CI） |
+|---|---:|---:|---:|---:|---:|
+| full（关 viewer 前，2×60 对快照） | 69 | 52.022 | 32.262 | 18.968 | — |
+| 仅关 viewer | 75 | 48.776 | 31.420 | 17.774 | −0.906（−2.444, +1.144），不显著 |
+| 再关 Nav2 | 80 | 44.654 | 31.368 | 13.351 | −4.423（−7.007, −2.651） |
+| 再关 semantic | 90 | 41.597 | 31.426 | 10.209 | −3.142（−5.039, −0.915） |
+| 重启回切 full（关闭后） | 78 | 49.379 | 30.829 | 18.569 | — |
+| full 前后合并（对照） | 147 | 50.483 | 31.400 | 18.680 | bootstrap 95%: 17.492–20.010 |
+
+（表里的 CI 是相邻条件的配对差 bootstrap 95%；viewer 的 CI 含 0，所以不能说它单独有意义。顺序是 viewer → Nav2 → semantic，逐项贡献和互相影响不能脱离顺序外推。full 前后差中位 18.968/18.569 基本回到同一水平。）
+
+`Δ = online − offline` 的分阶段中位（ms；总差值不是各项简单相加，detect 另有调度跳过影响）：
+- full（合并）：rectify 0.424、SGBM **11.983**、fuse 1.059、subpixel 1.236、temporal 0.376、detect 0.835、aggregate 0.460、depth 0.067，总 18.680。
+- 仅关 viewer：SGBM 11.890，总 17.774；再关 Nav2：SGBM 9.622，总 13.351；再关 semantic：SGBM 7.091，总 10.209。
+SGBM 始终最大；关掉三项之后仍有 **+10.2 ms**。
+
+**CPU 与残差**：`top -l1` 全机 busy（user+sys）按1s采样，条件内两个窗口的中位为 full 96.7/85.0%，关 viewer 84.9/82.6%，再关 Nav2 80.6/76.3%，再关 semantic 70.7/72.0%，重启 full 后 87.3/87.3%——单调降且能回升。即使只剩点云节点，全机仍70.7–72.0% busy，说明还有 DSH/WindowServer 等。没有观察到稳定 100%，也没有可核对的“历史50–60%”正式记录。
+
+为排除记录本身：录制窗口的在线 total 中位 52.02，而条件内非录制间隔为48.06（gap 16条）；其它条件约差1–4ms，不能解释10ms。把同一份 `snap_pointcloud_only_1` 用真实 `pointcloud_node --replay-root ... --max-pairs60 --no-images --preview-port0 --opencv-threads2` 回放并用同一 logger 接 `/stereo/objects`：60/60 全收到，online 31.407 vs offline 31.547（−0.45ms），SGBM 17.162 vs17.304。说明节点包装/管线本身等价，10.2ms 只在 live 路径（ZMQ接收、实时节奏、录制、预览/系统后台等）中，尚未再细分。`nice -n20` 对照（31.408/31.345 与31.054/31.127）无效果，排除 nice 优先级。
+
+工具：`/tmp/hb_stage_logger3.py`（1MB 缓冲，QoS depth500，spin_once 0.002s，捕获到全部1247条/74s；v1 spin_once 0.05 只到20Hz、v2 rclpy.spin 卡住，均弃用）；`/tmp/cpu_sampler.py`。数据/分析：`runs/ablation2_20270101_1724/{online_objects.jsonl,cpu_samples.tsv,stack_full1,stack_full2,snap_*,replaynode_objects.log,ablation2_analysis.json}`（runs/未提交）。
+下一 priority：`py-spy` 未安装（.venv有pip），准备离线 --native；以及重编 OpenCV TBB/OpenMP 并用 `--reference` 指纹逐位验收。没有改默认代码。
 
 ## 4. 延迟分项与性能瓶颈
 

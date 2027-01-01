@@ -1,0 +1,42 @@
+diff --git a/nav2_lifecycle_manager/src/lifecycle_manager.cpp b/nav2_lifecycle_manager/src/lifecycle_manager.cpp
+index 52cbeff..bd415b0 100644
+--- a/nav2_lifecycle_manager/src/lifecycle_manager.cpp
++++ b/nav2_lifecycle_manager/src/lifecycle_manager.cpp
+@@ -41,6 +41,7 @@ LifecycleManager::LifecycleManager(const rclcpp::NodeOptions & options)
+   // of nodes
+   declare_parameter("node_names", rclcpp::PARAMETER_STRING_ARRAY);
+   declare_parameter("autostart", rclcpp::ParameterValue(false));
++  declare_parameter("bond_heartbeat_period", 1.0);
+   declare_parameter("bond_timeout", 4.0);
+   declare_parameter("bond_respawn_max_duration", 10.0);
+   declare_parameter("attempt_respawn_reconnection", true);
+@@ -189,7 +190,7 @@ LifecycleManager::createBondConnection(const std::string & node_name)
+     bond_map_[node_name] =
+       std::make_shared<bond::Bond>("bond", node_name, shared_from_this());
+     bond_map_[node_name]->setHeartbeatTimeout(timeout_s);
+-    bond_map_[node_name]->setHeartbeatPeriod(0.10);
++    bond_map_[node_name]->setHeartbeatPeriod(get_parameter("bond_heartbeat_period").as_double());
+     bond_map_[node_name]->start();
+     if (
+       !bond_map_[node_name]->waitUntilFormed(
+diff --git a/nav2_util/src/lifecycle_node.cpp b/nav2_util/src/lifecycle_node.cpp
+index e09ae54..f4a0f15 100644
+--- a/nav2_util/src/lifecycle_node.cpp
++++ b/nav2_util/src/lifecycle_node.cpp
+@@ -34,6 +34,7 @@ LifecycleNode::LifecycleNode(
+   this->set_parameter(
+     rclcpp::Parameter(
+       bond::msg::Constants::DISABLE_HEARTBEAT_TIMEOUT_PARAM, true));
++  this->declare_parameter<double>("bond_heartbeat_period", 1.0);
+ 
+   printLifecycleNodeNotification();
+ 
+@@ -62,7 +63,7 @@ void LifecycleNode::createBond()
+     this->get_name(),
+     shared_from_this());
+ 
+-  bond_->setHeartbeatPeriod(0.10);
++  bond_->setHeartbeatPeriod(this->get_parameter("bond_heartbeat_period").as_double());
+   bond_->setHeartbeatTimeout(4.0);
+   bond_->start();
+ }

@@ -1,4 +1,4 @@
-# 延迟优化与实时预览性能报告（2026-12-19，2026-12-25 增补 §3.6–§3.7，2026-12-28 增补 §3.8–§3.9；2026-12-29 增补 §0 通俗版；2026-12-31 增补 §3.10 第五轮与 A/B 配对基准；2027-01-01 增补 §3.11 体素 uint16 lexsort；§3.12 subpixel scratch 缓冲复用）
+# 延迟优化与实时预览性能报告（2026-12-19，2026-12-25 增补 §3.6–§3.7，2026-12-28 增补 §3.8–§3.9；2026-12-29 增补 §0 通俗版；2026-12-31 增补 §3.10 第五轮与 A/B 配对基准；2027-01-01 增补 §3.11 体素 uint16 lexsort；§3.12 subpixel scratch 缓冲复用；§3.13 M2 P/E、OpenCV 线程、Nav2 bond 1.0s 与同输入在线/离线归因）
 
 本文件归档 2026-12-13 至 2026-12-19 的默认链路延迟优化、正确性审计修复、预览线程优化、噪声影响与性能验证。约束始终是：不换 IMX219、不为了精度自动降 30 fps、保持默认 3 路 pipeline、5 mm 点云、检测/深度/点云输出语义不变；不提交 runs/data/models。
 
@@ -23,6 +23,7 @@
   - 2026-12-31 第五轮（§3.10，SGBM/聚合/时域/点云/融合包装 + A/B 配对基准）：Pi 2 线程 truth_075 5 对 A/B p50 **137.60→116.18 ms**、p95 **155.61→124.99 ms**、FPS **7.25→8.57**，5/5 帧同向改善、4 份指纹逐位一致，但轮次间系统漂移较大（基线两轮 p50 157.5/117.7 ms），**不能把 15.6% 当作稳态收益**；点云路径 4 对 A/B p50 **40.45→39.33 ms**、p95 **44.75→41.32 ms**，4/4 帧改善且逐位一致。Mac 离线，待上线后按 `docs/AB_BENCHMARK.md` 跑同命令配对 A/B 后再定最终结论。
   - 2027-01-01 第六轮（§3.11，`voxel_downsample` uint16 lexsort）：Mac 30 对同机交替 A/B，基线 `c703158` → 候选 p50 **25.453→18.719 ms（−26.45%）**、p95 **26.779→20.326 ms（−24.10%）**、点云路径 FPS **39.30→53.40（+35.87%）**；`cloud` 阶段 p50 **21.929→15.308 ms（−30.19%）**；逐帧 30/30 改善，6/6 份逐帧指纹逐位一致。见 §3.11。
   - 2027-01-01 第七轮（§3.12，subpixel 线程局部 scratch 复用）：低负载 30 对 × 5 轮同机交替 A/B，基线 `5f86e2d` → 候选 p50 **29.959→29.328 ms（−2.11%）**、p95 **31.918→31.453 ms（−1.46%）**、FPS **33.54→34.12（+1.73%）**；subpixel 阶段 p50 **3.125→2.677 ms（−14.35%）**，逐帧 28/30 改善，10/10 份指纹逐位一致。同帧 50 次交替 wall 3.060→2.681 ms、process_time 7.252→5.778 ms。3 轮初测也通过（p50 31.854→30.816）；5 轮中间一次因 Mac load≈6.9 噪声失败，已如实记录后于 load≈4.0 复测通过；详见 §3.12。
+  - 2027-01-01 诊断轮（§3.13）：M2 arm64/NEON/Accelerate 均已在用；OpenCV `--opencv-threads 1` 逐位一致但 p50 27.539→63.721 ms 被否，2 与 4 在噪声内。源码编 Nav2 Humble 1.1.20 支持 `bond_heartbeat_period`：实测 1.0 s 让 `nav2_all+fake_base` 单核百分比 44.459→18.772（−57.8%）、整机 busy 62.76→59.68%，FPS 22.729→23.237；但故障发现最坏 +0.9 s，是可靠性 tradeoff，未默认启用（补丁 `docs/patches/nav2_bond_heartbeat_1s.patch`）。同一批 30 对实时录制回放，匹配 22 对 online total 中位 44.544 ms vs offline 27.927 ms（配对中位差 +17.813 ms，SGBM +12.343 ms），当时整机 busy 紧窗 78.41% → 同输入仍慢，指向并发负载/线程竞争，不是画面内容变化。
 
 - **2026-12-28 证据项优化（§3.9）**：
   - ZMQ 接收端默认 `drain_latest`（清空已到达积压、只配对最新完整帧，旧帧计入 `PairingStats.discarded`；`--no-drain-latest` 可关）。Pi 环回、30 fps 推流 + 模拟 ~20 fps 慢消费（每对 45 ms）8 s：收包时刻相对采集的年龄 p50 **1238→22 ms**、p95 **2010→36 ms**，处理完后 p50 **1284→67 ms**、p95 **2055→81 ms**；推流/配对不丢整对。
@@ -315,6 +316,20 @@ cd ../raspberry-pi
 - **低负载 5 轮复测（14:32:45，`pipeline_r5_rerun.json`，上述同一命令）**：Mac load≈4.0、65% idle 后重跑，**通过 exit 0**：p50 **29.959→29.328 ms（−0.631 ms，−2.11%）**、p95 **31.918→31.453 ms（−0.465 ms，−1.46%）**、FPS **33.54→34.12（+0.58，+1.73%）**；subpixel 阶段 **3.125→2.677 ms（−0.448 ms，−14.35%）**；rounds p50 基线 `[29.600,29.773,30.213,30.137,29.959]` → 候选 `[29.225,29.331,29.120,29.328,29.426]`；paired n=30、samples=450：28 改善 / 0 持平 / 2 变慢，中位 Δ−0.560 ms、均值 −0.475 ms、Wilcoxon p≈3.88e−6；10/10 逐帧指纹逐位一致，input/config/calib 一致。其它阶段未改（噪声内）。
 - **不做/否决**：没有改 subpixel 窗口、SGBM、invalid 阈值、valid mask 或输出 dtype；没有把输出缓存成共享数组；没有新增线程/多重处理。本轮仅离线回放验证，在线 ROS/预览未重跑。
 
+#### 3.13 2027-01-01 诊断轮：M2 P/E、OpenCV 线程、Nav2 bond heartbeat 与同输入在线/离线
+
+本轮不修改默认 pipeline 数值。下列计时均为 Mac M2、同一 Host 代码 `5452414` 下的诊断；`runs/` 只作运行时证据，不提交。
+
+- **运行底座**：`.venv` universal2 解释器按 arm64 原生运行（`sysctl.proc_translated=0`），不是 Rosetta；OpenCV 5.1.0 `getBuildInformation` 显示 NEON/FP16/NEON_DOTPROD、GCD、LAPACK/SGEMM using Accelerate；NumPy 2.4.6 的 BLAS/LAPACK 为 Accelerate。无需重建。机器 8 逻辑核=4P+4E；`os.sched_setaffinity` 不存在，`thread_policy_set(THREAD_AFFINITY_POLICY)` 返回 KERN_NOT_SUPPORTED，`powermetrics` 需 root（此处 `sudo -n` 不可用）。因此 P/E 观测改用 `host_processor_info` 的 8 核 tick 采样，并用 ioreg cluster-type 映射（cpu0–3 E、cpu4–7 P）。热路径源码扫描没有发现 multiprocessing。
+- **OpenCV 线程数**（`runs/bench_wall` 30 对×3轮；2/1/4 三方 `check.frames` 逐位一致）：`--opencv-threads 2` p50 27.539 / p95 36.547 ms、34.96 FPS；`1` p50 **63.721** / p95 71.219、15.38 FPS；`4` p50 27.440 / p95 38.603、34.85 FPS。`1` 线程慢约 2.3×，照“不牺牲延迟”否决；2 与 4 在噪声内。GCD 版 `cv2.setNumThreads(1)` 才是串行，2/4/8 实际等价，所以文中的“2 线程”只是传参、不是硬线程上限；不重开多 worker 方案。JSON 在 `runs/nav2hb_threads_20270101/t1.json`、`t2.json`、`t4.json`。
+- **Nav2 bond heartbeat 源码实验**：Humble 1.1.20 的上游源码（`/tmp/nav2_hb_src`，tag commit `a097086719c88f781aa59788eca29ac6ca5e56db`）在两个 .cpp 中把 heartbeat 0.10 s 硬编码。补丁只在这两个 .cpp 增加 `declare_parameter("bond_heartbeat_period", 1.0)` 并 `setHeartbeatPeriod(get_parameter("bond_heartbeat_period").as_double())`，**不改头文件/类布局**（保留既有 Nav2 server 可执行文件的 ABI）；补丁见 `docs/patches/nav2_bond_heartbeat_1s.patch`，用 CMake 编到 `/tmp/nav2_hb_overlay_{base,cand}`（plain install 会剥掉 LC_RPATH，需给 manager 可执行文件/库用 `install_name_tool -add_rpath` 补 `@loader_path` 路径并 `codesign --force --sign -`，否则 ros2 launch 加载失败）。注意上游 rolling 现在默认是 0.25 s（PR5823），1.0 s 是本轮测试值。为让既有 server 也加载候选 util，测量时曾临时替换 `/Users/chenai/micromamba/envs/ros/lib/libnav2_util_core.dylib`，测完已恢复原文件（sha256 d508513e4afefc56bc5e4f42d5f8e0d0d9c7db537954b3c3dcccd1b86e6c1451；备份 `/tmp/nav2_hb_orig_env_util.dylib`）。
+- **1.0 s 实测 A/B**（`runs/nav2hb_base_20270101_1628` vs `runs/nav2hb_cand_20270101_1628`；active 后 5–60 s，110 个采样；同 Pi 流+IMU）：候选两个 lifecycle_manager 和 controller_server 三个节点确认 `bond_heartbeat_period=1.0`，所有节点 active。单核百分比均值：Nav2 servers 31.818→15.358、两个 lifecycle manager 合计 10.44→1.193、`nav2_all+fake_base` 44.459→18.772（−25.69 pp，−57.8%）；整机 all-core busy 62.76→59.68（−3.08 pp≈0.246 核）；pointcloud 336.19→340.27（噪声）。FPS（pointcloud log 同窗口）22.729→23.237（+2.24%）；`stats_after60.json` 的单次快照是 22.959→23.686，不作稳态结论。汇总 `runs/hb_clean_ab_summary.json`。
+- **1.0 s 不是无损**：心跳周期从 0.1→1.0 s 使故障发现最坏多约 0.9 s（bond_timeout 仍 4 s），startup 等待（waitUntilFormed）余量也缩小，bond 误断会触发托管节点重置。这是可用性/故障检测延迟的 tradeoff，**不默认启用**，不算已采纳优化；补丁留作用户明确接受时的 opt-in。
+- **同输入在线/离线归因**（`runs/nav2hb_sameinput2_20270101_1638` + `runs/nav2hb_online2_20270101_1638`）：全栈稳态时 `pc.receive.record_pairs` 录 30 对（pair_id 1288–1317），同时定时订阅 `/stereo/objects`；其中 22/30 对在在线日志中匹配到（另外 8 个 id 未进入这个 best-effort 日志，无重复；不能据此推断生产 DDS 链路丢包）。同一批 30 对用 `benchmark_pipeline --warmup 0 --repeats 1` 回放。22 对中位：online total **44.544 ms** vs offline **27.927 ms**，配对中位差 **+17.813 ms**；SGBM 29.274 vs 16.313（+12.343），fuse 2.716 vs 1.440（+1.292），subpixel 3.230 vs 2.329（+0.754），rectify 0.876 vs 0.437，temporal 1.659 vs 1.333，aggregate 3.991 vs 3.485。`detect` 受离线/在线调度相位影响，不做对比。配对统计 `runs/nav2hb_sameinput2_20270101_1638/sameinput_compare.json`；离线全 30 对 `offline_benchmark.json` 的 p50 28.085 ms、p95 51.763（含冷启动离群值）。
+- **负载证据**：上述 22 对匹配时段内，前后 5 s（10.5 s 窗）的 8 核 busy 均值 67.97%（E 49.8–55.2%，P 74.7–89.4%），紧邻 1.5 s 窗 78.41%（E 66.2–69.6%，P 84.6–92.6%）；同期全栈包括 Nav2、语义、viewer 等。离线回放这批图时没有这些进程竞争。同图同代码仍拉开差距、大部分在 SGBM，说明不是画面内容变了，而是并发负载/线程竞争的慢；尚未用逐进程开关证明具体谁占主因。
+- **CPU 占用谜团**：15:12 全栈用 `top` 采 10 次，整机 busy 68.19–79.80%、中位 71.33%，不是 100%；本轮紧窗 78.41% 仍高。历史文档未找到“50–60%”的正式记录（以前只记 node CPU 2.8–3.0 核等）。“现在占用高”确实存在，但本次未复现持续 100%；若 Activity Monitor 显示 100%，可能是瞬时峰值/累计显示，需要那个时刻的进程采样。每 P/E 核温度/频率本次未测（powermetrics 需 root）。
+- **未做/限制**：未改默认配置或代码，也未重开 `SGBM_3WAY`、降分辨率、降低 detect 频或任何有损方案；未做 10 分钟 p99 和逐进程关闭的因果分离；`--opencv-threads 1` 虽省线程但延迟翻倍，按标准拒绝。
+
 ## 4. 延迟分项与性能瓶颈
 
 ### 4.1 离线阶段 p50（Mac，30 对，2 线程）
@@ -360,6 +375,9 @@ SGBM 仍是单项最大（约 55–58%）；第二轮 3.29 ms 的下降主要来
 - 右目视差时间复用（N=2）：省约 23% SGBM，但静态 mask 闪烁/运动时新增点不可信。
 - SGBM 左右目并发线程：输出一致但更慢（seq 19.24 ms vs parallel 33.56 ms）。
 - 多管线 worker 并行：未默认启用（会增加 CPU 占用；当前用户要求不增加现有性能占用）。
+
+- OpenCV `--opencv-threads 1`（§3.13）：30/30 逐位一致，但 p50 27.539→63.721 ms、FPS 34.96→15.38；延迟换线程，拒绝。
+- Nav2 `bond_heartbeat_period=1.0`（§3.13）：CPU 明显降低但故障发现最坏 +约 0.9 s 且启动余量缩小，非无损；只留 opt-in 补丁，不默认启用。
 
 ## 6. 噪声影响分析
 

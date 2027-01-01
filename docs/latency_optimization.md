@@ -1,4 +1,4 @@
-# 延迟优化与实时预览性能报告（2026-12-19，2026-12-25 增补 §3.6–§3.7，2026-12-28 增补 §3.8–§3.9；2026-12-29 增补 §0 通俗版；2026-12-31 增补 §3.10 第五轮与 A/B 配对基准；2027-01-01 增补 §3.11 体素 uint16 lexsort；§3.12 subpixel scratch 缓冲复用；§3.13 M2 P/E、OpenCV 线程、Nav2 bond 1.0s 与同输入在线/离线归因）；§3.14 逐进程开关归因（§57）；§3.16 OpenCV TBB/OpenMP 重编评估（未默认采用）；§3.17 完整 OpenMP4 离线评估（默认采用已由 §3.18 撤销）
+# 延迟优化与实时预览性能报告（2026-12-19，2026-12-25 增补 §3.6–§3.7，2026-12-28 增补 §3.8–§3.9；2026-12-29 增补 §0 通俗版；2026-12-31 增补 §3.10 第五轮与 A/B 配对基准；2027-01-01 增补 §3.11 体素 uint16 lexsort；§3.12 subpixel scratch 缓冲复用；§3.13 M2 P/E、OpenCV 线程、Nav2 bond 1.0s 与同输入在线/离线归因）；§3.14 逐进程开关归因（§57）；§3.16 OpenCV TBB/OpenMP 重编评估（未默认采用）；§3.17 完整 OpenMP4 离线评估（默认采用已由 §3.18 撤销）；§3.19 preview-worker 隔离与 sample/powermetrics 运行态（§61）
 
 本文件归档 2026-12-13 至 2026-12-19 的默认链路延迟优化、正确性审计修复、预览线程优化、噪声影响与性能验证。约束始终是：不换 IMX219、不为了精度自动降 30 fps、保持默认 3 路 pipeline、5 mm 点云、检测/深度/点云输出语义不变；不提交 runs/data/models。
 
@@ -49,6 +49,8 @@
 
 
 - **2027-01-01 18:58 §3.17（默认已于 §3.18 撤销）**：完整 OpenMP4 的离线 16 对 A/B 曾见小幅同向改善（p50 26.494→26.459 ms 等），离线全量+热状态通过；但 19:55 在线全帧复测（viewer 关、semantic+IMU 开、固定4线程）GCD p50/p95 37.440/42.298 vs OMP4 37.752/42.595 ms（n=2993/2967），p50/mean OMP显著更慢，已默认回退 ROS python3+GCD+2线程；OpenMP 仅显式 OPENCV_OMP_SITE opt-in。详见 §3.18。
+- **2027-01-01 20:54 preview-worker 隔离与运行态栈（§3.19）**：pointcloud_node 无 cloud-worker/overlay-saver；唯一可独立关的 PREVIEW_PORT 是 preview-worker+HTTP，--save-every 在 pc.receive.live。8 个45s全帧臂 ON/OFF/OFF/ON 与 OFF/ON/ON/OFF：原均值 ON p50 39.945 vs OFF38.236ms（FPS21.814 vs24.218），但时间漂移大；线性去趋势后 p50 +1.710ms（p=.657）、FPS −2.404（p=.343）不显著，pointcloud CPU +526.6 ms/s（+0.53 core，perm p=.014）、整机 CPU power +1457.6mW（p=.057）、E-res +5.87pp（p=.229）。QoS全在Default桶（其余=0，QoS(L/T)=-1/-1）；离线720帧 CPU2586.7ms/s、P-core93.6%（在线72–75%）。/usr/bin/sample：stereo-receive ON/OFF2540/1577叶，__psynch_cvwait166/45、__ulock_wait116/131、直接pthread_mutex2/2、madvise44/35、__kmp0/0（旧OMP4 540/2626）；无 recv/frombuffer/写盘热点。未改算法或默认。
+
 ## 2. 复现环境与命令
 
 Mac 回放环境：Mac M2、8 GB、Python 3.11.9、OpenCV 5.1.0、numpy 2.4.6、`.venv/bin/python`。Pi 为 4 核 Cortex-A76（4 GB）。
@@ -460,6 +462,59 @@ OMP−GCD：p50 **+0.312 ms**（逐帧 bootstrap 95% CI 0.194–0.427）、mean 
 
 
 **回归与默认路径实测**：改动后 `tests.test_start_nav2_demo_viewer_default` + `tests.test_ros_shared_preview` 17 tests OK；Mac Host 全量 1071 tests，1 fail（仅既有 Mac-only check_docs 链接 `README.md:148 coop.py`，Mac 无 AGENT_SYNC）、10 skipped，38.844 s。实际不传 `PYTHON`/`OPENCV_*` 运行 `./tools/start_nav2_demo.sh`（`WITH_SEMANTIC=1 WITH_IMU=1`，`runs/online_default_smoke_20270101_2020`）：日志 `[start] OpenCV: 默认 GCD 构建, threads=2`；12 s 后两处 Managed nodes are active，`/stats.json` pair_id 52265、fps 25.54、total_ms 35.65 ms、objects 5，说明默认在线启动已恢复。随后已停止所有服务，5555/5556/5561/8080/8090 无监听。没有改默认算法。
+
+### 3.19 2027-01-01 20:54 preview-worker 开关隔离、powermetrics 与 /usr/bin/sample 运行态符号（§61）
+
+**线程模型核对**（直接读 pc/ros2/pointcloud_node.py / pc/receive/preview.py）：main 是 rclpy.spin_once；stereo-ros-publish 是 ros_loop；stereo-receive 是 loop→pipeline.process；仅当 PREVIEW_PORT 非 0 时创建 PreviewWorker（线程名 preview-worker，queue 深度 1；即使没有浏览器也做 composite→server.update）和 preview-http ThreadingHTTPServer。不存在 cloud-worker 或 overlay-saver：cloud_from_result/exclude/pack 在 ros_loop 的 publish() 内联；--save-every/overlay 只在 pc.receive.live。因此本轮唯一隔离的节点内线程开关是 PREVIEW_PORT=8080↔0，其余（语义、IMU、Nav2、viewer 保持开/关）不变。
+
+**balanced 8-arm 全帧对比**：default GCD 2线程、WITH_SEMANTIC=1、WITH_IMU=1、WITH_VIEWER=0，每臂 warm 10 s 后取 45 s，/stereo/objects 全帧配对；顺序 ON/OFF/OFF/ON 后接反向 OFF/ON/ON/OFF。数据：`runs/preview_worker_ab_20270101_2034/` 的 `latency_summary_8arms.json` / `powermetrics_summary.json`。
+
+| 顺序臂 | n | p50 ms | p95 ms | p99 ms | mean ms | 处理 FPS |
+|---|---:|---:|---:|---:|---:|---:|
+| on1b (ON) | 942 | 39.359 | 58.073 | 77.802 | 42.760 | 20.930 |
+| off1 (OFF) | 1088 | 38.558 | 42.440 | 47.340 | 38.891 | 24.174 |
+| off2 (OFF) | 1021 | 40.286 | 46.501 | 57.562 | 41.140 | 22.687 |
+| on2 (ON) | 770 | 45.990 | 87.260 | 200.131 | 54.910 | 17.109 |
+| off3 (OFF) | 1042 | 39.653 | 46.919 | 62.538 | 40.748 | 23.151 |
+| on3 (ON) | 1102 | 37.264 | 48.619 | 61.125 | 38.508 | 24.486 |
+| on4 (ON) | 1113 | 37.169 | 45.947 | 55.220 | 38.015 | 24.731 |
+| off4 (OFF) | 1209 | 34.445 | 38.718 | 45.810 | 34.978 | 26.858 |
+
+原始 ON 组 p50 均值 **39.945** vs OFF **38.236 ms**（FPS 21.814 vs 24.218），但存在明显时间趋势（on2 45.99 后逐渐降到 off4 34.45）。用 8 臂点做 y~截距+isOn+顺序（线性时间项）回归并做 70 种 isOn 标签的精确置换：p50 **+1.710 ms (se2.309, p=.657)**、p95 +16.330 (p=.171)、p99 +45.257 (p=.314)、mean +4.609 (p=.457)、FPS **−2.404 (p=.343)**。**调整时间后延迟/吞吐差均不显著，不能把 preview 当主因。** 最慢 OFF 的 p50 34.445 ms 仍比离线同帧回放 28.948 ms 高，说明关 preview 也不会回到离线 29 ms。
+
+**powermetrics（频率/P-E/QoS）**：`sudo /usr/bin/powermetrics --samplers cpu_power,tasks --show-all -i 1000 -n 47 -o <arm>/powermetrics_cpu_qos.txt`；每臂取测窗内42–44个样本的中位。单用 `--show-cpu-qos` 不输出 QoS 列（另一次还 rc -6，只录了3样本，弃用），`--show-all` 才带 per-task QoS；它本身有开销，8臂同样承担。OS 26C91 / M2（Mac14,3）。
+
+| 臂 | E 频 MHz | P 频 MHz | E active% | P active% | CPU Power mW | pointcloud CPU ms/s |
+|---|---:|---:|---:|---:|---:|---:|
+| on1b | 2116 | 3225 | 82.70 | 99.99 | 16452 | 3344.32 |
+| off1 | 2043 | 3248 | 75.98 | 100 | 14841 | 2864.84 |
+| off2 | 2053 | 3247 | 76.72 | 100 | 14659 | 2813.68 |
+| on2 | 2256 | 3221 | 92.10 | 100 | 15363.5 | 3146.49 |
+| off3 | 2068 | 3241 | 80.33 | 100 | 14879 | 2864.24 |
+| on3 | 2017 | 3244 | 82.15 | 100 | 16924 | 3452.50 |
+| on4 | 1967 | 3242 | 79.445 | 100 | 16902 | 3506.08 |
+| off4 | 1880 | 3277 | 79.89 | 100 | 15432 | 2800.18 |
+
+点云进程 CPU ms/s 的 ON−OFF 去趋势估计 **+526.6 ms/s（+0.53 core，se85.3，t6.17，perm p=.014）**，4 个 ON 臂中位 CPU 3146–3506 ms/s，均高于 4 个 OFF 臂 2800–2865 ms/s。整机 CPU power +1457.6 mW (p=.057，方向一致但未过.05)，E active residency +5.87pp (p=.229)、E 频 +78 MHz (p=.400) 不显著。结论：preview-worker 确实多花约半核 CPU，可能带高功率；用它来解释延迟未获支持。
+
+**QoS 列**（每个点云样本）：`QoS (L/T)` = **-1/-1**；`QOS (ms/s)` 列空白；CPU 全部记在 **Default** 桶（数值等于 CPU ms/s），Disabled/Maint/BG/Util/U-Init/U-Intr 全 0.00。ON 与 OFF、online 全部相同，没有 QoS 分类差异。`%PCPU` 中位均值：ON 74.21% vs OFF75.20%（其 CPU 花在 P 核的占比），但 `PCPU ms/s` ON2490.2 vs OFF2136.1。离线对照：`runs/offline_pm61_20270101_2054/`，同一快照 `snap_full_1` 60对×repeats12（720帧）在 `benchmark_pipeline --warmup0 --opencv-threads2` 下 p50 28.948/p95 35.479；取 t0+4.5..24.5 s 的20个稳定样本：E 频1532、P 频3291、E active68.12%、P active99.99%、CPU power15317.5 mW；基准 PID 63936 CPU2586.65 ms/s、PCPU2424.32 ms/s、%PCPU93.6%、同样 Default QoS 全量。离线比在线用更少 E 核、更多 P 核占比；两者工作负载不同，仅作量级参考，不能把整机 power 当同任务差值。
+
+**/usr/bin/sample 5s@1ms 等待栈（符号已解析）**：对 preview ON（PID62182，`runs/preview_worker_ab_20270101_2034/sample_on/sample.txt`）和 OFF（PID63105，`runs/preview_worker_ab_20270101_2034/sample_off/sample.txt`）各抓一次。按 thread 的叶栈（leaf top-of-stack）计数，合并同一 Thread_487639 的 DispatchQueue 与 stereo-receive 两段（on2540、off1577条叶样本；采集计数不同，看比例）。
+
+| stereo-receive 叶栈 | ON | OFF |
+|---|---:|---:|
+| SGBM3WayMainLoop+calcPixelCostBT+getRawMatchingCost | 672+258+188 = 1118 (44.0%) | 410+172+117 = 699 (44.3%) |
+| __psynch_cvwait（取 GIL 等 condvar；take_gil） | 166 (6.5%) | 45 (2.9%) |
+| __ulock_wait（libdispatch 的 _dispatch_apply_once_wait 等） | 116 (4.6%) | 131 (8.3%) |
+| pthread_mutex_lock/unlock 直接叶 | 2 (0.08%) | 2 (0.13%) |
+| madvise（malloc 归还） | 44 (1.7%) | 35 (2.2%) |
+| malloc 系叶（如 Pymalloc/small/medium） | 10 (0.4%) | 3 (0.2%) |
+| _platform_memmove | 28 | 24 |
+| __kmp*（OpenMP） | 0 | 0 |
+
+`main` 线程 2532/2540 叶栈是 `__psynch_cvwait`（rclpy executors 空闲等待），不是管线。sample 没有把任何热点指到 `recvmsg`、`frombuffer` 或写盘；`stereo-receive` 的等待比例只有上述几条，主体仍是 SGBM。旧 OMP4 diag 的 stereo-receive `__kmp_join_barrier` 540/2626 (20.6%) 在默认 GCD 样本的该类线程为 0（`libomp.dylib` 虽映射，但未见 __kmp 叶）。`preview-worker`（仅 ON 有这个线程）样本2539，含 `__psynch_cvwait`576、`_platform_memmove`243、aradixsort239、fasttake122，是实打实的计算线程。
+
+**结论**：preview-worker 不是 10–18ms 在线/离线差额的主要解释；关掉它只把 CPU 降约0.53核，延迟因漂移无法判定。下一步若改，要对 preview 的重复 composite 做逐项成本回归（需用户决定是否接受默认关预览这个功能取舍）；该轮只有测量，不改默认、不改算法。
 
 ## 4. 延迟分项与性能瓶颈
 

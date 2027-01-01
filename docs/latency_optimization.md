@@ -1,4 +1,4 @@
-# 延迟优化与实时预览性能报告（2026-12-19，2026-12-25 增补 §3.6–§3.7，2026-12-28 增补 §3.8–§3.9；2026-12-29 增补 §0 通俗版；2026-12-31 增补 §3.10 第五轮与 A/B 配对基准；2027-01-01 增补 §3.11 体素 uint16 lexsort；§3.12 subpixel scratch 缓冲复用；§3.13 M2 P/E、OpenCV 线程、Nav2 bond 1.0s 与同输入在线/离线归因）；§3.14 逐进程开关归因（§57）
+# 延迟优化与实时预览性能报告（2026-12-19，2026-12-25 增补 §3.6–§3.7，2026-12-28 增补 §3.8–§3.9；2026-12-29 增补 §0 通俗版；2026-12-31 增补 §3.10 第五轮与 A/B 配对基准；2027-01-01 增补 §3.11 体素 uint16 lexsort；§3.12 subpixel scratch 缓冲复用；§3.13 M2 P/E、OpenCV 线程、Nav2 bond 1.0s 与同输入在线/离线归因）；§3.14 逐进程开关归因（§57）；§3.16 OpenCV TBB/OpenMP 重编评估（未默认采用）
 
 本文件归档 2026-12-13 至 2026-12-19 的默认链路延迟优化、正确性审计修复、预览线程优化、噪声影响与性能验证。约束始终是：不换 IMX219、不为了精度自动降 30 fps、保持默认 3 路 pipeline、5 mm 点云、检测/深度/点云输出语义不变；不提交 runs/data/models。
 
@@ -26,6 +26,7 @@
   - 2027-01-01 诊断轮（§3.13）：M2 arm64/NEON/Accelerate 均已在用；OpenCV `--opencv-threads 1` 逐位一致但 p50 27.539→63.721 ms 被否，2 与 4 在噪声内。源码编 Nav2 Humble 1.1.20 支持 `bond_heartbeat_period`：实测 1.0 s 让 `nav2_all+fake_base` 单核百分比 44.459→18.772（−57.8%）、整机 busy 62.76→59.68%，FPS 22.729→23.237；但故障发现最坏 +0.9 s，是可靠性 tradeoff，未默认启用（补丁 `docs/patches/nav2_bond_heartbeat_1s.patch`）。同一批 30 对实时录制回放，匹配 22 对 online total 中位 44.544 ms vs offline 27.927 ms（配对中位差 +17.813 ms，SGBM +12.343 ms），当时整机 busy 紧窗 78.41% → 同输入仍慢，指向并发负载/线程竞争（逐项关闭归因见 §3.14），不是画面内容变化。
 - **2027-01-01 逐进程开关归因（§3.14）**：反序关 viewer→Nav2→semantic，同一批实时录制回放：在线—离线配对差中位 full 18.680→只关viewer 17.774→再关Nav2 13.351→再关semantic 10.209 ms；viewer 变化 CI 含0不显著，Nav2 −4.423、语义 −3.142（顺序内）显著；关完三项仍 +10.2ms（SGBM 7.091）。`pointcloud_node` 回放与离线持平（−0.45ms），残差在 live 路径/系统后台。整机 busy 96.7/85.0→84.9/82.6→80.6/76.3→70.7/72.0→87.3/87.3%（重启full回升）。详见 §3.14 / 根 `RESULTS_ARCHIVE.md §57`。
 - **2027-01-01 17:42 默认关 Nav2 网页 viewer（§3.15）**：`tools/start_nav2_demo.sh` 新增 `WITH_VIEWER`（默认0；1 才启动/等待/打印 8090）；默认只开8080预览。文档与菜单同步；不是精度/延迟 tradeoff，§3.14 viewer CI含0，不能当已证明优化。
+- **2027-01-01 18:05 OpenCV 线程后端重编（§3.16）**：TBB2 p50 26.946→39.012 ms（更慢，否）；OpenMP4（8 次/侧 ABBA）p50 26.773→26.597 ms（−0.66%）、p95 28.039→27.619（−1.50%）、进程 CPU 9.890→9.525 s（−3.69%），16/16 逐帧 check 一致；但自编最小 cv2 缺 `CALIB_FIX_K3` 等 API、全量 7 errors，**未替换默认**。py-spy 0.4.4 在 macOS 无法 attach/native；powermetrics 无 CPU 温度。详见 §3.16。
 
 - **2026-12-28 证据项优化（§3.9）**：
   - ZMQ 接收端默认 `drain_latest`（清空已到达积压、只配对最新完整帧，旧帧计入 `PairingStats.discarded`；`--no-drain-latest` 可关）。Pi 环回、30 fps 推流 + 模拟 ~20 fps 慢消费（每对 45 ms）8 s：收包时刻相对采集的年龄 p50 **1238→22 ms**、p95 **2010→36 ms**，处理完后 p50 **1284→67 ms**、p95 **2055→81 ms**；推流/配对不丢整对。
@@ -368,6 +369,34 @@ SGBM 始终最大；关掉三项之后仍有 **+10.2 ms**。
 - `tools/start_nav2_demo.sh` 新增 `WITH_VIEWER` 默认 `0`（0/1 校验）；只有 `WITH_VIEWER=1` 才启动 8090 viewer、等待其端口并打印地址。默认只等待 `PREVIEW_PORT`(8080)。`README.md`、`docs/ROS2.md` 和 `tools/nav2_demo_menu.sh` 同步：菜单 4 对未启动的 viewer 不再打开死页面，并提示 `WITH_VIEWER=1` 开启。
 - 这是用户要求的默认启动集变化，不改算法、精度、点云或默认延迟。§3.14 的 viewer online−offline 差变化 −0.906 ms（95% CI −2.444,+1.144，含0）不能当作已证明的延迟优化；viewer 的 CPU 贡献也未单独因果量化。
 - 测试：新增 `tests/test_start_nav2_demo_viewer_default.py` 4 tests（bash -n；默认0+校验+条件启动；readiness 不要求8090；README/ROS2 文档一致）。Host 全量测试数将在 §57 之后更新；脚本 `bash -n` 通过。
+
+### 3.16 2027-01-01 18:05 OpenCV TBB/OpenMP 重编评估：TBB 更慢，OpenMP4 小幅同向改善但兼容性不足，未采用
+
+§3.14 后按用户要求验证另一条路线：用同一台 Mac、同一 OpenCV 5.1.0 + contrib 源码重编 TBB/OpenMP 后端，全部用同一 30 对 `runs/bench_wall`、`--warmup 2 --repeats 3 --samples` 和 `--reference`/`check` 逐帧指纹验收。当前 pip cv2 是 GCD（Mac 上 `--opencv-threads 1` 会串行；GCD 的 2/4/8 等价，见 §3.13）。没有更换默认 cv2。
+
+**TBB（/tmp/opencv_tbb_install）**：`benchmark_pipeline --opencv-threads2` 对照 (GCD2) p50 **26.946** / p95 **28.021** / FPS **37.59** → TBB2 p50 **39.012** / p95 **40.068** / FPS **25.74**；check 仍逐帧等价。阶段 SGBM 16.020→28.184 ms、rectify .424→.702、subpixel 2.362→2.526。TBB4 p50 26.365 / p95 27.258 / FPS38.09，TBB8 26.477；ABBA 对照时 4线程与 GCD2 基本打平（base 26.960/26.501，TBB4 26.420/26.510），CPU user+sys 9.87/9.83→9.98/9.98 s，没赢。**不采用 TBB。**
+
+**OpenMP（/tmp/opencv_omp_install）**：配置 WITH_OPENMP=ON、WITH_TBB=OFF（同一模块列表/Python3绑定）；最初链接 fbs_filter.cpp.o 报 `_omp_get_max_threads` undefined，加 `-L.../ros/lib -lomp -Wl,-rpath,.../ros/lib` 到 SHARED/MODULE_LINKER_FLAGS 后构建成功。`--opencv-threads2` 下 OMP2 p50 39.067 / p95 40.356 / FPS25.71（和 TBB2 一样退化）。4/8 线程表：
+
+| backend, threads | p50 ms | p95 ms | FPS | 逐帧 check |
+|---|---:|---:|---:|---|
+| GCD 2（当前默认，参考） | 26.946 | 28.021 | 37.59 | 基准 |
+| OpenMP 4 | 26.698 | 27.597 | 37.87 | 一致 |
+| OpenMP 8 | 26.815 | 27.953 | 37.59 | 一致 |
+
+**4线程 GCD4 vs OpenMP4，2 个 ABBA session × 8 次运行/侧（n=16）**：
+
+| 运行 | p50 中位（range） | p95 中位 | FPS 中位 | user+sys s 中位（range） |
+|---|---:|---:|---:|---:|
+| GCD4 | 26.773（26.157–27.125） | 28.039 | 37.67 | 9.890（9.83–9.98） |
+| OpenMP4 | 26.597（26.335–26.789） | 27.619 | 37.89 | 9.525（9.50–9.55） |
+| 变化 | **−0.66%** | **−1.50%** | +0.58% | **−3.69%** |
+
+全部 16 次运行的 `check` 与基线逐帧等价。720 个相邻配对 wall 样本：改善 413 / 变差 307，差值中位 −0.079 ms、均值 −0.1631 ms（bootstrap 95% CI：中位 −0.1128～−0.0313，均值 −0.2329～−0.102）。方向和 CPU 都同向，但幅度很小。
+
+**兼容性验收未过，因此不替换默认**：把 OpenMP overlay 放到 PYTHONPATH 跑 Host 全量：`Ran 1062 tests in 38.620s`，1 fail（既有 Mac docs 链接）+ **7 errors**（所有均 `AttributeError: module 'cv2' has no attribute 'CALIB_FIX_K3'`，牵连 `test_calib_fixes`、`test_calibration`、`test_run_demo`、`test_synth_calib_views`）。该最小构建少了所装 `opencv-contrib-python` 的 dnn/xphoto/bgsegm 等模块（dir(cv2) 1935 vs 2987 项），不能作为项目 cv2 的 drop-in 替换。默认 .venv 未动；若继续要走完整模块构建 + 全量测试。**结论：TBB 否；OpenMP4 是方向一致的小候选，但暂不采用，不拿 1% 去引入一套缺 API 的 cv2。**
+
+**工具事实（非优化）**：sudo 已验证可用（密码不入库）；Mac `powermetrics --samplers thermal` 只能读 “Current pressure level: Nominal”，cpu_power 有频率/功耗但**无 CPU 温度**（不能宣称测到温度）；`py-spy 0.4.4` 已装进 .venv，但该平台不支持 `--native`，普通 attach 非 root 被拒，root/脚本 pty 下报 ENOTTY 或 EPERM，`DevToolsSecurity -enable` 后仍 EPERM，已恢复 disabled 并删除 askpass 临时文件。故本轮没有 py-spy 栈。
 
 ## 4. 延迟分项与性能瓶颈
 

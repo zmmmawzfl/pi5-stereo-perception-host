@@ -1,4 +1,4 @@
-# 延迟优化与实时预览性能报告（2026-12-19，2026-12-25 增补 §3.6–§3.7，2026-12-28 增补 §3.8–§3.9；2026-12-29 增补 §0 通俗版；2026-12-31 增补 §3.10 第五轮与 A/B 配对基准；2027-01-01 增补 §3.11 体素 uint16 lexsort；§3.12 subpixel scratch 缓冲复用；§3.13 M2 P/E、OpenCV 线程、Nav2 bond 1.0s 与同输入在线/离线归因）；§3.14 逐进程开关归因（§57）；§3.16 OpenCV TBB/OpenMP 重编评估（未默认采用）；§3.17 完整 OpenMP4 离线评估（默认采用已由 §3.18 撤销）；§3.19 preview-worker 隔离与 sample/powermetrics 运行态（§61）；§3.20 线程 QoS 实验与 total_ms 口径（§62）
+# 延迟优化与实时预览性能报告（2026-12-19，2026-12-25 增补 §3.6–§3.7，2026-12-28 增补 §3.8–§3.9；2026-12-29 增补 §0 通俗版；2026-12-31 增补 §3.10 第五轮与 A/B 配对基准；2027-01-01 增补 §3.11 体素 uint16 lexsort；§3.12 subpixel scratch 缓冲复用；§3.13 M2 P/E、OpenCV 线程、Nav2 bond 1.0s 与同输入在线/离线归因）；§3.14 逐进程开关归因（§57）；§3.16 OpenCV TBB/OpenMP 重编评估（未默认采用）；§3.17 完整 OpenMP4 离线评估（默认采用已由 §3.18 撤销）；§3.19 preview-worker 隔离与 sample/powermetrics 运行态（§61）；§3.20 线程 QoS 实验与 total_ms 口径（§62）；§3.21 过程外时间线拆解与 GCD 黄金参考（§63）
 
 本文件归档 2026-12-13 至 2026-12-19 的默认链路延迟优化、正确性审计修复、预览线程优化、噪声影响与性能验证。约束始终是：不换 IMX219、不为了精度自动降 30 fps、保持默认 3 路 pipeline、5 mm 点云、检测/深度/点云输出语义不变；不提交 runs/data/models。
 
@@ -51,6 +51,7 @@
 - **2027-01-01 18:58 §3.17（默认已于 §3.18 撤销）**：完整 OpenMP4 的离线 16 对 A/B 曾见小幅同向改善（p50 26.494→26.459 ms 等），离线全量+热状态通过；但 19:55 在线全帧复测（viewer 关、semantic+IMU 开、固定4线程）GCD p50/p95 37.440/42.298 vs OMP4 37.752/42.595 ms（n=2993/2967），p50/mean OMP显著更慢，已默认回退 ROS python3+GCD+2线程；OpenMP 仅显式 OPENCV_OMP_SITE opt-in。详见 §3.18。
 - **2027-01-01 20:54 preview-worker 隔离与运行态栈（§3.19）**：pointcloud_node 无 cloud-worker/overlay-saver；唯一可独立关的 PREVIEW_PORT 是 preview-worker+HTTP，--save-every 在 pc.receive.live。8 个45s全帧臂 ON/OFF/OFF/ON 与 OFF/ON/ON/OFF：原均值 ON p50 39.945 vs OFF38.236ms（FPS21.814 vs24.218），但时间漂移大；线性去趋势后 p50 +1.710ms（p=.657）、FPS −2.404（p=.343）不显著，pointcloud CPU +526.6 ms/s（+0.53 core，perm p=.014）、整机 CPU power +1457.6mW（p=.057）、E-res +5.87pp（p=.229）。QoS全在Default桶（其余=0，QoS(L/T)=-1/-1）；离线720帧 CPU2586.7ms/s、P-core93.6%（在线72–75%）。/usr/bin/sample：stereo-receive ON/OFF2540/1577叶，__psynch_cvwait166/45、__ulock_wait116/131、直接pthread_mutex2/2、madvise44/35、__kmp0/0（旧OMP4 540/2626）；无 recv/frombuffer/写盘热点。未改算法或默认。
 - **2027-01-01 21:35 线程 QoS 与 total_ms 口径（§3.20）**：新增 opt-in `--qos-class`/`--qos-receive-class`（默认 inherit，不改默认）。本机 main 原已是 0x21，设 user-initiated 实为降到 0x19；新建 Python 线程默认 0x15 不继承。镜像 8 臂 45 s 全帧：基线 p50 37.464 ms / p95 40.201 / FPS25.21；main-only 37.663、receive-only 37.666、both 37.721；点估计全为变慢 +0.20~0.26 ms，无任何改善。P-core active 80.15→80.02/79.89/80.14%，点云 %PCPU 78.40→78.47/78.39/78.49%，功率/CPU 也在噪声内；OpenCV GCD 源码显式用 `DISPATCH_QUEUE_PRIORITY_DEFAULT`，本轮排除 QoS 主线程/线程级这条线。`total_ms`=`pipeline.process` 内分段 perf_counter 之和（第299行），不含等帧/解码/预览/发布，也不含 `_validate_pair` 与段间开销，不是端到端；详见 §3.20 / 根 `RESULTS_ARCHIVE.md §62`。
+- **2027-01-01 22:10 时间线拆解与 GCD golden（§3.21 / §63）**：新增 opt-in timeline；修正 14.6=52.022−37.464 是跨轮 timings_ms.total p50 差，不是过程外实测。同窗 n=1649：hard E2E p50/p95 35.144/40.910 ms、outside 1.334/1.947 ms；decode 1.068/1.557、receive_select .146/.361、queue .019/.033、process_other .042/.190；preview/publish 异步不计。golden 30帧（live Py3.14/OpenCV5.0.0 GCD2）30/30逐帧等价。详见 §3.21 / docs/gpu_baseline.md。
 
 ## 2. 复现环境与命令
 
@@ -554,6 +555,18 @@ P-core active、P 频和点云 %PCPU 均无变化（差 <0.3 pp / <2 MHz），P-
 **验证**：`tests/test_qos_scheduler.py` 6 tests OK；`bash -n tools/start_nav2_demo.sh` OK；Mac Host 全量 **1077 tests in 37.980 s**，唯一失败仍是既有的 Mac-only `tests.test_check_docs`（`README.md:149 coop.py`，缺 `AGENT_SYNC` 链接），10 skipped；Pi Host 全量 **1077 tests OK（skipped=2，74.716 s）**。
 
 数据：`runs/qos_ab_20270101_2118/{arm_metrics.json,latency_bootstrap.json,powermetrics_parsed.json,powermetrics_summary.json,*/powermetrics_cpu_qos.txt,*/objects.jsonl,*/pointcloud.log}`（runs 未提交）；`arm_metrics.json` 有每臂指标。主线程/接收线程的 [qos] 变更行在各 `pointcloud.log`。没有改算法、没有改默认 QoS flags。
+
+### 3.21 2027-01-01 22:10 时间线拆解（14.6 ms 修正）与 GCD SGBM 黄金参考（§63）
+
+本轮按 GPU 基线清单完成 Step 1–3（[docs/gpu_baseline.md](gpu_baseline.md) 是完整清单与判据）：新增 opt-in 时间线（默认关，不改算法/默认管线），并冻结 GCD SGBM golden。**没有写 GPU/Metal 内核**。
+
+**14.6 ms 的出处**：它是 52.022（§3.14 full-before，n=69；15:12 stats p50 52.00）− 37.464（§3.20 base，n=2269） = 14.558 ms。两个数都是 timings_ms.total 的 p50（pipeline.process 内已计时阶段之和），不是端到端，且来自不同轮/条件（§3.14 full 开着 viewer，§3.20 viewer 关、semantic+IMU 开、GCD2）。14.6 不能当作 GPU benefit 的过程外基数。
+
+**同窗实测**（2027-01-01 22:09–22:10，60.0086 s，warm 10 s，n=1649 帧，pair_id 9289–11088；WITH_SEMANTIC=1、WITH_IMU=1、WITH_VIEWER=0、PREVIEW_PORT=8080、ROS Python 3.14.10 + OpenCV 5.0.0 GCD、OPENCV_THREADS=2、QoS inherit）：hard E2E（poll_done→process_end）p50 **35.144** / p95 **40.910** ms；process_timed p50 **33.765** / p95 39.249；**outside_total p50 1.334 / p95 1.947 ms**（mean 1.408）。主路径线程均为 stereo-receive：receive_select（poll 后含 drain_latest/装配）0.1462/0.3607、decode 1.0684/1.5573、queue_wait 0.0192/0.0330、process_wall 33.8343/39.3746（process_other 0.0418/0.1901）；unclassified=0。preview-worker total p50 17.432/p95 21.958、stereo-ros-publish p50 6.664/p95 11.198，均为异步/独立线程，**不计入** hard E2E。本轮 process_timed 33.765 比 §3.20 的 37.464 低 3.699 ms，但没改管线，属跨轮负载/条件差，不能当收益。
+
+**golden**：docs/golden/bench_wall_gcd_30.json + bench_wall_gcd_30_sgbm.npz（runs/bench_wall 前 30 对，pairs sha 4e700d…，arrays sha 9d4e88…）；实际 live Python 3.14.10 / OpenCV 5.0.0（build_info sha 28b29b…，threads2，OpenCL off），host commit a98569f，timing_omitted=true。重点：.venv 是 3.11/OpenCV 5.1.0，最初 manifest 版本不对；已用 live 解释器重生成，两份数组逐位相同。用 benchmark_pipeline --reference 复验 30/30 逐帧等价（comparison.match=true）。critical regions 已冻结：full_valid=sgbm_valid；near_mid=fused_valid & finite depth∈[0.3,3.0] m；四个精度维度/阈值待首轮 GPU 后按 SGBM 自噪声校准。
+
+**实现/验证**：pc/ros2/timeline.py TimelineRecorder（内存收集、close 原子写）；--timeline-out / POINTCLOUD_TIMELINE_OUT 默认空时零额外工作；tools/analyze_timeline.py；tools/golden_reference.py。首次试跑因 stop_nav2_demo.sh 固定 sleep1 后 SIGKILL 没等 TimelineRecorder.close（无 timeline.json）；已将 TERM→KILL 宽限改为 STOP_TERM_GRACE_S（默认5 s），短跑确认默认 stop 可以刷出完整 timeline。数据（runs 未提交）：runs/timeline63_20270101_220855/ 与 timeline_window_summary.json。全量/文档检查见根 §63。
 
 ## 4. 延迟分项与性能瓶颈
 

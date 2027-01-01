@@ -85,7 +85,7 @@ Mac 仓库运行：
 ./tools/start_nav2_demo.sh
 ```
 
-默认使用 ROS 的 `python3` 与系统 GCD cv2，`--opencv-threads 2`。2027-01-01 在线全帧复测显示完整 OpenMP4 不优于 GCD（见 [延迟优化归档](docs/latency_optimization.md) §3.18），因此默认不加载 OpenMP；`PYTHON` / `OPENCV_OMP_SITE` / `OPENCV_THREADS` 可显式覆盖（OpenMP 需要与 PYTHON 匹配的 3.14 site；不存在的显式路径会报错）。
+默认使用 ROS 的 `python3` 与系统 GCD cv2，`--opencv-threads 2`。当前该 live python3 的 cv2 是 5.0.0（.venv 的 3.11/5.1.0 不是 live 基线，见 [GPU 基线前置](docs/gpu_baseline.md) §2.2）。2027-01-01 在线全帧复测显示完整 OpenMP4 不优于 GCD（见 [延迟优化归档](docs/latency_optimization.md) §3.18），因此默认不加载 OpenMP；`PYTHON` / `OPENCV_OMP_SITE` / `OPENCV_THREADS` 可显式覆盖（OpenMP 需要与 PYTHON 匹配的 3.14 site；不存在的显式路径会报错）。
 
 脚本会按高优先级（`nice -n -20`，可用 `caffeinate` 时防休眠）在后台启动
 `pc.ros2.pointcloud_node`、两段静态 TF 和 `nav2_bench`；PID/日志在 `/tmp/nav2_demo`。
@@ -94,13 +94,15 @@ Mac 仓库运行：
 - 实时双目/深度预览：`http://<MAC_IP>:8080/`
 - Nav2 viewer（仅 `WITH_VIEWER=1`）：`http://<MAC_IP>:8090/`
 
-停止：`./tools/stop_nav2_demo.sh`（或 `make nav2-stop`）。可用环境变量覆盖
+停止：`./tools/stop_nav2_demo.sh`（或 `make nav2-stop`）。STOP_TERM_GRACE_S 可覆盖 TERM→KILL 宽限（默认 5 s；供可选 timeline 刷盘）。可用环境变量覆盖
 `PI_ENDPOINT`、`PREVIEW_PORT`、`VIEWER_PORT`、`CONFIG`、`CALIB`、`ROS_SETUP`、`IMU_ENDPOINT`、`NICE_LEVEL`、`PUBLISH_HZ`（完整列表见 [ROS 2 与 Foxglove](docs/ROS2.md)）。
 Nav2 网页 viewer 默认关（`WITH_VIEWER=1` 开启 8090）。可选语义/IMU（默认全关，不改变原演示）：`WITH_SEMANTIC=1` 额外启动语义 SLAM 节点；
 `WITH_IMU=1` 额外启动 `imu_node`（需 Pi 端 `pi.tools.imu_stream`）；`SEMANTIC_MAP_TO_ODOM=1`
 让语义节点发布 `map->odom` 并自动关掉 bench 的静态 `map->odom`。详见 [ROS 2 与 Foxglove](docs/ROS2.md)。
 pointcloud_node 的 8080 预览默认显示左图、深度和 3D 点云三格；不需要点云面板时可给
 `pointcloud_node` 加 `--no-preview-cloud`。
+
+可选耗时时间线（默认关）：`POINTCLOUD_TIMELINE_OUT=/abs/path/timeline.json ./tools/start_nav2_demo.sh`，正常停止后 `python tools/analyze_timeline.py --input ... --out ...`（或看 [GPU 基线前置](docs/gpu_baseline.md)）。
 
 也可以使用持续运行的交互式控制台（启动/停止/重启/状态/打开网页/日志）：
 
@@ -149,6 +151,7 @@ data/         本地录制（不入库）
 - [A/B 基准](docs/AB_BENCHMARK.md)：同机交替、逐帧配对、逐位输出的管线/点云性能验收（2026-12-30 建立，2026-12-31 加固配对样本校验）。
 - [模型说明](models/README.md)：YOLO 模型文件、哈希与限制。
 - [延迟优化归档](docs/latency_optimization.md)：2026-12-13～12-31 多轮优化 + 2026-12-25 点云体素/覆盖率/相机去重复拷贝/subpixel mapx/LR 一致性 + 2026-12-28 第四轮 subpixel/temporal 零拷贝与证据项（ZMQ `drain_latest`、libcamera SyncMode、ROI/点云体素、chrony）+ 2026-12-31 第五轮 A/B 配对基准与 SGBM/聚合/时域/点云/融合包装微优化的改前/改后数据、逐位验证、被否决方案与测试记录。
+- [GPU 基线前置](docs/gpu_baseline.md)：§63 的可选时间线、14.6 ms 出处修正、同窗 process 外拆解（p50/p95、线程、阻塞标记）与 GCD SGBM 黄金参考 / critical regions。
 
 ## 已知限制
 

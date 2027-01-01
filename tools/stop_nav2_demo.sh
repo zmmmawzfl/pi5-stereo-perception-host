@@ -4,6 +4,7 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 RUN_DIR="${RUN_DIR:-/tmp/nav2_demo}"
+TERM_GRACE_S="${STOP_TERM_GRACE_S:-5}"
 
 tree_pids() {
   ps -axo pid=,ppid= | awk -v roots="$1" '
@@ -46,7 +47,16 @@ if [ -z "$roots" ]; then
 fi
 all="$(tree_pids "$roots")"
 for pid in $all; do kill -TERM "$pid" 2>/dev/null || true; done
-sleep 1
+# Wait briefly for graceful shutdown (e.g. opt-in timeline flush) before SIGKILL.
+deadline=$((SECONDS + TERM_GRACE_S))
+while [ "$SECONDS" -lt "$deadline" ]; do
+  alive=0
+  for pid in $all; do
+    if kill -0 "$pid" 2>/dev/null; then alive=1; break; fi
+  done
+  [ "$alive" -eq 0 ] && break
+  sleep 0.1
+done
 pat2="$(pattern_pids)"
 roots2="$(echo $roots${pat2:+ $pat2})"
 all2="$(tree_pids "$roots2")"

@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import math
 import threading
+import time
 from dataclasses import dataclass
 from typing import Dict, Iterator, List, Optional, Set, Tuple
 
@@ -37,6 +38,12 @@ class ReceivedPair:
     pair: StereoPair
     left: np.ndarray
     right: np.ndarray
+    # Opt-in per-pair timing; all zero unless pairs(measure_decode=True).
+    decode_left_ms: float = 0.0
+    decode_right_ms: float = 0.0
+    t_poll_done_ns: int = 0
+    t_decode_start_ns: int = 0
+    t_decode_end_ns: int = 0
 
     @property
     def pair_id(self) -> int:
@@ -126,8 +133,13 @@ class ZmqPairSource:
         max_pairs: Optional[int] = None,
         idle_timeout_s: Optional[float] = None,
         stop_event: Optional[threading.Event] = None,
+        measure_decode: bool = False,
     ) -> Iterator[ReceivedPair]:
-        """按到达顺序产出完整帧对；stop_event 置位后在最多一个 poll 周期内退出。"""
+        """按到达顺序产出完整帧对；stop_event 置位后在最多一个 poll 周期内退出。
+
+        measure_decode=True 时只额外记录解码/near-decode 的单调时钟（供 opt-in
+        timeline 用）；默认 False 不调用时钟也不填计时字段。
+        """
         if max_pairs is not None:
             max_pairs = int(max_pairs)
             if max_pairs < 0:
@@ -139,7 +151,7 @@ class ZmqPairSource:
             if not math.isfinite(idle_timeout_s) or idle_timeout_s <= 0:
                 raise ValueError("idle_timeout_s 必须为正数或 None")
         emitted = 0
-        import time
+        t_poll_done = 0
 
         deadline = None if idle_timeout_s is None else time.monotonic() + idle_timeout_s
         try:
@@ -150,6 +162,8 @@ class ZmqPairSource:
                 if stop_event is not None and stop_event.is_set():
                     break
                 if self.sock in events:
+                    if measure_decode:
+                        t_poll_done = time.perf_counter_ns()
                     if self.drain_latest:
                         packets = self._recv_batch()
                         keep, dropped = select_latest_complete_packets(packets)
@@ -166,7 +180,22 @@ class ZmqPairSource:
                     for pair in pairs:
                         if stop_event is not None and stop_event.is_set():
                             break
-                        yield ReceivedPair(pair, decode_packet(pair.left), decode_packet(pair.right))
+                        if measure_decode:
+                            t_decode_start = time.perf_counter_ns()
+                            left = decode_packet(pair.left)
+                            t_decode_split = time.perf_counter_ns()
+                            right = decode_packet(pair.right)
+                            t_decode_end = time.perf_counter_ns()
+                            yield ReceivedPair(
+                                pair, left, right,
+                                decode_left_ms=(t_decode_split - t_decode_start) / 1e6,
+                                decode_right_ms=(t_decode_end - t_decode_split) / 1e6,
+                                t_poll_done_ns=t_poll_done,
+                                t_decode_start_ns=t_decode_start,
+                                t_decode_end_ns=t_decode_end,
+                            )
+                        else:
+                            yield ReceivedPair(pair, decode_packet(pair.left), decode_packet(pair.right))
                         emitted += 1
                         if max_pairs is not None and emitted >= max_pairs:
                             break

@@ -44,6 +44,7 @@ from pc.receive import preview as web_preview
 from pc.receive.sources import PairFeed
 from shared.config import load_config
 from pc.ros2 import qos as thread_qos
+from pc.ros2.timeline import TimelineRecorder
 
 
 def _ros_byte_array(data: np.ndarray) -> array:
@@ -434,6 +435,7 @@ def run(args: argparse.Namespace) -> int:
         print(f"配置错误: {problem}", file=sys.stderr)
         return 2
 
+    timeline = TimelineRecorder(args.timeline_out) if getattr(args, "timeline_out", None) else None
     preview = None
     preview_worker = None
     preview_cloud_state = {"pair_id": None, "cloud": None}
@@ -484,6 +486,7 @@ def run(args: argparse.Namespace) -> int:
         max_pairs=args.max_pairs,
         idle_timeout_s=args.idle_timeout,
         drain_latest=not bool(getattr(args, "no_drain_latest", False)),
+        capture_timing=timeline is not None,
     )
 
     # PairFeed 可能仍在等网络帧。只在 ROS 发布段持锁，销毁节点无需等到网络超时。
@@ -595,7 +598,15 @@ def run(args: argparse.Namespace) -> int:
             if stop.is_set() or not rclpy.ok():
                 return False
             try:
-                publish(item, result)
+                if timeline is None:
+                    publish(item, result)
+                else:
+                    t_publish_start_ns = time.perf_counter_ns()
+                    publish(item, result)
+                    timeline.add(
+                        "publish", pair_id=item.pair_id,
+                        t_start_ns=t_publish_start_ns, t_end_ns=time.perf_counter_ns(),
+                    )
             except RuntimeError:
                 # SIGINT 也可能在调用发布器期间关闭 context。
                 if not rclpy.ok():
@@ -631,7 +642,24 @@ def run(args: argparse.Namespace) -> int:
             for processed, item in enumerate(feed, 1):
                 if stop.is_set() or not rclpy.ok():
                     break
+                if timeline is not None:
+                    t_process_start_ns = time.perf_counter_ns()
                 result = pipeline.process(item.left, item.right, pair_id=item.pair_id)
+                if timeline is not None:
+                    t_process_end_ns = time.perf_counter_ns()
+                    timeline.add(
+                        "frame", pair_id=item.pair_id,
+                        t_poll_done_ns=int(item.t_poll_done_ns),
+                        t_decode_start_ns=int(item.t_decode_start_ns),
+                        t_decode_end_ns=int(item.t_decode_end_ns),
+                        t_process_start_ns=t_process_start_ns,
+                        t_process_end_ns=t_process_end_ns,
+                        decode_left_ms=float(item.decode_left_ms),
+                        decode_right_ms=float(item.decode_right_ms),
+                        process_wall_ms=(t_process_end_ns - t_process_start_ns) / 1e6,
+                        process_timed_ms=float(result.timings_ms["total"]),
+                        stages_ms=dict(result.timings_ms),
+                    )
                 if stop.is_set() or not rclpy.ok():
                     break
                 latest.offer(item, result)
@@ -689,7 +717,7 @@ def run(args: argparse.Namespace) -> int:
                 print(f"启动预览失败: {exc}", file=sys.stderr)
                 return 2
             print(f"[preview] 浏览器打开 {preview.url}（Ctrl-C 结束）", flush=True)
-            preview_worker = web_preview.PreviewWorker(preview).start()
+            preview_worker = web_preview.PreviewWorker(preview, observer=timeline).start()
         for worker in workers:
             worker.start()
         while not stop.is_set() and rclpy.ok():
@@ -722,6 +750,14 @@ def run(args: argparse.Namespace) -> int:
                         cleanup.callback(preview.close)
                     if rclpy.ok() and feed.stats is not None:
                         node.get_logger().info(f"pairing: {feed.stats.as_dict()}")
+                if timeline is not None:
+                    timeline.add(
+                        "summary",
+                        preview_dropped=(preview_worker.dropped if preview_worker is not None else None),
+                        feed_stats=(feed.stats.as_dict() if feed.stats is not None else None),
+                        worker_failed=worker_failed.is_set(),
+                    )
+                    timeline.close()
     return int(worker_failed.is_set())
 
 
@@ -747,6 +783,8 @@ def main(argv: Optional[list[str]] = None) -> int:
                     help="macOS 主线程 pthread QoS（默认 inherit 不调用；实验用 user-initiated）")
     ap.add_argument("--qos-receive-class", choices=("inherit", *thread_qos.QOS_CLASSES), default="inherit",
                     help="macOS stereo-receive 线程 QoS（默认 inherit 不调用；实验用 user-initiated）")
+    ap.add_argument("--timeline-out", default=None,
+                    help="可选：把逐帧 opt-in 时间线事件写到 JSON；默认关，不记录也不写盘")
     ap.add_argument("--no-images", action="store_true", help="只发点云/对象，不发图像")
     ap.add_argument("--preview-port", type=int, default=0,
                     help="共享同一处理结果供浏览器预览；0=关闭（默认）")
@@ -757,6 +795,8 @@ def main(argv: Optional[list[str]] = None) -> int:
     ap.add_argument("--preview-cloud", action=argparse.BooleanOptionalAction, default=True,
                     help="预览第三格显示 3D 点云（默认开；--no-preview-cloud 关闭）")
     args = ap.parse_args(argv)
+    if args.timeline_out == "":
+        args.timeline_out = None
     if not 0 <= args.preview_port <= 65535:
         ap.error("--preview-port 必须在 0–65535 之间")
     if not args.preview_host.strip():

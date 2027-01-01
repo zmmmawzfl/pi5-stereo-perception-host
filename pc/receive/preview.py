@@ -19,7 +19,7 @@ import sys
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from typing import Any, Dict, Optional, Sequence
+from typing import Any, Callable, Dict, Optional, Sequence
 
 import cv2
 import numpy as np
@@ -555,8 +555,12 @@ class PreviewWorker:
     新帧进来时丢掉未开始渲染的旧帧；页面始终取最新，不补播。
     """
 
-    def __init__(self, server: PreviewServer, queue_depth: int = 1) -> None:
+    def __init__(self, server: PreviewServer, queue_depth: int = 1,
+                 observer: Optional[Callable[[str, Dict[str, Any]], None]] = None) -> None:
         self._server = server
+        # Opt-in diagnostic observer called as observer(kind, fields) from the
+        # preview-worker thread; failures never affect preview/pipeline behavior.
+        self._observer = observer
         self._queue: queue.Queue = queue.Queue(maxsize=max(1, int(queue_depth)))
         self._thread: Optional[threading.Thread] = None
         self._closed = False
@@ -566,6 +570,15 @@ class PreviewWorker:
     @property
     def dropped(self) -> int:
         return self._dropped
+
+    def _observe(self, kind: str, **fields: Any) -> None:
+        observer = self._observer
+        if observer is None:
+            return
+        try:
+            observer(kind, fields)
+        except Exception as exc:  # diagnostics must never break preview
+            print(f"[preview] timing observer failed: {exc!r}", file=sys.stderr, flush=True)
 
     @property
     def error(self) -> Optional[BaseException]:
@@ -635,6 +648,7 @@ class PreviewWorker:
             (result, calib, scale, depth_range_m, include_cloud, cloud_stride,
              cloud_voxel_m, cloud, raw_left, raw_right, show_raw, stats) = job
             try:
+                t0_ns = time.perf_counter_ns()
                 t0 = time.perf_counter()
                 view = composite(
                     result, calib, scale,
@@ -648,6 +662,14 @@ class PreviewWorker:
                 )
                 stats["preview_ms"] = round((time.perf_counter() - t0) * 1000.0, 2)
                 self._server.update(view, stats)
+                self._observe(
+                    "preview",
+                    pair_id=stats.get("pair_id"),
+                    compose_ms=stats["preview_ms"],
+                    total_ms=round((time.perf_counter() - t0) * 1000.0, 3),
+                    t_start_ns=t0_ns,
+                    t_end_ns=time.perf_counter_ns(),
+                )
             except BaseException as exc:  # 预览坏了不能把整条 live 停掉，但记录错误继续下一帧
                 self._error = exc
                 print(f"[preview] 合成失败: {exc!r}", file=sys.stderr, flush=True)

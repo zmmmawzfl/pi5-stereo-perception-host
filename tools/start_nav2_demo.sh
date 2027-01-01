@@ -27,6 +27,8 @@ esac
 # 可选 macOS QoS 实验开关（默认 inherit，不调用 pthread_set_qos_class_self_np）。
 POINTCLOUD_QOS_CLASS="${POINTCLOUD_QOS_CLASS:-inherit}"
 POINTCLOUD_RECEIVE_QOS_CLASS="${POINTCLOUD_RECEIVE_QOS_CLASS:-inherit}"
+# Optional opt-in latency trace path; empty (default) disables all recording.
+POINTCLOUD_TIMELINE_OUT="${POINTCLOUD_TIMELINE_OUT:-}"
 for qos_var in POINTCLOUD_QOS_CLASS POINTCLOUD_RECEIVE_QOS_CLASS; do
   case "${!qos_var}" in
     inherit|background|utility|default|user-initiated|user-interactive) ;;
@@ -114,7 +116,8 @@ start_proc pointcloud "$PYTHON" -m pc.ros2.pointcloud_node \
   --cloud-colors packed-rgb --publish-hz "$PUBLISH_HZ" \
   --frame-id camera_left_optical --no-images \
   --preview-port "$PREVIEW_PORT" --preview-host 0.0.0.0 --opencv-threads "$OPENCV_THREADS" \
-  --qos-class "$POINTCLOUD_QOS_CLASS" --qos-receive-class "$POINTCLOUD_RECEIVE_QOS_CLASS"
+  --qos-class "$POINTCLOUD_QOS_CLASS" --qos-receive-class "$POINTCLOUD_RECEIVE_QOS_CLASS" \
+  --timeline-out "$POINTCLOUD_TIMELINE_OUT"
 start_proc tf_base_link ros2 run tf2_ros static_transform_publisher \
   --x 0 --y 0 --z 0 --frame-id base_link --child-frame-id camera_left
 start_proc tf_camera_left_optical ros2 run tf2_ros static_transform_publisher \

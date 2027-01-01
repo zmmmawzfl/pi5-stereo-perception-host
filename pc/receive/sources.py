@@ -40,6 +40,11 @@ class PairFrame:
     left: np.ndarray
     right: np.ndarray
     recv_ns: int = 0
+    decode_left_ms: float = 0.0
+    decode_right_ms: float = 0.0
+    t_poll_done_ns: int = 0
+    t_decode_start_ns: int = 0
+    t_decode_end_ns: int = 0
 
 
 class PairFeed:
@@ -60,6 +65,7 @@ class PairFeed:
         stale_s: float = 1.0,
         prefetch: int = 0,
         drain_latest: bool = True,
+        capture_timing: bool = False,
     ) -> None:
         self.endpoint = endpoint
         self.replay_root = replay_root
@@ -82,6 +88,8 @@ class PairFeed:
         if not isinstance(drain_latest, bool):
             raise ValueError("drain_latest 必须是 bool")
         self.drain_latest = drain_latest
+        # Opt-in: live pair timing is filled only for an explicit trace run.
+        self.capture_timing = bool(capture_timing)
         self._stats: Optional[PairingStats] = None
         self._prefetch_dropped = 0
         self._prefetch_error: Optional[BaseException] = None
@@ -181,13 +189,23 @@ class PairFeed:
         )
         try:
             for rp in src.pairs(max_pairs=self.max_pairs, idle_timeout_s=self.idle_timeout_s,
-                                stop_event=self._close_event):
+                                stop_event=self._close_event,
+                                measure_decode=self.capture_timing):
+                timing = ({}
+                          if not self.capture_timing else {
+                              "decode_left_ms": rp.decode_left_ms,
+                              "decode_right_ms": rp.decode_right_ms,
+                              "t_poll_done_ns": rp.t_poll_done_ns,
+                              "t_decode_start_ns": rp.t_decode_start_ns,
+                              "t_decode_end_ns": rp.t_decode_end_ns,
+                          })
                 yield PairFrame(
                     pair_id=rp.pair_id,
                     skew_ns=rp.ts_diff_ns,
                     left=rp.left,
                     right=rp.right,
                     recv_ns=time.time_ns(),
+                    **timing,
                 )
         finally:
             self._stats = src.stats

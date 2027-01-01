@@ -551,7 +551,7 @@ P-core active、P 频和点云 %PCPU 均无变化（差 <0.3 pp / <2 MHz），P-
 
 **`total_ms` 口径核对**：`pc/pipeline.py:193-302` 的 `process()` 在 `_validate_pair()` **之后**才为各阶段做 `time.perf_counter()` 计时（rectify→sgbm→fuse→subpixel→temporal→detect→aggregate→depth；可选 rotate/motion 等也有），第299行 `timings['total'] = sum(v for k,v in timings.items() if k != 'total')`，随后才构造 `FrameResult`。`pointcloud_node` 的 `/stereo/objects` 直接发 `result.timings_ms`，`/stats` 的 `total_ms` 取同一个 `result.timings_ms['total']`。所以它是“被计时的各阶段 wall-clock 之和（以毫秒计）”，不是从 process 入口到返回的外墙：不含 `_validate_pair`，不含段间未计时的判断/深拷贝等小开销，**不含等帧**，更不含 ZMQ 收包/解码、队列等待、preview 合成/JPEG、`/stereo/objects` 打包/发布。`/stats` 的 `fps` 用每帧完成后 `time.monotonic()` 的时间差（含等待，因此可反推吞吐）；`age_ms` 从 `recv_ns`（Host 收到并解码完成）起算，也不是相机曝光到出结果的端到端。
 
-**验证**：`tests/test_qos_scheduler.py` 6 tests OK；`bash -n tools/start_nav2_demo.sh` OK；Mac Host 全量 **1077 tests in 37.980 s**，唯一失败仍是既有的 Mac-only `tests.test_check_docs`（`README.md:149 coop.py`，缺 `AGENT_SYNC` 链接），10 skipped；Pi 全量待 pull 后复测。
+**验证**：`tests/test_qos_scheduler.py` 6 tests OK；`bash -n tools/start_nav2_demo.sh` OK；Mac Host 全量 **1077 tests in 37.980 s**，唯一失败仍是既有的 Mac-only `tests.test_check_docs`（`README.md:149 coop.py`，缺 `AGENT_SYNC` 链接），10 skipped；Pi Host 全量 **1077 tests OK（skipped=2，74.716 s）**。
 
 数据：`runs/qos_ab_20270101_2118/{arm_metrics.json,latency_bootstrap.json,powermetrics_parsed.json,powermetrics_summary.json,*/powermetrics_cpu_qos.txt,*/objects.jsonl,*/pointcloud.log}`（runs 未提交）；`arm_metrics.json` 有每臂指标。主线程/接收线程的 [qos] 变更行在各 `pointcloud.log`。没有改算法、没有改默认 QoS flags。
 
